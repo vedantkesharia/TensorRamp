@@ -1,0 +1,3 @@
+# Dedicated local PostgreSQL via Compose
+
+Use the PostgreSQL 17 official image with a TensorRamp-specific container, volume and network. Docker Desktop isolates PostgreSQL's shared-memory requirements from the restricted host process sandbox. The instance binds to loopback on port 55439 by default, avoiding the existing native PostgreSQL listener on 5432. Development and integration tests use separate databases within this instance. The ignored local configuration supplies a dedicated password. Retain the data volume between sessions. Compose validation and engine startup succeeded on 2026-12-20. Both dedicated databases migrated successfully, and the PostgreSQL integration suite passed.

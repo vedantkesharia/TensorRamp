@@ -1,0 +1,3 @@
+# Initial local lease primitive
+
+PostgreSQL row locks serialize competing claims of the same job. Each claim increments a job-scoped monotonically increasing fencing token, creates an execution attempt and expires a prior attempt on reassignment. Completion checks worker identity, token and database-clock lease expiry under the same row lock. A dedicated PostgreSQL integration test races two explicitly simulated workers and verifies a stale token cannot finish after reassignment. These transaction primitives are not exposed to workers and do not yet protect checkpoint publication. Worker capacity scheduling, reservations, quotas, heartbeats and retry policy are not implemented; no distributed worker or GPU execution is claimed.

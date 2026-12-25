@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "tensorramp"
+version = "0.1.0"
+requires-python = ">=3.9"
+dependencies = ["fastapi==0.115.12", "uvicorn==0.34.2", "sqlalchemy==2.0.40", "alembic==1.15.2", "psycopg[binary]==3.2.9", "pydantic>=2,<3", "jsonschema==4.23.0"]
+[project.optional-dependencies]
+test = ["pytest==8.3.5", "httpx==0.28.1"]
+cpu = ["torch==2.8.0"]
+llm = ["transformers==4.51.3", "datasets==3.6.0", "peft==0.15.2", "accelerate==1.6.0", "safetensors==0.5.3", "jsonschema==4.23.0", "numpy==2.0.2; python_version < '3.13'", "numpy==2.2.6; python_version >= '3.13' and python_version < '3.14'"]
+# CUDA wheels and GPU libraries will be selected for the verified Colab runtime.
+[tool.setuptools.packages.find]
+where = ["backend", "ml"]
+[tool.pytest.ini_options]
+pythonpath = ["backend", "ml"]

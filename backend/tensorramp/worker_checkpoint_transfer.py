@@ -1,0 +1,382 @@
+"""Attempt-scoped, bounded checkpoint transfer for loopback worker agents."""
+import hashlib
+import os
+import stat
+import tempfile
+import zipfile
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+from uuid import UUID
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from tensorramp.domain import Manifest
+from tensorramp_ml.artifacts import MAX_FILE_BYTES
+from tensorramp_ml.llm_artifacts import FILES, MAX_BUNDLE, MAX_FILE
+
+from . import checkpoints, worker_dispatch
+from .models import (
+    ExecutionAttempt,
+    Job,
+    LatestCheckpoint,
+    ManagedCheckpoint,
+    SnapshotStore,
+    WorkerAgent,
+)
+
+MAX_TRANSFER_BYTES = MAX_BUNDLE
+MAX_ARCHIVE_ENTRIES = 4
+
+
+def _checkpoint_files(manifest):
+    if manifest.training_method == "full":
+        return {"checkpoint.json", "state.pt"}, MAX_FILE_BYTES
+    return FILES | {"checkpoint.json"}, MAX_FILE
+
+
+def _stage_name(attempt_id, token, checkpoint_id):
+    return f"attempt-{attempt_id}-fence-{token}-checkpoint-{checkpoint_id}"
+
+
+def staged_path(store, attempt_id, token, checkpoint_id):
+    return stage_root(store) / _stage_name(
+        str(UUID(str(attempt_id))), token, str(UUID(str(checkpoint_id)))
+    )
+
+
+def _ensure_store(store):
+    store = Path(store)
+    if store.is_symlink() or not store.is_absolute() or store.resolve() != store or not store.is_dir():
+        raise ValueError("Checkpoint store must be an existing canonical directory")
+    return store
+
+
+def stage_root(store):
+    store = _ensure_store(store)
+    path = store / ".worker-staging"
+    if path.is_symlink():
+        raise ValueError("Unsafe worker staging directory")
+    if not path.exists():
+        try:
+            path.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+        directory_fd = os.open(store, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    if not path.is_dir():
+        raise ValueError("Worker staging path is not a directory")
+    if stat.S_IMODE(path.stat().st_mode) & 0o077:
+        raise ValueError("Worker staging directory must be private")
+    return path
+
+
+def _records(path, manifest):
+    if path.is_symlink() or not path.is_dir():
+        raise ValueError("Checkpoint staging must be a regular directory")
+    return checkpoints._validate_snapshot(path, manifest)[1]
+
+
+def _extract_archive(archive_path, destination, manifest, *, create_directory=True):
+    expected, file_limit = _checkpoint_files(manifest)
+    if archive_path.is_symlink() or not archive_path.is_file():
+        raise ValueError("Checkpoint archive must be a regular file")
+    size = archive_path.stat().st_size
+    if not 0 < size <= MAX_TRANSFER_BYTES:
+        raise ValueError("Checkpoint archive exceeds transfer limit")
+    try:
+        with zipfile.ZipFile(archive_path) as archive:
+            entries = archive.infolist()
+            names = [entry.filename for entry in entries]
+            if (not 0 < len(entries) <= MAX_ARCHIVE_ENTRIES
+                    or len(names) != len(set(names)) or set(names) != expected
+                    or sum(entry.file_size for entry in entries) > MAX_BUNDLE):
+                raise ValueError("Checkpoint archive contents do not match the manifest")
+            for entry in entries:
+                mode = entry.external_attr >> 16
+                if (entry.is_dir() or entry.flag_bits & 1
+                        or stat.S_ISLNK(mode) or (mode and not stat.S_ISREG(mode))
+                        or not 0 < entry.file_size <= file_limit):
+                    raise ValueError("Unsafe or oversized checkpoint archive entry")
+            if create_directory:
+                destination.mkdir(mode=0o700)
+            elif not destination.is_dir() or any(destination.iterdir()):
+                raise ValueError("Checkpoint staging directory is not empty")
+            for entry in entries:
+                target = destination / entry.filename
+                written = 0
+                with archive.open(entry) as source, target.open("xb") as output:
+                    while chunk := source.read(min(1024 * 1024, entry.file_size - written + 1)):
+                        written += len(chunk)
+                        if written > entry.file_size or written > file_limit:
+                            raise ValueError("Checkpoint archive expanded beyond its declared size")
+                        output.write(chunk)
+                    if written != entry.file_size:
+                        raise ValueError("Incomplete checkpoint archive entry")
+                    output.flush()
+                    os.fsync(output.fileno())
+                target.chmod(0o400)
+    except zipfile.BadZipFile as error:
+        raise ValueError("Invalid checkpoint ZIP") from error
+    if set(item.name for item in destination.iterdir()) != expected:
+        raise ValueError("Checkpoint archive is incomplete")
+    _records(destination, manifest)
+    destination.chmod(0o500)
+    directory_fd = os.open(destination, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
+def stage_archive(archive_path, store, attempt_id, token, checkpoint_id, manifest):
+    """Durably stage a validated archive; a repeated upload must have identical files."""
+    root = stage_root(store)
+    attempt_id = str(UUID(str(attempt_id)))
+    checkpoint_id = str(UUID(str(checkpoint_id)))
+    if type(token) is not int or token < 1:
+        raise ValueError("Invalid fencing token")
+    destination = root / _stage_name(attempt_id, token, checkpoint_id)
+    with tempfile.TemporaryDirectory(prefix=".worker-upload-", dir=root) as temporary:
+        unpacked = Path(temporary)
+        _extract_archive(
+            Path(archive_path), unpacked, manifest, create_directory=False
+        )
+        incoming = _records(unpacked, manifest)
+        if destination.is_symlink():
+            raise ValueError("Unsafe staged checkpoint path")
+        if destination.exists():
+            if _records(destination, manifest) != incoming:
+                raise ValueError("Conflicting staged checkpoint content")
+            return destination
+        try:
+            unpacked.rename(destination)
+        except OSError:
+            if not destination.exists():
+                raise
+            if (destination.is_symlink()
+                    or _records(destination, manifest) != incoming):
+                raise ValueError("Conflicting concurrent checkpoint upload")
+        directory_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    return destination
+
+
+def _authorized_attempt(session, agent_id, dispatch_id, owner_id, epoch,
+                        reservation_id, launch_id, attempt_id, token):
+    agent_id, dispatch_id, owner_id, reservation_id, launch_id, attempt_id = (
+        str(UUID(value)) for value in
+        (agent_id, dispatch_id, owner_id, reservation_id, launch_id, attempt_id)
+    )
+    if type(epoch) is not int or epoch < 1 or type(token) is not int or token < 1:
+        raise PermissionError("Dispatch unavailable")
+    worker_id = worker_dispatch.inventory_id(session, agent_id)
+    locked = worker_dispatch._lock_dispatch(session, dispatch_id, worker_id) if worker_id else None
+    if locked is None:
+        raise PermissionError("Dispatch unavailable")
+    job, _, dispatch, reservation = locked
+    now = session.scalar(select(func.clock_timestamp()))
+    attempt = session.scalar(select(ExecutionAttempt).where(
+        ExecutionAttempt.id == attempt_id,
+        ExecutionAttempt.job_id == dispatch.job_id,
+    ).with_for_update().execution_options(populate_existing=True))
+    if (dispatch.state != "acknowledged" or dispatch.agent_id != agent_id
+            or dispatch.owner_id != owner_id or dispatch.epoch != epoch
+            or dispatch.reservation_id != reservation_id or dispatch.launch_id != launch_id
+            or dispatch.worker_id != worker_id or dispatch.attempt_id != attempt_id
+            or dispatch.fencing_token != token or job.state != "running"
+            or job.lease_worker_id != worker_id or job.lease_token != token
+            or job.lease_expires_at is None or job.lease_expires_at <= now
+            or reservation.state != "claimed" or reservation.job_id != job.id
+            or reservation.worker_id != worker_id or reservation.launch_id != launch_id
+            or reservation.attempt_id != attempt_id or reservation.fencing_token != token
+            or reservation.device_id is not None or attempt is None
+            or attempt.worker_id != worker_id or attempt.fencing_token != token
+            or attempt.state != "running"):
+        raise PermissionError("Dispatch unavailable")
+    from .resources import require_runtime_authority
+    require_runtime_authority(session, job.id, worker_id, token,
+                              require_physical_cpu=job.specification.get("resources") is not None)
+    return job, attempt, reservation
+
+
+def _store_is_registered(session, store):
+    store = _ensure_store(store)
+    record = session.scalar(select(SnapshotStore).where(SnapshotStore.root == str(store)))
+    if record is None:
+        raise ValueError("Checkpoint store must be explicitly registered")
+    info = store.stat()
+    if (record.device, record.inode) != (info.st_dev, info.st_ino):
+        raise ValueError("Checkpoint store identity changed")
+    return store
+
+
+def validate_request(session, agent, store, *, dispatch_id, owner_id, epoch,
+                     reservation_id, launch_id, attempt_id, token):
+    """Authorize this agent against the current dispatch and filesystem authority."""
+    if not isinstance(agent, WorkerAgent):
+        raise PermissionError("Worker unavailable")
+    _store_is_registered(session, store)
+    job, attempt, _ = _authorized_attempt(
+        session, agent.id, dispatch_id, owner_id, epoch, reservation_id,
+        launch_id, attempt_id, token,
+    )
+    return Manifest.model_validate(job.specification), attempt.id
+
+
+def _existing_checkpoint(session, agent, store, *, dispatch_id, owner_id, epoch,
+                         reservation_id, launch_id, attempt_id, token,
+                         checkpoint_id, parent_id, source):
+    manifest, _ = validate_request(
+        session, agent, store, dispatch_id=dispatch_id, owner_id=owner_id,
+        epoch=epoch, reservation_id=reservation_id, launch_id=launch_id,
+        attempt_id=attempt_id, token=token,
+    )
+    checkpoint_id = str(UUID(checkpoint_id))
+    parent_id = str(UUID(parent_id)) if parent_id is not None else None
+    metadata, records = checkpoints._validate_snapshot(source, manifest)
+    existing = session.scalar(select(ManagedCheckpoint).where(
+        ManagedCheckpoint.id == checkpoint_id
+    ).with_for_update())
+    if existing is None:
+        return None
+    job, attempt, _ = _authorized_attempt(
+        session, agent.id, dispatch_id, owner_id, epoch, reservation_id,
+        launch_id, attempt_id, token,
+    )
+    expected_metadata_sha256 = next(item["sha256"] for item in records
+                                    if item["path"] == "checkpoint.json")
+    if (existing.job_id != job.id or existing.attempt_id != attempt.id
+            or existing.worker_id != attempt.worker_id or existing.fencing_token != token
+            or existing.parent_id != parent_id or existing.step != metadata.step
+            or existing.format_version != metadata.schema_version
+            or existing.metadata_sha256 != expected_metadata_sha256
+            or existing.artifact_manifest != records):
+        raise ValueError("Conflicting checkpoint publication")
+    checkpoints._verify_record(existing, manifest)
+    return existing
+
+
+def publish_staged(session, agent, store, *, dispatch_id, owner_id, epoch,
+                   reservation_id, launch_id, attempt_id, token, checkpoint_id,
+                   parent_id, source):
+    """Publish a staged checkpoint through the existing authoritative pointer."""
+    existing = _existing_checkpoint(
+        session, agent, store, dispatch_id=dispatch_id, owner_id=owner_id,
+        epoch=epoch, reservation_id=reservation_id, launch_id=launch_id,
+        attempt_id=attempt_id, token=token, checkpoint_id=checkpoint_id,
+        parent_id=parent_id, source=source,
+    )
+    if existing is not None:
+        return existing.id, existing.step, existing.parent_id
+    manifest, _ = validate_request(
+        session, agent, store, dispatch_id=dispatch_id, owner_id=owner_id,
+        epoch=epoch, reservation_id=reservation_id, launch_id=launch_id,
+        attempt_id=attempt_id, token=token,
+    )
+    job, attempt, _ = _authorized_attempt(
+        session, agent.id, dispatch_id, owner_id, epoch, reservation_id,
+        launch_id, attempt_id, token,
+    )
+    checkpoint_id = str(UUID(checkpoint_id))
+    parent_id = str(UUID(parent_id)) if parent_id is not None else None
+    published_id = checkpoints.publish(
+        session, job_id=job.id, worker_id=attempt.worker_id,
+        token=token, checkpoint_id=checkpoint_id, parent_id=parent_id,
+        source=source, store=store,
+    )
+    checkpoint = session.get(ManagedCheckpoint, published_id)
+    return checkpoint.id, checkpoint.step, checkpoint.parent_id
+
+
+def existing_publication(session, agent, store, *, dispatch_id, owner_id, epoch,
+                         reservation_id, launch_id, attempt_id, token,
+                         checkpoint_id, parent_id):
+    """Resolve an idempotent retry after commit but before the worker got its response."""
+    manifest, _ = validate_request(
+        session, agent, store, dispatch_id=dispatch_id, owner_id=owner_id,
+        epoch=epoch, reservation_id=reservation_id, launch_id=launch_id,
+        attempt_id=attempt_id, token=token,
+    )
+    checkpoint_id = str(UUID(checkpoint_id))
+    parent_id = str(UUID(parent_id)) if parent_id is not None else None
+    existing = session.scalar(select(ManagedCheckpoint).where(
+        ManagedCheckpoint.id == checkpoint_id
+    ).with_for_update())
+    if existing is None:
+        raise FileNotFoundError("No complete staged checkpoint is available")
+    job, attempt, _ = _authorized_attempt(
+        session, agent.id, dispatch_id, owner_id, epoch, reservation_id,
+        launch_id, attempt_id, token,
+    )
+    if (existing.job_id != job.id or existing.attempt_id != attempt.id
+            or existing.worker_id != attempt.worker_id or existing.fencing_token != token
+            or existing.parent_id != parent_id):
+        raise ValueError("Conflicting checkpoint publication")
+    checkpoints._verify_record(existing, manifest)
+    return existing
+
+
+def retrieve_latest(session, agent, store, *, dispatch_id, owner_id, epoch,
+                    reservation_id, launch_id, attempt_id, token, checkpoint_id):
+    job, _, _ = _authorized_attempt(
+        session, agent.id, dispatch_id, owner_id, epoch, reservation_id,
+        launch_id, attempt_id, token,
+    )
+    latest = session.get(LatestCheckpoint, job.id, populate_existing=True)
+    if latest is None or latest.checkpoint_id != str(UUID(checkpoint_id)):
+        raise PermissionError("Checkpoint unavailable")
+    checkpoint = session.get(ManagedCheckpoint, latest.checkpoint_id, populate_existing=True)
+    if checkpoint is None or checkpoint.job_id != job.id or checkpoint.fencing_token > token:
+        raise PermissionError("Checkpoint unavailable")
+    snapshot_path = checkpoints._record_path(checkpoint)
+    if not snapshot_path.resolve().is_relative_to(_ensure_store(store).resolve()):
+        raise PermissionError("Checkpoint unavailable")
+    checkpoints._verify_record(checkpoint, Manifest.model_validate(job.specification))
+    return checkpoint
+
+
+def export_checkpoint(checkpoint, manifest, output):
+    """Create a bounded ZIP of exactly the already validated checkpoint files."""
+    path = Path(unquote(urlsplit(checkpoint.uri).path))
+    metadata, records = checkpoints._validate_snapshot(path, manifest)
+    if (metadata.step != checkpoint.step or records != checkpoint.artifact_manifest):
+        raise ValueError("Published checkpoint integrity mismatch")
+    if output.exists():
+        raise FileExistsError(output)
+    with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_STORED) as archive:
+        for item in records:
+            archive.write(path / item["path"], item["path"])
+    if output.stat().st_size > MAX_TRANSFER_BYTES:
+        output.unlink()
+        raise ValueError("Checkpoint download exceeds transfer limit")
+    digest = hashlib.sha256()
+    with output.open("rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def remove_staged(path):
+    """Remove only a private, validated flat checkpoint directory."""
+    path = Path(path)
+    if path.is_symlink():
+        raise ValueError("Unsafe staged checkpoint path")
+    if not path.exists():
+        return
+    if not path.is_dir():
+        raise ValueError("Unsafe staged checkpoint path")
+    for item in path.iterdir():
+        if item.is_symlink() or not item.is_file():
+            raise ValueError("Unexpected staged checkpoint entry")
+    path.chmod(0o700)
+    for item in path.iterdir():
+        item.chmod(0o600)
+        item.unlink()
+    path.rmdir()

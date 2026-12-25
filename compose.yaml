@@ -1,0 +1,36 @@
+name: tensorramp
+
+services:
+  postgres:
+    image: postgres:17
+    container_name: tensorramp-postgres
+    environment:
+      POSTGRES_USER: tensorramp
+      POSTGRES_PASSWORD: ${TENSORRAMP_POSTGRES_PASSWORD:?Set a dedicated local database password in .env}
+      POSTGRES_DB: tensorramp_dev
+    ports:
+      - "127.0.0.1:${TENSORRAMP_POSTGRES_PORT:-55439}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init-test.sql:/docker-entrypoint-initdb.d/01-test.sql:ro
+    networks:
+      - database
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          export PGPASSWORD="$${POSTGRES_PASSWORD}";
+          psql -h 127.0.0.1 -U tensorramp -d tensorramp_dev -Atqc 'SELECT 1' &&
+          psql -h 127.0.0.1 -U tensorramp -d tensorramp_test -Atqc 'SELECT 1'
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+
+volumes:
+  postgres_data:
+    name: tensorramp-postgres-data
+
+networks:
+  database:
+    name: tensorramp-database

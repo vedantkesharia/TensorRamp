@@ -1,0 +1,2 @@
+# GitHub Copilot instructions
+Read and follow AGENTS.md as the primary instructions. Before implementation read docs/PROJECT_HANDOFF.md and docs/IMPLEMENTATION_STATUS.md, inspect the actual repository and relevant decisions, and preserve existing work. Follow all AWS, Bedrock, GPU, security and cost restrictions. Coordinate before concurrent work on the same files. After implementation update the shared handoff; report actual test results honestly and never present planned or simulated features as verified.
