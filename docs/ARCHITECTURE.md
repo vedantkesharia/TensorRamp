@@ -1,5 +1,9 @@
 # Architecture
 
+## Synthetic inference benchmark client (2026-12-25)
+
+A standalone, closed-loop streaming client measures a marked loopback fake endpoint. It lives beside the ML modules, reuses their strict contract, canonical JSON and hash helpers, and writes one self-validating JSON report. It has no database, scheduler, worker or MLflow connection, and it refuses non-loopback or unmarked servers. No real inference server is integrated. See `INFERENCE_BENCHMARK.md` and decision 0028.
+
 ## Validated manual QLoRA comparison (2026-12-25 UTC)
 
 The manually executed v4 comparison passed the existing method and cross-method evidence validators. It used the explicit 120-minute session-validation cap; general comparison validation and existing registry callers retain the 45-minute default. Runtime assigned/selected GPU UUIDs were checked against the recorded inventory. The evidence reports two assigned T4s and one visible selected GPU. This portable manual experiment does not establish actual Kaggle shutdown/quota usage and does not enable managed CUDA, physical GPU scheduling or remote execution.
