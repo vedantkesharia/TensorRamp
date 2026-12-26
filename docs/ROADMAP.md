@@ -8,7 +8,9 @@ Migration 0030 adds the minimal pair row. Development is at 0030 without schema 
 
 **Completed locally (2026-12-25) — vLLM benchmark preparation:** the streaming client, workload and report contracts, fake endpoint and tests are implemented with synthetic evidence only. No vLLM, CUDA or real model server was benchmarked. See `INFERENCE_BENCHMARK.md` and decision 0028.
 
-**Next bounded milestone — prepare the real vLLM experiment, still without a GPU:** review and add a non-synthetic evidence class with server provenance, distinct-prompt workload files and a GPU-memory sampler, then a disabled-by-default Kaggle notebook. Running it needs separate approval of platform, time limit, model/package downloads, upload and cost cap. Managed CUDA remains disabled until encrypted communication, secure credential delivery, complete authorization, exclusive physical-device isolation and independent runtime termination/reclamation are verified. No scheduler simulation expansion is planned.
+**Completed locally (2026-12-26) — real vLLM experiment prepared:** real-server evidence class, 18-cell matrix, notebook, packages, result archive and offline validator. Rehearsed with a stand-in only. See decisions 0029 and 0030.
+
+**Next bounded milestone — run it once on Kaggle:** needs separate approval of the session cap, downloads and private upload (`KAGGLE_VLLM_PLAN.md`). After a complete, validated archive exists: implement the small manual importer from decision 0030. Managed CUDA remains disabled until encrypted communication, secure credential delivery, complete authorization, exclusive physical-device isolation and independent runtime termination/reclamation are verified. No scheduler simulation expansion is planned.
 
 ## Historical managed LLM execution status
 

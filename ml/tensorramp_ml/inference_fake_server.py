@@ -1,4 +1,5 @@
 """Scripted loopback server with a vLLM-compatible chat stream. It runs no model."""
+import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -53,9 +54,14 @@ def stream(contents, *, tokens=None, first_delay=0, gap=0):
     return FakeResponse(steps + [DONE])
 
 
-def default_responder(index, body):
-    count = min(body["max_tokens"], 16)
-    return stream([f"tok{position} " for position in range(count)], tokens=count, first_delay=.01, gap=.002)
+def scripted(tokens=16, first_delay=.01, gap=.002):
+    def responder(_, body):
+        count = min(body["max_tokens"], tokens)
+        return stream([f"tok{position} " for position in range(count)], tokens=count, first_delay=first_delay, gap=gap)
+    return responder
+
+
+default_responder = scripted()
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -76,7 +82,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         found = self.path == "/v1/models"
-        body = json.dumps({"object": "list", "data": [{"id": self.server.model, "object": "model"}]}
+        body = json.dumps({"object": "list", "data": [{"id": name, "object": "model"} for name in self.server.models]}
                           if found else {"error": "not found"}).encode()
         self._start(200 if found else 404, {"Content-Type": "application/json", "Content-Length": str(len(body))})
         self.wfile.write(body)
@@ -130,7 +136,7 @@ class FakeServer(ThreadingHTTPServer):
 
     def __init__(self, model, responder=default_responder, port=0):
         super().__init__(("127.0.0.1", port), _Handler)
-        self.model, self.responder = model, responder
+        self.models, self.responder = (model,) if isinstance(model, str) else tuple(model), responder
         self.lock, self.bodies, self.active, self.peak_active = threading.Lock(), [], 0, 0
 
     @property
@@ -149,3 +155,20 @@ def serve(model, responder=default_responder):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def main():
+    """Serve in a separate process, so client CPU time excludes the server. Stop it with a signal."""
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    parser.add_argument("--model", action="append", required=True)
+    parser.add_argument("--tokens", type=int, default=16)
+    parser.add_argument("--first-delay", type=float, default=.01)
+    parser.add_argument("--gap", type=float, default=.002)
+    args = parser.parse_args()
+    server = FakeServer(args.model, scripted(args.tokens, args.first_delay, args.gap))
+    print(server.url, flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

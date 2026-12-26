@@ -1,4 +1,4 @@
-"""Bounded closed-loop streaming benchmark client, restricted to a marked loopback endpoint."""
+"""Bounded closed-loop streaming benchmark client, restricted to loopback endpoints."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
@@ -15,20 +15,13 @@ import time
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from .inference_spec import METHODOLOGY, NOTICE, Report, RequestRecord, summarize, summarize_warmup
-from .spec import canonical_json, digest
+from .inference_spec import (GPU_METHODOLOGY, GPU_NOTICE, GPU_UNAVAILABLE, MARKER, METHODOLOGY, NOTICE, UNAVAILABLE,
+                             ClientCPU, Report, RequestRecord, summarize, summarize_warmup)
+from .spec import canonical_json
 
 MARKER_HEADER = "X-TensorRamp-Synthetic"
-MARKER = "fake-stream-v1"
 MAX_EVENT_BYTES = 1024 * 1024
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
-UNAVAILABLE = {
-    "gpu_memory": "not captured: no GPU is involved and the client cannot observe one",
-    "server_side_timing": "not captured: the client only sees network arrivals",
-    "server_queue_time": "not captured: it is included in TTFT and cannot be separated by the client",
-    "kv_and_prefix_cache": "not captured: the endpoint reports no cache state",
-    "inter_token_latency": "not reported: the stream only shows chunk boundaries",
-}
 
 
 class RequestFailure(Exception):
@@ -217,9 +210,13 @@ class _Watch:
 
 
 class Endpoint:
-    """An explicit http://<loopback>:<port> base. Proxies and redirects are never used."""
+    """An explicit http://<loopback>:<port> base. Proxies and redirects are never used.
 
-    def __init__(self, url):
+    Without provenance the server must carry the fake marker; with it, the marker is refused.
+    """
+
+    def __init__(self, url, provenance=None):
+        self.provenance = provenance
         parsed = urlsplit(url)
         if (parsed.scheme != "http" or not parsed.hostname or parsed.port is None
                 or parsed.username is not None or parsed.password is not None
@@ -249,34 +246,57 @@ class Endpoint:
         connection.sock = sock
         return connection, sock
 
-    def preflight(self, model, timeout=5):
+    def class_problem(self, response):
+        marker = response.getheader(MARKER_HEADER)
+        if self.provenance is None:
+            return None if marker == MARKER else "missing_synthetic_marker"
+        return None if marker is None else "synthetic_marker_present"
+
+    def _get(self, path, timeout):
         connection, _ = self.connect(timeout)
         try:
-            connection.request("GET", "/v1/models", headers={"Connection": "close"})
+            connection.request("GET", path, headers={"Connection": "close"})
             response = connection.getresponse()
-            if response.getheader(MARKER_HEADER) != MARKER:
-                raise ValueError("Endpoint is not TensorRamp's marked fake server; real servers are not approved")
-            body = response.read(MAX_EVENT_BYTES)
-            if response.status != 200 or model not in [item["id"] for item in json.loads(body)["data"]]:
-                raise ValueError("Endpoint does not serve the workload model")
+            problem = self.class_problem(response)
+            if problem == "missing_synthetic_marker":
+                raise ValueError("Endpoint is not TensorRamp's marked fake server; "
+                                 "a real server needs manual GPU mode with provenance")
+            if problem:
+                raise ValueError("Endpoint is TensorRamp's fake server; refusing to record it as GPU evidence")
+            if response.status != 200:
+                raise ValueError(f"Endpoint returned status {response.status} for {path}")
+            return json.loads(response.read(MAX_EVENT_BYTES))
         finally:
             connection.close()
 
+    def preflight(self, model, timeout=5):
+        served = [item["id"] for item in self._get("/v1/models", timeout)["data"]]
+        source = self.provenance
+        if source is not None and source.adapter_name is None and set(served) != {source.base_model}:
+            raise ValueError("Server without LoRA must list only the base model")
+        if source is not None and not {source.base_model, source.adapter_name or source.base_model} <= set(served):
+            raise ValueError("Server does not list both the base model and the adapter")
+        if model not in served:
+            raise ValueError("Endpoint does not serve the workload model")
+        if source is not None and self._get("/version", timeout)["version"] != source.vllm_version:
+            raise ValueError("Server version differs from the declared vLLM version")
+
 
 def request_body(workload, prompt):
-    return {"model": workload.model, "messages": [{"role": "user", "content": prompt.content}],
+    return {"model": workload.model, "messages": workload.messages(prompt),
             "max_tokens": prompt.max_tokens, "temperature": workload.temperature, "seed": workload.seed,
             "ignore_eos": workload.ignore_eos, "n": 1, "stream": True,
             "stream_options": {"include_usage": True}}
 
 
-def _receive(connection, recorder, body, now, seen):
+def _receive(endpoint, connection, recorder, body, now, seen):
     connection.request("POST", "/v1/chat/completions", body=body, headers={
         "Content-Type": "application/json", "Accept": "text/event-stream", "Connection": "close"})
     response = connection.getresponse()
     seen["http_status"] = response.status
-    if response.getheader(MARKER_HEADER) != MARKER:
-        raise RequestFailure("unapproved_endpoint", "missing_synthetic_marker")
+    problem = endpoint.class_problem(response)
+    if problem:
+        raise RequestFailure("unapproved_endpoint", problem)
     if response.status != 200:
         raise RequestFailure("http_error", f"status_{response.status}")
     if response.getheader("Content-Type", "").split(";")[0].strip().lower() != "text/event-stream":
@@ -297,7 +317,7 @@ def _receive(connection, recorder, body, now, seen):
 
 
 def execute_request(endpoint, workload, phase, index, now, cancellation):
-    prompt = workload.prompt_for(index)
+    prompt = workload.prompt_for(phase, index)
     recorder = StreamRecorder(prompt.max_tokens)
     body = canonical_json(request_body(workload, prompt))
     timeout, connection, seen = workload.request_timeout_seconds, None, {}
@@ -307,7 +327,7 @@ def execute_request(endpoint, workload, phase, index, now, cancellation):
             connection, sock = endpoint.connect(timeout)
             seen["connected_ns"] = now()
             watch.attach(sock)
-            end = _receive(connection, recorder, body, now, seen)
+            end = _receive(endpoint, connection, recorder, body, now, seen)
         except RequestFailure as failure:
             outcome, detail = failure.outcome, failure.detail
         except (socket.timeout, TimeoutError):  # distinct types before Python 3.10
@@ -365,8 +385,13 @@ def client_environment(clock_name="monotonic"):
             "source_sha256": sources}
 
 
-def run_benchmark(workload, endpoint_url, *, cancellation=None, clock=time.monotonic_ns):
-    endpoint = Endpoint(endpoint_url)
+def run_benchmark(workload, endpoint_url, *, provenance=None, server_in_process=False, cancellation=None,
+                  clock=time.monotonic_ns, cpu_clock=time.process_time_ns):
+    """Passing provenance selects manual GPU evidence; otherwise only the marked fake server is accepted."""
+    endpoint = Endpoint(endpoint_url, provenance)
+    if provenance is not None and (server_in_process or workload.model not in
+                                   (provenance.base_model, provenance.adapter_name)):
+        raise ValueError("Workload model must be the declared base model or adapter on an external server")
     endpoint.preflight(workload.model)
     cancellation = cancellation or Cancellation()
     started_utc, origin = datetime.now(timezone.utc).isoformat(), clock()
@@ -379,17 +404,24 @@ def run_benchmark(workload, endpoint_url, *, cancellation=None, clock=time.monot
     deadline.start()
     try:
         records = _run_phase("warmup", workload.warmup_requests, workload, endpoint, now, cancellation)
+        cpu, wall = cpu_clock(), clock()
         records += _run_phase("measured", workload.measured_requests, workload, endpoint, now, cancellation)
+        cpu, wall = (cpu_clock() - cpu) / 1e9, max(clock() - wall, 1) / 1e9
     finally:
         deadline.cancel()
     # A stop signal that arrived after the last request changed nothing.
     finished = (len(records) == workload.warmup_requests + workload.measured_requests
                 and not any(record.outcome == "cancelled" for record in records))
+    gpu = provenance is not None
     return Report(
-        schema_version="1", kind="inference_benchmark", evidence_class="synthetic", evidence_notice=NOTICE,
+        schema_version="1", kind="inference_benchmark", evidence_class="manual_gpu" if gpu else "synthetic",
+        evidence_notice=GPU_NOTICE if gpu else NOTICE, provenance=provenance,
         run_id=uuid4(), started_utc=started_utc, status="completed" if finished else cancellation.reason,
-        workload=workload, workload_sha256=digest(workload.model_dump(mode="json")),
+        workload=workload, workload_sha256=workload.sha256(),
         prompt_set_sha256=workload.prompt_set_sha256(),
-        endpoint={"url": endpoint.url, "api": "/v1/chat/completions", "synthetic_marker": MARKER},
-        client_environment=client_environment(), methodology=METHODOLOGY, unavailable=UNAVAILABLE,
+        endpoint={"url": endpoint.url, "api": "/v1/chat/completions", **({} if gpu else {"synthetic_marker": MARKER})},
+        client_environment=client_environment(), methodology=GPU_METHODOLOGY if gpu else METHODOLOGY,
+        unavailable=GPU_UNAVAILABLE if gpu else UNAVAILABLE,
+        client_cpu=ClientCPU(scope="client_and_fake_server" if server_in_process else "client_process",
+                             cpu_seconds=cpu, wall_seconds=wall, mean_cores=cpu / wall),
         warmup=summarize_warmup(workload, records), summary=summarize(workload, records), requests=records)

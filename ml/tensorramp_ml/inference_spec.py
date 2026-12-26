@@ -1,20 +1,25 @@
 """Versioned workload, per-request evidence and report contracts for inference benchmarks."""
+from datetime import datetime
 import math
+import re
 from typing import Dict, List, Literal, Optional
 from uuid import UUID
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_serializer, model_validator
 
 from .artifacts import SHA, Contract
 from .spec import digest
 
 NS_PER_MS = 1_000_000
+MARKER = "fake-stream-v1"
 PERCENTILES = (50, 95, 99)
 MIN_TAIL_SAMPLES = 2
 FAILURES = ("connection_error", "http_error", "timeout", "cancelled", "malformed_stream",
             "interrupted_stream", "server_error", "empty_output", "unapproved_endpoint")
 NOTICE = ("Synthetic evidence from a local fake endpoint. Timings describe the client and the fake "
           "server's script, not vLLM, CUDA or any language model.")
+GPU_NOTICE = ("Self-reported manual GPU evidence. Client timings were measured, but the server, versions, GPU identity and "
+              "adapter are declared by the operator. This is not proof of hardware identity or of a managed run.")
 METHODOLOGY = {
     "clock": "Client time.monotonic_ns; offsets are nanoseconds from one per-run origin.",
     "load_model": "Closed loop: each of `concurrency` workers starts its next request after its previous one ends. "
@@ -38,6 +43,37 @@ METHODOLOGY = {
                "and by offered, i.e. started, measured requests (fraction).",
     "warmup": "Warmup finishes before measurement starts. Its records are retained but excluded from the summary.",
 }
+
+GPU_METHODOLOGY = {
+    **METHODOLOGY,
+    "provenance": "Declared by the operator. The client only checks that the server lists both models, reports the declared "
+                  "vLLM version and does not carry the fake server's marker.",
+    "fixed_output": "With ignore_eos the model continues past its natural end, so output is for timing, not quality. Tokens "
+                    "that render as empty text are counted by the server but have no content arrival, which biases TPOT low.",
+    "targets": "Base and adapter requests use one LoRA-enabled server, unless the provenance declares no adapter. Base timings "
+               "may differ between a server with LoRA enabled and one without.",
+}
+UNAVAILABLE = {
+    "gpu_memory": "not captured: no GPU is involved and the client cannot observe one",
+    "server_side_timing": "not captured: the client only sees network arrivals",
+    "server_queue_time": "not captured: it is included in TTFT and cannot be separated by the client",
+    "kv_and_prefix_cache": "not captured: the endpoint reports no cache state",
+    "inter_token_latency": "not reported: the stream only shows chunk boundaries",
+}
+GPU_UNAVAILABLE = {
+    **UNAVAILABLE,
+    "gpu_memory": "not in this report: the client cannot observe it; see the separate sampler file if one was recorded",
+    "kv_and_prefix_cache": "not captured by the client: prefix caching is only declared off in the server arguments",
+    "hardware_identity": "not verified: GPU identifiers and versions are self-reported",
+}
+
+
+def omit_unset(names):
+    """Serializer dropping optional fields added after version 1, so earlier hashes and reports are unchanged."""
+    def serialize(self, handler):
+        value = handler(self)
+        return {key: item for key, item in value.items() if item is not None or key not in names}
+    return model_serializer(mode="wrap")(serialize)
 
 
 class Prompt(Contract):
@@ -72,20 +108,42 @@ class Workload(Contract):
     request_timeout_seconds: float = Field(gt=0, le=600)
     max_run_seconds: float = Field(gt=0, le=3600)
     slo: Optional[SLO] = None
+    system: Optional[str] = Field(default=None, min_length=1, max_length=65536)
+    # Every warmup and measured request gets its own prompt, instead of cycling through the list.
+    distinct_prompts: Optional[Literal[True]] = None
+    _serialize = omit_unset(("system", "distinct_prompts"))
 
     @model_validator(mode="after")
     def unique_prompts(self):
         if len({prompt.id for prompt in self.prompts}) != len(self.prompts):
             raise ValueError("Prompt identifiers must be unique")
+        if self.distinct_prompts and (
+                len(self.prompts) != self.measured_requests + self.warmup_requests
+                or len({prompt.content for prompt in self.prompts}) != len(self.prompts)):
+            raise ValueError("Distinct prompts need exactly one different prompt per request")
         return self
 
-    def prompt_for(self, index):
+    def prompt_for(self, phase, index):
+        if self.distinct_prompts and phase == "warmup":
+            index += self.measured_requests
         return self.prompts[index % len(self.prompts)]
+
+    def messages(self, prompt):
+        system = [] if self.system is None else [{"role": "system", "content": self.system}]
+        return system + [{"role": "user", "content": prompt.content}]
 
     def prompt_set_sha256(self):
         """Identity of what is asked, independent of request count, concurrency and SLO."""
         value = self.model_dump(mode="json")
-        return digest({key: value[key] for key in ("model", "prompts", "temperature", "seed", "ignore_eos")})
+        keys = ("model", "prompts", "temperature", "seed", "ignore_eos", "system", "distinct_prompts")
+        return digest({key: value[key] for key in keys if key in value})
+
+    def sha256(self):
+        return digest(self.model_dump(mode="json"))
+
+    def prompts_sha256(self):
+        """Identity of the prompts alone, equal for matching base and adapter cells."""
+        return digest([self.system, [prompt.model_dump(mode="json") for prompt in self.prompts]])
 
 
 class RequestRecord(Contract):
@@ -194,12 +252,91 @@ class WarmupSummary(Contract):
     succeeded: int
 
 
+class ClientCPU(Contract):
+    """User plus system CPU time of the client process during the measured phase only."""
+    scope: Literal["client_process", "client_and_fake_server"]
+    cpu_seconds: float = Field(ge=0)
+    wall_seconds: float = Field(gt=0)
+    mean_cores: float = Field(ge=0)
+
+    @model_validator(mode="after")
+    def consistent(self):
+        if self.mean_cores != self.cpu_seconds / self.wall_seconds:
+            raise ValueError("Client CPU accounting does not add up")
+        return self
+
+
+ADAPTER_FILES = ("adapter_config.json", "adapter_model.safetensors")
+GPU_UUID = r"^GPU-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+VERSION = r"^[0-9]+(\.[0-9A-Za-z+]+)+$"
+
+
+def argument(arguments, name):
+    """Value of `--name value` or `--name=value`; the flag must appear exactly once."""
+    found = [arguments[i + 1] if item == name and i + 1 < len(arguments) else item[len(name) + 1:]
+             for i, item in enumerate(arguments) if item == name or item.startswith(name + "=")]
+    return found[0] if len(found) == 1 else None
+
+
+class Provenance(Contract):
+    """Operator-declared server identity. Self-reported: nothing here proves which hardware ran."""
+    attestation: Literal["self_reported"]
+    vllm_version: str = Field(pattern=VERSION)
+    torch_version: str = Field(pattern=VERSION)
+    cuda_version: str = Field(pattern=VERSION)
+    driver_version: str = Field(pattern=VERSION)
+    server_python_version: str = Field(pattern=VERSION)
+    server_arguments: List[str] = Field(min_length=1, max_length=200)
+    base_model: str = Field(min_length=1, max_length=256)
+    base_model_revision: str = Field(pattern=r"^[0-9a-f]{40}$")
+    # Both explicitly null for a server started without LoRA support.
+    adapter_name: Optional[str] = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
+    adapter_sha256: Optional[Dict[str, str]]
+    assigned_gpu_uuids: List[str] = Field(min_length=1, max_length=16)
+    selected_gpu_uuid: str
+    session_started_utc: str
+
+    @field_validator("session_started_utc")
+    @classmethod
+    def aware_timestamp(cls, value):
+        try:
+            aware = datetime.fromisoformat(value.replace("Z", "+00:00")).tzinfo is not None
+        except ValueError:
+            aware = False
+        if not aware:
+            raise ValueError("Session start must be an ISO timestamp with a UTC offset")
+        return value
+
+    @model_validator(mode="after")
+    def consistent(self):
+        uuids, arguments = self.assigned_gpu_uuids, self.server_arguments
+        if (any(not re.fullmatch(GPU_UUID, value) for value in uuids) or len(set(uuids)) != len(uuids)
+                or self.selected_gpu_uuid not in uuids):
+            raise ValueError("Selected GPU must be one of the distinct assigned GPU UUIDs")
+        hashes = self.adapter_sha256
+        if (hashes is None) != (self.adapter_name is None):
+            raise ValueError("Adapter name and hashes must be declared together")
+        if hashes is not None and (set(hashes) != set(ADAPTER_FILES)
+                                   or any(not re.fullmatch(SHA, value) for value in hashes.values())):
+            raise ValueError("Both adapter files need a SHA-256 hash")
+        if any(item.startswith(("--api-key", "--hf-token")) for item in arguments):
+            raise ValueError("Server arguments must not contain credentials")
+        if (argument(arguments, "--revision") != self.base_model_revision
+                or argument(arguments, "--tokenizer-revision") != self.base_model_revision
+                or argument(arguments, "--host") != "127.0.0.1"
+                or arguments.count("--no-enable-prefix-caching") != 1
+                or (any("lora" in item for item in arguments) if self.adapter_name is None else
+                    not (argument(arguments, "--lora-modules") or "").startswith(self.adapter_name + "=")
+                    or arguments.count("--enable-lora") != 1)):
+            raise ValueError("Server arguments do not match the declared model, adapter and loopback setup")
+        return self
+
+
 class Report(Contract):
     schema_version: Literal["1"]
     kind: Literal["inference_benchmark"]
-    # Only synthetic evidence exists today. A real server needs a reviewed new class.
-    evidence_class: Literal["synthetic"]
-    evidence_notice: Literal[NOTICE]
+    evidence_class: Literal["synthetic", "manual_gpu"]
+    evidence_notice: Literal[NOTICE, GPU_NOTICE]
     run_id: UUID
     started_utc: str
     status: Literal["completed", "cancelled", "run_deadline"]
@@ -213,6 +350,24 @@ class Report(Contract):
     warmup: WarmupSummary
     summary: Summary
     requests: List[RequestRecord]
+    provenance: Optional[Provenance] = None
+    client_cpu: Optional[ClientCPU] = None
+    _serialize = omit_unset(("provenance", "client_cpu"))
+
+    @model_validator(mode="after")
+    def classes_stay_separate(self):
+        if self.evidence_class == "synthetic":
+            valid = (self.evidence_notice == NOTICE and self.provenance is None
+                     and self.endpoint.get("synthetic_marker") == MARKER)
+        else:
+            source = self.provenance
+            valid = (self.evidence_notice == GPU_NOTICE and "synthetic_marker" not in self.endpoint
+                     and self.unavailable == GPU_UNAVAILABLE and source is not None
+                     and self.workload.model in (source.base_model, source.adapter_name)
+                     and self.client_cpu is not None and self.client_cpu.scope == "client_process")
+        if not valid:
+            raise ValueError("Report content does not match its evidence class")
+        return self
 
 
 def measured(value):
@@ -223,13 +378,17 @@ def missing(reason):
     return Metric(unavailable_reason=reason)
 
 
+def percentile(ordered, percent):
+    """Nearest rank over sorted values, or the reason there are too few of them."""
+    count, needed = len(ordered), math.ceil(MIN_TAIL_SAMPLES * 100 / (100 - percent))
+    if count < needed:
+        return missing(f"insufficient_samples:{count}<{needed}")
+    return measured(ordered[math.ceil(percent * count / 100) - 1])
+
+
 def distribution(values, eligible):
     ordered, count = sorted(values), len(values)
-    result = {}
-    for percent in PERCENTILES:
-        needed = math.ceil(MIN_TAIL_SAMPLES * 100 / (100 - percent))
-        result[f"p{percent}"] = (measured(ordered[math.ceil(percent * count / 100) - 1]) if count >= needed
-                                 else missing(f"insufficient_samples:{count}<{needed}"))
+    result = {f"p{percent}": percentile(ordered, percent) for percent in PERCENTILES}
     basic = {"minimum": min, "mean": lambda items: math.fsum(items) / len(items), "maximum": max}
     for name, function in basic.items():
         result[name] = measured(function(ordered)) if ordered else missing("no_samples")
@@ -305,16 +464,16 @@ def validate_report(data):
     """Validate saved JSON and recompute everything derived from its raw records."""
     report = Report.model_validate_json(data)
     workload, records = report.workload, report.requests
-    if (report.workload_sha256 != digest(workload.model_dump(mode="json"))
+    if (report.workload_sha256 != workload.sha256()
             or report.prompt_set_sha256 != workload.prompt_set_sha256()):
         raise ValueError("Workload hash mismatch")
-    if report.methodology != METHODOLOGY:
+    if report.methodology != (METHODOLOGY if report.evidence_class == "synthetic" else GPU_METHODOLOGY):
         raise ValueError("Unknown measurement methodology")
     for phase, planned in (("warmup", workload.warmup_requests), ("measured", workload.measured_requests)):
         found = [record for record in records if record.phase == phase]
         if ([record.index for record in found] != list(range(len(found))) or len(found) > planned
                 or (report.status == "completed" and len(found) != planned)
-                or any(record.prompt_id != workload.prompt_for(record.index).id for record in found)):
+                or any(record.prompt_id != workload.prompt_for(phase, record.index).id for record in found)):
             raise ValueError("Request records do not match the workload")
     warmup_ends = [record.end_ns for record in records if record.phase == "warmup"]
     starts = [record.start_ns for record in records if record.phase == "measured"]

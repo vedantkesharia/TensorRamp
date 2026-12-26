@@ -305,7 +305,7 @@ def test_name_resolving_off_loopback_is_refused_before_sending(monkeypatch):
 def test_unmarked_server_is_refused_before_any_prompt(monkeypatch):
     monkeypatch.setattr("tensorramp_ml.inference_fake_server.MARKER", "something-else")
     with serve(MODEL) as server:
-        with pytest.raises(ValueError, match="real servers are not approved"):
+        with pytest.raises(ValueError, match="needs manual GPU mode with provenance"):
             client.run_benchmark(workload(), server.url)
     assert server.bodies == []
 
@@ -315,7 +315,8 @@ def test_report_is_labeled_synthetic_and_tampering_is_detected():
     saved = report.model_dump(mode="json")
     assert set(saved) == {"schema_version", "kind", "evidence_class", "evidence_notice", "run_id", "started_utc",
                           "status", "workload", "workload_sha256", "prompt_set_sha256", "endpoint",
-                          "client_environment", "methodology", "unavailable", "warmup", "summary", "requests"}
+                          "client_environment", "methodology", "unavailable", "warmup", "summary", "requests",
+                          "client_cpu"}
     assert (saved["schema_version"], saved["evidence_class"]) == ("1", "synthetic")
     assert "not vLLM" in saved["evidence_notice"] and {"gpu_memory", "server_side_timing"} <= set(saved["unavailable"])
     for path, value in ((("evidence_class",), "measured_vllm"), (("evidence_notice",), "vLLM on T4"),

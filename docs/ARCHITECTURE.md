@@ -1,5 +1,9 @@
 # Architecture
 
+## Manual vLLM experiment (2026-12-26)
+
+A Kaggle notebook calls packaged stage code that starts one loopback vLLM server, samples it from separate processes, benchmarks it and writes one archive. The Mac validates that archive offline. Nothing connects to the scheduler, workers, PostgreSQL or MLflow, and the evidence is `manual_gpu`, never managed. See decisions 0029 and 0030.
+
 ## Synthetic inference benchmark client (2026-12-25)
 
 A standalone, closed-loop streaming client measures a marked loopback fake endpoint. It lives beside the ML modules, reuses their strict contract, canonical JSON and hash helpers, and writes one self-validating JSON report. It has no database, scheduler, worker or MLflow connection, and it refuses non-loopback or unmarked servers. No real inference server is integrated. See `INFERENCE_BENCHMARK.md` and decision 0028.

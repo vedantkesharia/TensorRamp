@@ -18,6 +18,8 @@ The pair is registered as two separate method comparisons plus a shared pair row
 
 ## Next milestone: bounded vLLM inference benchmark
 
+**Status (2026-12-26): the real experiment is prepared and not approved to run; no serving result exists.** It measures latency, throughput, SLO attainment and memory for the base model and our LoRA adapter on one T4. Definitions: `INFERENCE_BENCHMARK.md`. Runbook and session cap: `KAGGLE_VLLM_PLAN.md`.
+
 **Status (2026-12-25): the Mac-local preparation below is implemented with synthetic evidence only; no vLLM or CUDA serving result exists.** Exact metric definitions, limits and the concrete GPU proposal are in `INFERENCE_BENCHMARK.md`, which takes precedence over the outline here.
 
 **Mac-local preparation:** implement a streaming OpenAI-compatible benchmark client, explicit request/event schema and local fake endpoint. Test event-order validation, tokenizer/server token-count reconciliation, failure handling, concurrency, percentile and throughput calculations, and SLO/goodput aggregation with synthetic fixtures. Do not download model weights, install vLLM or treat fake-server timings as performance results.

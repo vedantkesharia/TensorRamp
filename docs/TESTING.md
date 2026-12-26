@@ -1,5 +1,26 @@
 # Testing
 
+## Kaggle vLLM experiment (2026-12-26 UTC)
+
+Focused: `PYTHONPATH=backend:ml .venv/bin/python -m pytest -q tests/test_vllm_kaggle.py` — **70 passed**.
+
+A scripted stand-in (`tests/fixtures/fake_vllm.py`) takes vLLM's arguments, routes and log lines, so all stages run as real processes. In that rehearsal only the installer, the two commands inside the new environment and the adapter identity are replaced. **It proves the orchestration, not vLLM.**
+
+Coverage: a complete run and archive; repeated and changed stages; 12 kinds of inconsistent evidence with matching hashes; altered, rehashed and damaged archives; failed server start, retry and a killed server; missing token usage; session limits and CPU mode; partial matrix; package lookup, unsafe and corrupted ZIPs; wrong adapter; unsupported GPU, image and runtime; dependency conflicts; mixed output; credential removal; SLO, percentile, telemetry and saturation arithmetic; the disabled notebook; the packaged source running on its own; the probe and model commands against stand-in libraries; the lock file.
+
+FINAL_REGRESSION
+
+
+## Real-server evidence class and base-versus-adapter workload (2026-12-26 UTC)
+
+Focused: `PYTHONPATH=backend:ml .venv/bin/python -m pytest -q tests/test_inference_gpu_evidence.py tests/test_inference_benchmark.py` — **112 passed** (65 new, 47 existing). Two existing assertions were updated: the new refusal message, and the new `client_cpu` report field.
+
+Coverage: class separation and relabeling; a report from commit `3a7f03c` and the shipped workload hash; each missing provenance field and 17 inconsistent ones; marker refusal at preflight and mid-run; version and model checks; prompt equality with `llm_data.messages()`; cell completeness, order and pairing; plan freezing and tampering; adapter effect versus nondeterminism; adapter export, tampering, configuration and tensors; sampler start, stop, signal and failures; CPU accounting; the overhead command.
+
+The real-server path is tested against a fake server with its marker removed, only inside tests. The sampler uses a fake `nvidia-smi`. One test exports the real v4 adapter and is skipped where that local evidence is missing.
+
+**First full regression: 357 passed, 14 failed, 3 errors of 374.** All 17 had one cause outside the code. The local wrapper script reused a pytest folder, and the test database still had snapshot stores registered at those paths with their old inode, so the store identity check refused them. The 17 passed in a fresh folder without any code or assertion change. **Use a new `--basetemp` for every run against the same test database.**
+
 ## Synthetic inference benchmark client (2026-12-25 UTC)
 
 Focused: `PYTHONPATH=backend:ml .venv/bin/python -m pytest -q tests/test_inference_benchmark.py` — **47 passed in 2.49s**, repeated three times. Parser and timing tests use controlled arrival times; aggregation tests use constructed records; concurrency and cancellation tests use barriers and events. Deadline, TTFT and HTTP tests use a real loopback socket and short real delays.

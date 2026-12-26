@@ -1,5 +1,23 @@
 # Implementation status
 
+## Kaggle vLLM experiment prepared (2026-12-26 UTC)
+
+The base-versus-adapter experiment is ready to run by hand: a disabled-by-default notebook, reproducible source and adapter packages, a hash-locked vLLM 0.23.0 environment, staged execution with partial export, and an offline archive validator (decision 0030, runbook `KAGGLE_VLLM_PLAN.md`).
+
+**Rehearsed only with a scripted stand-in. No vLLM, GPU, Kaggle session or model was used, and the locked environment has never been installed.** No migration or registry change; the import into PostgreSQL and MLflow is a design.
+
+FINAL_REGRESSION
+
+**Next bounded milestone:** the real Kaggle run. It is **not approved**.
+
+## Real-server evidence class and base-versus-adapter workload (2026-12-26 UTC)
+
+The benchmark client can now record a real vLLM server as self-reported `manual_gpu` evidence, separate from synthetic evidence (decision 0029). Also added: the training prompt layout, an 18-cell base-versus-adapter matrix with a frozen SLO plan, adapter export and verification, an adapter-applied check, a GPU-memory sampler, client CPU accounting and an overhead command. Earlier reports and workload hashes are unchanged.
+
+**Tested only with fixtures and the fake server. No vLLM, GPU or model was used.** The real v4 step-8 LoRA adapter was exported and verified locally; it matches vLLM 0.23.0 on paper and has not been loaded there. Prompt token counts are estimates until the pinned tokenizer is available. See `INFERENCE_BENCHMARK.md`.
+
+The first full regression had 17 failures from a reused test folder, not from the code; see `TESTING.md`.
+
 ## Synthetic inference benchmark client (2026-12-25 UTC)
 
 Implemented a Mac-local streaming benchmark client, versioned workload and report contracts, a scripted vLLM-style fake endpoint and a CLI. **All evidence is synthetic: no vLLM, CUDA or real model server was benchmarked.** The client accepts only an explicit loopback endpoint carrying the fake server's marker, so it cannot target a real server without a reviewed change (decision 0028). No dependency, migration or registry change.

@@ -1,4 +1,6 @@
 # GPU strategy
+**Next GPU use (2026-12-26, not approved):** one manual Kaggle session for the vLLM base-versus-adapter benchmark. Recommended cap 150 minutes on T4 or T4 x2, one GPU used, $0. A free CPU-only session can check the setup first. See `KAGGLE_VLLM_PLAN.md`.
+
 **Current status (2026-12-25 UTC):** The manually executed v4 matched eight-step LoRA/QLoRA experiment passed the method and cross-method evidence validators and was registered as a pair; measurements and limits are in `QLORA_COMPARISON_EVIDENCE.md`. Two Tesla T4s were assigned, exactly one selected and visible. This validates only the reported manual run; it does not prove Kaggle account quota debit, actual shutdown, producer identity, or future-image compatibility. No additional GPU run or upload was started by Copilot. The local benchmark client is implemented with synthetic evidence only; the proposed single-T4 vLLM experiment and platform comparison are in `INFERENCE_BENCHMARK.md` and require separate approval. Managed CUDA, remote execution and physical GPU scheduling remain disabled.
 
 ## Historical partial evidence and v3 preparation (superseded by v4)
