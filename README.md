@@ -28,9 +28,9 @@ HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python -m pytest -q -rs
 
 The project is **not fully reproducible from Git alone**: Python packages and the PostgreSQL image are external dependencies, and manual Kaggle experiments require separately obtained model/data assets, platform access, and approval. Curated evidence summaries and limitations in `docs/` are intended for version control; raw benchmark JSON, checkpoints, model weights, executed notebooks, Kaggle ZIPs and downloaded evidence remain local and ignored. The summaries do not replace those raw artifacts.
 
-## Manual Git initialization and pre-push review
+## Pre-push review
 
-This workspace currently has no Git repository. Do not initialize one until you are ready to review and publish. Choose repository visibility yourself when creating a GitHub repository manually. Before pushing, review status and both staged/unstaged diffs; run a redacted secret scan and inspect large-file candidates:
+This workspace is a Git repository on branch `main` with an `origin` remote. Commits and pushes are made manually. Before pushing, review status and both staged/unstaged diffs; run a redacted secret scan and inspect large-file candidates:
 
 ```sh
 git status --short --branch
@@ -43,19 +43,17 @@ gitleaks dir --redact .
 find . -type f -size +10M -not -path './.git/*' -print
 ```
 
-If Git is not initialized, first run `git init -b main`. The reviewed notebook allowlist is `phase3_colab_pilot.ipynb`, `phase3_kaggle_cpu_check.ipynb`, `phase3_kaggle_pilot.ipynb`, `cuda_comparison_kaggle_t4x2_approved_45m.ipynb`, and `qlora_comparison_kaggle_v4.ipynb`. Stage only reviewed source, tests, migrations, configuration templates, setup documentation, and those notebooks; do not stage `.env`, `artifacts/`, `.local/`, `output_*`, or raw experiment results. After reviewing the staged diff and confirming the secret/large-file scans, commit manually. Create the GitHub repository with the visibility you choose, then set its URL and push:
+The reviewed notebook allowlist is `phase3_colab_pilot.ipynb`, `phase3_kaggle_cpu_check.ipynb`, `phase3_kaggle_pilot.ipynb`, `cuda_comparison_kaggle_t4x2_approved_45m.ipynb`, and `qlora_comparison_kaggle_v4.ipynb`. Stage only reviewed source, tests, migrations, configuration templates, setup documentation, and those notebooks; do not stage `.env`, `artifacts/`, `.local/`, `output_*`, or raw experiment results. After reviewing the staged diff and confirming the secret/large-file scans, commit and push manually:
 
 ```sh
-git init -b main
 git add .gitignore .env.example AGENTS.md .github README.md alembic.ini compose.yaml configs docker docs migrations backend ml scripts tests pyproject.toml
 git add notebooks/phase3_colab_pilot.ipynb notebooks/phase3_kaggle_cpu_check.ipynb notebooks/phase3_kaggle_pilot.ipynb notebooks/cuda_comparison_kaggle_t4x2_approved_45m.ipynb notebooks/qlora_comparison_kaggle_v4.ipynb
 git status --short
 git diff --cached --check
 git diff --cached
 gitleaks dir --redact .
-git remote add origin https://github.com/<OWNER>/<REPOSITORY>.git
-git commit -m "Initial TensorRamp source import"
-git push -u origin main
+git commit
+git push origin main
 ```
 
-Run the pre-push large-file check above before committing and investigate anything over 10 MiB. Do not treat `.gitignore` as protection for files already tracked or present in Git history. This project has not yet been initialized, so there is no local history to inspect.
+Run the pre-push large-file check above before committing and investigate anything over 10 MiB. Do not treat `.gitignore` as protection for files already tracked or present in Git history. No full secret scan of the Git history has been recorded; `gitleaks` was not installed at the last audit.

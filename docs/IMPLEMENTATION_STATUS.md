@@ -1,5 +1,17 @@
 # Implementation status
 
+## Synthetic inference benchmark client (2026-12-25 UTC)
+
+Implemented a Mac-local streaming benchmark client, versioned workload and report contracts, a scripted vLLM-style fake endpoint and a CLI. **All evidence is synthetic: no vLLM, CUDA or real model server was benchmarked.** The client accepts only an explicit loopback endpoint carrying the fake server's marker, so it cannot target a real server without a reviewed change (decision 0028). No dependency, migration or registry change.
+
+Client-side latency, TTFT, inter-chunk gaps, throughput and goodput are measured. Token counts, TPOT and token throughput are reported only from valid server usage. Inter-token latency, server queue time, GPU memory and cache state are marked unavailable. Definitions, limits and the unapproved GPU proposal are in `INFERENCE_BENCHMARK.md`.
+
+Full regression: **309 passed, 0 failed, 0 skipped** (262 existing and 47 new). Both databases remain at 0030 with no drift, zero active reservations and zero valid credentials.
+
+Close-out on 2026-12-26 UTC: synthetic runs at concurrency 1, 4, 16 and 32 each completed 200/200 requests. The audit found the development registry unchanged and all 1,707 running-state test jobs with expired leases. Details are in `TESTING.md`.
+
+**Next bounded milestone:** prepare the real vLLM base-versus-adapter Kaggle experiment. It is **not approved to run**. The client still refuses real servers, so a reviewed non-synthetic evidence class is needed first.
+
 ## Validated manual LoRA/QLoRA comparison and paired registration (2026-12-25 UTC)
 
 The user's v4 Kaggle archive passed bounded outer/nested archive inspection, both existing method validators, and the cross-method validator. All smoke, uninterrupted, interrupted and resumed stages completed for LoRA and QLoRA. The reports match the pinned model/data, workload, selected data, same-session runtime and hardware; QLoRA records 4-bit NF4 with double quantization, FP16 compute and bitsandbytes 0.50.0. Two Tesla T4s were assigned, with exactly one selected and visible to training. This was a manual pilot, not managed CUDA execution; see `QLORA_COMPARISON_EVIDENCE.md` for the full metrics, archive inventory, provenance and limitations.

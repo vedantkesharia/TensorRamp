@@ -1,5 +1,35 @@
 # Testing
 
+## Synthetic inference benchmark client (2026-12-25 UTC)
+
+Focused: `PYTHONPATH=backend:ml .venv/bin/python -m pytest -q tests/test_inference_benchmark.py` — **47 passed in 2.49s**, repeated three times. Parser and timing tests use controlled arrival times; aggregation tests use constructed records; concurrency and cancellation tests use barriers and events. Deadline, TTFT and HTTP tests use a real loopback socket and short real delays.
+
+Coverage: every two-way split and byte-by-byte delivery for LF, CRLF and CR streams; empty events and keepalives; first non-empty content; coalesced chunks; reported, missing, invalid and partial usage; concurrency bound; total deadline with a dripping server; cancellation and run deadline; HTTP errors, redirects, malformed and interrupted streams; warmup exclusion; throughput and goodput denominators; percentile sample floors; endpoint refusal; synthetic labels, schema and tamper detection.
+
+The first focused run had one failure. macOS drops connections to a bound but non-listening port, and the resulting OS `TimeoutError` was classified as `connection_error` on Python 3.9. The client now reports it as `timeout`, and the test covers both exception types.
+
+**Full regression: 309 passed, 0 failed, 0 skipped.** It ran as two parallel processes, which together collect all 309 tests:
+
+| Part | Files | Result |
+|---|---:|---|
+| No PostgreSQL or Docker | 7 | 105 passed, 2 warnings, 7.65s |
+| PostgreSQL/Docker, serial within the part | 15 | 204 passed, 19 warnings, 559.36s |
+
+The database part must stay serial: its tests share one test database and one CPU pool. Script: `.local/inference-benchmark/regression.sh`; logs beside it. The new tests were not run on Linux or another Python version.
+
+**Close-out check (2026-12-26 04:15 UTC):** the regression was not rerun. Both logs end in a complete pytest summary, and code, tests, migrations and configs are unchanged since the run. Then `scripts/benchmark_inference.py --fake` ran once per level, 200 measured requests each:
+
+| Concurrency | Failures | Peak in flight | TTFT p50 / p95 ms | Requests/s | Fake tokens/s |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 0 | 1 | 14.86 / 15.95 | 18.84 | 301 |
+| 4 | 0 | 4 | 14.23 / 16.46 | 75.33 | 1,205 |
+| 16 | 0 | 16 | 14.06 / 16.61 | 288.04 | 4,609 |
+| 32 | 0 | 32 | 13.74 / 18.46 | 542.73 | 8,684 |
+
+These are synthetic client-overhead numbers against scripted delays, not serving performance. Reports: `.local/inference-benchmark/closeout-20261226T041543Z-c*.json`.
+
+**Read-only audit:** both databases are at 0030 with no drift, zero active reservations and zero unexpired, unrevoked credentials. Development has 18 results, 122 artifact references, 3 comparisons, 1 pair and 11/11 delivered outbox events. The test database has 1,707 running-state jobs, all with expired leases; none were deleted or reconciled. No worker container is present and the MLflow port is closed.
+
 ## Validated manual v4 evidence and paired registry (2026-12-25 UTC)
 
 The downloaded archive passed bounded outer/nested path, member-count, size, hash and CRC checks. Both method bundles passed their existing validators, and the paired validator confirmed matching pinned settings, frozen selections, histories, runtime, assigned/selected GPU identities and session. No `state.pt` was deserialized. The executed notebook has no error cell outputs; its code differs from the generated v4 notebook only in Cell 1's session start, source mount and enabled run/download gates. Full evidence and hashes are in `QLORA_COMPARISON_EVIDENCE.md`.

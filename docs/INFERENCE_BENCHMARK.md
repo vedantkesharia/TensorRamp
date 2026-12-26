@@ -41,6 +41,17 @@ PYTHONPATH=backend:ml .venv/bin/python scripts/benchmark_inference.py --fake \
 
 ## Limits of the synthetic evidence
 
+Self-check on 2026-12-25 (Apple M5, in-process fake server scripted for a 10 ms first delay and 2 ms gaps; 200 requests per run, one run per level, no failures):
+
+| Concurrency | Peak in flight | TTFT p50 / p99 ms | Latency p50 / p99 ms | TPOT p50 ms | Requests/s |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | 14.86 / 15.72 | 53.08 / 53.90 | 2.54 | 18.81 |
+| 4 | 4 | 14.30 / 16.64 | 52.86 / 56.29 | 2.57 | 74.54 |
+| 16 | 16 | 13.81 / 17.42 | 53.07 / 57.74 | 2.59 | 288.72 |
+
+**These are not serving results.** They show that the client held the requested concurrency and that its latency barely grew up to 16 in this setup. The excess over the scripted delays combines sleep overshoot, connection setup and client/server overhead, which were not separated.
+
+
 - Fake timings come from scripted sleeps plus macOS scheduling. They say nothing about serving speed.
 - Load is closed loop: when the server slows, fewer requests are offered.
 - TTFT includes connection setup and any server queueing; the client cannot separate them.
