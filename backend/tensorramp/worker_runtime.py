@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import IO, Dict, Protocol
 from uuid import uuid4
 
+from .nvidia import UUID
+
 
 def sandbox_profile(workspace: Path, staging: Path, store: Path):
     quote = lambda path: json.dumps(str(path), ensure_ascii=False)
@@ -28,6 +30,85 @@ def sandbox_profile(workspace: Path, staging: Path, store: Path):
         Path.home().resolve(), workspace, workspace / ".venv", workspace / "ml",
         workspace / "backend" / "tensorramp", staging, store, staging,
     ))
+
+
+def gpu_request(uuid):
+    """Value of `--gpus`: one device by UUID, and only the driver parts that CUDA and nvidia-smi need."""
+    if not UUID.fullmatch(uuid):
+        raise ValueError("A GPU is assigned by its full UUID")
+    return f'device={uuid},"capabilities=compute,utility"'
+
+
+def reserved_container_arguments(owner, staging, image_id, cpu_millicores, ram_bytes, *, labels=(), gpu_uuid=None):
+    """Arguments of `docker create` for one reservation: no network, no privileges, only its staging directory.
+
+    With gpu_uuid the NVIDIA runtime adds exactly that device. The kernel, through the container's device rules, then
+    refuses every other GPU; a visibility variable alone would not.
+    """
+    if "," in str(staging) or "\n" in str(staging):
+        raise ValueError("Unsupported container staging path")
+    ram = str(ram_bytes)
+    return ["create", "--interactive", "--pull=never", "--name", "tensorramp-cpu-" + owner,
+            "--label", "org.tensorramp.owner=" + owner, *(part for label in labels for part in ("--label", label)),
+            "--network=none", "--read-only", "--user", f"{os.getuid()}:{os.getgid()}",
+            "--cap-drop=ALL", "--security-opt=no-new-privileges", f"--pids-limit={512 if gpu_uuid else 128}",
+            *(("--gpus", gpu_request(gpu_uuid)) if gpu_uuid else ()),
+            "--memory=" + ram, "--memory-swap=" + ram, f"--cpus={cpu_millicores // 1000}.{cpu_millicores % 1000:03d}",
+            "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=64m",
+            "--mount", f"type=bind,src={staging},dst=/work", "--env", "HOME=/work",
+            "--env", "TMPDIR=/work", image_id]
+
+
+def verify_gpu_isolation(container, gpu_uuid, staging):
+    """Compare what the container runtime recorded with what was asked for, before the container may start."""
+    host, config = container["HostConfig"], container["Config"]
+    requests = host.get("DeviceRequests") or []
+    mounts = [(mount.get("Type"), mount.get("Source"), mount.get("Destination")) for mount in container.get("Mounts") or []]
+    user = (config.get("User") or "").split(":")
+    if (len(requests) != 1 or requests[0].get("DeviceIDs") != [gpu_uuid] or requests[0].get("Count") not in (0, None)
+            or requests[0].get("Driver") not in ("", "nvidia", None) or host.get("Devices")
+            or host.get("Privileged") is not False or host.get("NetworkMode") != "none"
+            or host.get("ReadonlyRootfs") is not True or host.get("CapDrop") != ["ALL"] or host.get("CapAdd")
+            or not any(option.startswith("no-new-privileges") for option in host.get("SecurityOpt") or [])
+            or host.get("PidMode") or host.get("IpcMode") not in ("", "private", None) or host.get("VolumesFrom")
+            or not host.get("Memory") or not host.get("NanoCpus") or not host.get("PidsLimit")
+            or mounts != [("bind", str(staging), "/work")] or len(user) != 2 or "0" in user or not all(user)
+            or any(item.partition("=")[0] in ("NVIDIA_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES") for item in config.get("Env") or [])):
+        raise RuntimeError("Container isolation does not match the GPU reservation")
+
+
+def _absent(result):
+    return result.returncode and ("No such container" in result.stderr or "No such object" in result.stderr)
+
+
+def remove_owned_container(docker, owner, container_id=None, *, voluntary=False):
+    """Remove exactly the container of this launch and prove its absence, or raise.
+
+    docker must address the runtime that created the container: any other one would "prove" absence falsely.
+    Returns the immutable ID, or None if no container exists.
+    """
+    inspect = docker("container", "inspect", container_id or "tensorramp-cpu-" + owner)
+    if inspect.returncode:
+        if _absent(inspect):
+            return container_id
+        raise RuntimeError("Cannot establish container state")
+    container, = json.loads(inspect.stdout)
+    if ((container_id and container["Id"] != container_id) or
+            (container["Config"].get("Labels") or {}).get("org.tensorramp.owner") != owner):
+        raise RuntimeError("Container ownership mismatch")
+    if not container_id and container["State"]["Status"] != "created":
+        raise RuntimeError("Unrecorded container is not inert")
+    container_id = container["Id"]
+    if not re.fullmatch(r"[0-9a-f]{64}", container_id):
+        raise RuntimeError("Invalid immutable container identity")
+    if voluntary and (container["State"]["Status"] != "exited" or container["State"]["ExitCode"] != 0):
+        raise RuntimeError("Preempted container is not confirmed voluntarily exited")
+    result = docker("container", "rm", *(() if voluntary else ("--force",)), container_id)
+    if result.returncode:
+        raise RuntimeError("Local Docker command failed")
+    if not _absent(docker("container", "inspect", container_id)):
+        raise RuntimeError("Cannot confirm container removal")
+    return container_id
 
 
 class WorkerRuntime(Protocol):
@@ -57,6 +138,10 @@ class MacSandboxRuntime:
 
 
 class LinuxContainerRuntime:
+    architecture, label, module = "arm64", "cpu-worker-v1", "tensorramp_ml.local_worker"
+    allowed_env = {"PATH", "LANG", "GPG_KEY", "PYTHON_VERSION", "PYTHON_SHA256", "PYTHONPATH",
+                   "PYTHONDONTWRITEBYTECODE", "HF_HUB_OFFLINE", "HF_DATASETS_OFFLINE"}
+
     def __init__(self, image_id, *, docker=None):
         if not isinstance(image_id, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
             raise ValueError("An immutable local worker image ID is required")
@@ -76,18 +161,16 @@ class LinuxContainerRuntime:
             raise RuntimeError("Container worker requires a non-root host identity")
         result = self._docker("image", "inspect", self.image_id)
         if result.returncode:
-            raise RuntimeError("Approved local CPU worker image is unavailable")
+            raise RuntimeError("Approved local worker image is unavailable")
         image, = json.loads(result.stdout)
         config = image["Config"]
-        allowed_env = {"PATH", "LANG", "GPG_KEY", "PYTHON_VERSION", "PYTHON_SHA256", "PYTHONPATH",
-                       "PYTHONDONTWRITEBYTECODE", "HF_HUB_OFFLINE", "HF_DATASETS_OFFLINE"}
-        if (image["Id"] != self.image_id or image["Os"] != "linux" or image["Architecture"] != "arm64"
-                or (config.get("Labels") or {}).get("org.tensorramp.runtime") != "cpu-worker-v1"
+        if (image["Id"] != self.image_id or image["Os"] != "linux" or image["Architecture"] != self.architecture
+                or (config.get("Labels") or {}).get("org.tensorramp.runtime") != self.label
                 or config.get("User") != "65532:65532" or config.get("Entrypoint")
-                or config.get("Cmd") != ["python", "-m", "tensorramp_ml.local_worker"]
+                or config.get("Cmd") != ["python", "-m", self.module]
                 or config.get("Volumes") or config.get("Healthcheck")
-                or any(item.partition("=")[0] not in allowed_env for item in config.get("Env") or [])):
-            raise ValueError("Invalid local CPU worker image")
+                or any(item.partition("=")[0] not in self.allowed_env for item in config.get("Env") or [])):
+            raise ValueError("Invalid local worker image")
         self.preemption_capable = (config.get("Labels") or {}).get("org.tensorramp.preemption") == "checkpoint-boundary-v1"
 
     def launch(self, *, workspace, staging, store, env, stderr):
@@ -157,6 +240,21 @@ class LinuxContainerRuntime:
         if result.returncode and "No such container" not in result.stderr:
             raise RuntimeError("Cannot stop owned worker container")
         self.container_id = None
+
+
+class CudaContainerImage(LinuxContainerRuntime):
+    """Checks a CUDA worker image. Containers are created from it by the remote agent only."""
+    architecture, label, module = "amd64", "cuda-worker-v1", "tensorramp_ml.cuda_worker"
+
+    def validate(self):
+        super().validate()
+        image, = json.loads(self._docker("image", "inspect", self.image_id).stdout)
+        self.cuda_version = image["Config"]["Labels"].get("org.tensorramp.cuda", "")
+        if not re.fullmatch(r"\d+\.\d+", self.cuda_version):
+            raise ValueError("The CUDA worker image does not name its CUDA version")
+
+    def launch(self, **_):
+        raise RuntimeError("Physical GPUs are used through a remote worker agent only")
 
 
 def worker_runtime(name: str, image_id=None) -> WorkerRuntime:

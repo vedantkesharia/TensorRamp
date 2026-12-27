@@ -1,0 +1,145 @@
+# Every threshold is provisional: chosen from code timeouts and small local fixtures, not from production traffic.
+# They are not SLOs. "threshold_basis" says where each one comes from.
+groups:
+  - name: tensorramp-recording
+    rules:
+      - record: tensorramp:outbox_undelivered:sum
+        expr: sum by (environment) (tensorramp_outbox_events{state=~"pending|leased"})
+
+  - name: tensorramp-monitoring
+    rules:
+      - alert: TensorRampExporterDown
+        expr: up{job="tensorramp"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: The exporter cannot be scraped. Jobs are not affected, but nothing below is being observed.
+          threshold_basis: 4 missed scrapes at 15 s
+      - alert: TensorRampCollectionFailing
+        expr: tensorramp_exporter_collection_success == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: The exporter runs but cannot read PostgreSQL. Control-plane metrics are absent, not zero.
+          threshold_basis: 4 failed collections at 15 s
+      - alert: TensorRampSnapshotStale
+        expr: time() - tensorramp_exporter_last_success_timestamp_seconds > 120
+        labels: {severity: warning}
+        annotations:
+          summary: The last successful collection is more than 2 minutes old.
+          threshold_basis: 8 scrape intervals
+
+  - name: tensorramp-recovery
+    rules:
+      - alert: TensorRampLeaseNotRecovered
+        expr: sum by (environment, lease) (tensorramp_running_jobs{lease=~"overdue|missing"}) > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: A running job has no live lease and no reconciler has handled it.
+          threshold_basis: reconcilers poll at most every few seconds; one normal expiry clears long before 2 minutes
+      - alert: TensorRampExpiredLeaseHoldsReservation
+        expr: sum by (environment, class) (tensorramp_reservations{occupancy="overdue"}) > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: An expired lease or launch still holds reserved capacity.
+          threshold_basis: as above; container removal took seconds in local tests
+      - alert: TensorRampPhysicalCapacityStuck
+        expr: sum by (environment, occupancy) (tensorramp_reservations{class="physical",occupancy=~"stale|orphaned|quarantined|reclaiming"}) > 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: Physical capacity is held without a live lease, or a container's removal could not be confirmed.
+          threshold_basis: local reclamation finished within seconds; old simulated reservations are excluded on purpose
+      - alert: TensorRampHeartbeatMissing
+        expr: tensorramp_active_heartbeat_age_seconds > 60
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: A worker with a live lease has not sent a heartbeat for over a minute.
+          threshold_basis: heartbeats every 1 s by default. With leases of 60 s or less TensorRampLeaseNotRecovered applies instead.
+      - alert: TensorRampRepeatedExpiry
+        expr: sum by (environment) (increase(tensorramp_attempts_finished_total{outcome="expired"}[30m])) > 5
+        labels: {severity: warning}
+        annotations:
+          summary: More than 5 attempts expired within 30 minutes.
+          threshold_basis: guess for a single development machine
+      - alert: TensorRampCheckpointOld
+        expr: tensorramp_active_checkpoint_age_seconds{class="physical"} > 900
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: A running job has not published a checkpoint for 15 minutes.
+          threshold_basis: guess; fixture jobs checkpoint every few seconds
+      - alert: TensorRampPreemptionOverdue
+        expr: tensorramp_preemptions_overdue > 0
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: A preemption request passed its 15 s deadline without confirmed termination.
+          threshold_basis: 4 times REQUEST_SECONDS
+
+  - name: tensorramp-queue
+    rules:
+      - alert: TensorRampJobWaitingLong
+        expr: tensorramp_queue_oldest_ready_seconds > 1800
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: An enrolled job has been ready for over 30 minutes. Check that a supervisor is running and its capacity.
+          threshold_basis: guess for a single development machine
+
+  - name: tensorramp-outbox
+    rules:
+      - alert: TensorRampOutboxGrowing
+        expr: tensorramp:outbox_undelivered:sum > 10 and deriv(tensorramp:outbox_undelivered:sum[15m]) > 0
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: Undelivered tracking events keep increasing.
+          threshold_basis: guess; results stay safe in PostgreSQL
+      - alert: TensorRampOutboxOld
+        expr: tensorramp_outbox_oldest_undelivered_seconds > 3600
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: A tracking event is undelivered for over an hour. Delivery is started by hand; check MLflow, then drain.
+          threshold_basis: longer than the largest retry delay of 15 minutes
+      - alert: TensorRampOutboxDead
+        expr: sum by (environment, kind) (tensorramp_outbox_events{state="dead"}) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: A tracking event was given up. It needs an explicit requeue.
+          threshold_basis: any dead event needs a person
+
+  - name: tensorramp-remote-workers
+    rules:
+      - alert: TensorRampWorkerServerDown
+        expr: up{job="worker-server"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: The worker server cannot be scraped. Remote workers may be losing their leases.
+          threshold_basis: 4 missed scrapes at 15 s
+      - alert: TensorRampRemoteAgentSilent
+        expr: tensorramp_worker_server_agents{status="silent"} > 0 and on (environment) sum by (environment) (tensorramp_worker_server_reservations) > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: An agent is silent while remote capacity is occupied. Its reservations stay held until it proves them free.
+          threshold_basis: 12 times the 10 s heartbeat limit
+      - alert: TensorRampGpuQuarantined
+        expr: max by (environment, device) (tensorramp_worker_server_gpu_quarantine_seconds{source="nvidia-smi"}) > 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: A physical GPU is quarantined. The end of its workload or the state of the device is not proven.
+          threshold_basis: the agent retries for a minute before a quarantine lasts
+      - alert: TensorRampGpuUnusable
+        expr: max by (environment, device, status) (tensorramp_worker_server_gpu_status{source="nvidia-smi",status=~"blocked|missing|stale"}) == 1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: An approved physical GPU has been blocked, missing or unobserved for 5 minutes.
+          threshold_basis: 15 observation intervals of 20 s

@@ -9,7 +9,8 @@ from pathlib import Path
 import torch
 from safetensors.torch import load
 from .artifacts import write_json
-from .llm_artifacts import FILES, LLMCheckpoint, record, validate_checkpoint, safe_path
+from .llm_artifacts import FILES, LLMCheckpoint, record, safe_path
+from .llm_contract import validate_checkpoint
 from .spec import digest
 
 

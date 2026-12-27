@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from tensorramp.domain import Manifest
+from . import oplog
 from .checkpoints import copy_for_recovery, latest_for_recovery, publish
 from .leases import claim, register_worker, renew
 from .managed_results import publish_final_result
@@ -62,6 +63,11 @@ class LocalWorker:
         self.acknowledged_dispatch = acknowledged_dispatch
         self.worker_authorization = worker_authorization
         self._running = False
+        self.startup_timeout = None  # longer limit for the first message only
+        self.initialization_seconds = None
+
+    def _starting(self):
+        """Called while a new workload has not said anything yet."""
 
     def emit(self, event_type, **fields):
         if self.on_event:
@@ -79,6 +85,79 @@ class LocalWorker:
             self.process.stdin.close()
             self.process.stdout.close()
             self.stderr.close()
+
+    # The control-plane operations of one attempt. A remote agent replaces them with authenticated requests.
+    def _ready(self, restore_seconds):
+        if getattr(self.runtime, "launch_id", None) is None:
+            return
+        from .resources import active_for_job, mark_running
+        with Session(self.engine) as session, session.begin():
+            job = session.get(Job, self.job_id, with_for_update=True, populate_existing=True)
+            reservation = active_for_job(session, self.job_id)
+            if (job is None or job.state != "running" or job.lease_token != self.token
+                    or job.lease_expires_at <= session.scalar(select(func.clock_timestamp()))
+                    or reservation is None or reservation.fencing_token != self.token
+                    or reservation.runtime_state != "created"):
+                raise RuntimeError("Worker ready without current container authority")
+            mark_running(session, job, reservation, self.start_step, restore_seconds)
+
+    def _renew(self):
+        with Session(self.engine) as session, session.begin():
+            if self.acknowledged_dispatch is None:
+                renewed = renew(session, self.job_id, self.worker_id, self.token, self.lease_seconds)
+            else:
+                from .worker_auth import authenticate
+                from .worker_dispatch import renew as renew_dispatch
+                agent = authenticate(session, self.worker_authorization)
+                dispatch = self.acknowledged_dispatch
+                renewed = (
+                    agent is not None and agent.id == dispatch["agent_id"]
+                    and renew_dispatch(
+                        session, agent.id, dispatch["dispatch_id"], dispatch["owner_id"],
+                        dispatch["epoch"], self.token,
+                    )
+                )
+            if not renewed:
+                raise RuntimeError("Worker lease or dispatch authority lost")
+
+    def _publish(self, step, source):
+        checkpoint_id = str(uuid4())
+        with Session(self.engine) as session, session.begin():
+            publish(session, job_id=self.job_id, worker_id=self.worker_id, token=self.token,
+                    checkpoint_id=checkpoint_id, parent_id=self.parent_id, source=source, store=self.store)
+            if session.get(ManagedCheckpoint, checkpoint_id).step != step:
+                raise ValueError("Worker checkpoint step mismatch")
+        return checkpoint_id
+
+    def _pause_request(self, checkpoint_id):
+        from .preemption import accept_checkpoint
+        with Session(self.engine) as session, session.begin():
+            return accept_checkpoint(session, self.job_id, self.worker_id, self.token, checkpoint_id)
+
+    def _confirm_exit(self):
+        from .physical_cpu import confirm_voluntary_exit
+        return confirm_voluntary_exit(self.engine, self.job_id, self.runtime.launch_id, self.token)
+
+    def _complete(self, event):
+        with Session(self.engine) as session, session.begin():
+            if self.workload_kind == "llm-fixture":
+                from .managed_results import publish_final_llm_result
+                return publish_final_llm_result(
+                    session, job_id=self.job_id, worker_id=self.worker_id,
+                    token=self.token, checkpoint_id=self.parent_id,
+                    bundle=self.staging / "llm-output",
+                )
+            return publish_final_result(
+                session, job_id=self.job_id, worker_id=self.worker_id, token=self.token,
+                checkpoint_id=self.parent_id, validation=event["validation"],
+            )
+
+    def _abort(self, error):
+        if getattr(self.runtime, "preemption_capable", False):
+            from .preemption import abort_attempt
+            with Session(self.engine) as session, session.begin():
+                session.get(Job, self.job_id, with_for_update=True)
+                abort_attempt(session, self.job_id, self.token, "broker_failure", failed=True)
 
     def run(self, *, on_checkpoint=None, stop_event=None):
         if self._running:
@@ -115,7 +194,8 @@ class LocalWorker:
         last_step = self.start_step
         pause_request = None
         message_timeout = max(5.0, self.heartbeat_seconds * 4)
-        deadline = perf_counter() + message_timeout
+        deadline = perf_counter() + (self.startup_timeout or message_timeout)
+        silent = True
         try:
             while True:
                 if stop_event is not None and stop_event.is_set():
@@ -126,7 +206,10 @@ class LocalWorker:
                 try:
                     message = messages.get(timeout=min(0.2, remaining))
                 except queue.Empty:
+                    if silent:
+                        self._starting()
                     continue
+                silent = False
                 deadline = perf_counter() + message_timeout
                 if message is None:
                     raise RuntimeError(f"Worker event stream closed before completion (exit {self.process.poll()})")
@@ -145,42 +228,14 @@ class LocalWorker:
                     initialization_seconds = (_duration(event["initialization_seconds"])
                                               if self.workload_kind == "llm-fixture" else None)
                     started = True
-                    if getattr(self.runtime, "launch_id", None) is not None:
-                        from .resources import active_for_job
-                        from .admission import event as audit_event
-                        with Session(self.engine) as session, session.begin():
-                            job = session.get(Job, self.job_id, with_for_update=True, populate_existing=True)
-                            reservation = active_for_job(session, self.job_id)
-                            if (job is None or job.state != "running" or job.lease_token != self.token
-                                    or job.lease_expires_at <= session.scalar(select(func.clock_timestamp()))
-                                    or reservation is None or reservation.fencing_token != self.token
-                                    or reservation.runtime_state != "created"):
-                                raise RuntimeError("Worker ready without current container authority")
-                            reservation.runtime_state = "running"
-                            audit_event(session, self.job_id, "worker_ready", reservation,
-                                        restore_step=self.start_step, restore_seconds=restore_seconds)
+                    self.initialization_seconds = initialization_seconds
+                    self._ready(restore_seconds)
                     fields = {"step": self.start_step, "restore_seconds": restore_seconds}
                     if initialization_seconds is not None:
                         fields["initialization_seconds"] = initialization_seconds
                     self.emit("worker_ready", **fields)
                 elif kind == "heartbeat" and event == {"type": "heartbeat"}:
-                    with Session(self.engine) as session, session.begin():
-                        if self.acknowledged_dispatch is None:
-                            renewed = renew(session, self.job_id, self.worker_id, self.token, self.lease_seconds)
-                        else:
-                            from .worker_auth import authenticate
-                            from .worker_dispatch import renew as renew_dispatch
-                            agent = authenticate(session, self.worker_authorization)
-                            dispatch = self.acknowledged_dispatch
-                            renewed = (
-                                agent is not None and agent.id == dispatch["agent_id"]
-                                and renew_dispatch(
-                                    session, agent.id, dispatch["dispatch_id"], dispatch["owner_id"],
-                                    dispatch["epoch"], self.token,
-                                )
-                            )
-                        if not renewed:
-                            raise RuntimeError("Worker lease or dispatch authority lost")
+                    self._renew()
                 elif (kind == "checkpoint" and started and
                       set(event) == {"type", "step", "compute_cpu_seconds", "compute_wall_seconds",
                                      "checkpoint_save_seconds"}):
@@ -189,34 +244,25 @@ class LocalWorker:
                         raise ValueError("Invalid worker checkpoint progression")
                     metrics = {key: _duration(event[key]) for key in
                                ("compute_cpu_seconds", "compute_wall_seconds", "checkpoint_save_seconds")}
-                    checkpoint_id = str(uuid4())
                     publication_start = perf_counter()
                     checkpoint_root = self.staging / (
                         "llm-output/checkpoints" if self.workload_kind == "llm-fixture" else "checkpoints"
                     )
-                    with Session(self.engine) as session, session.begin():
-                        publish(session, job_id=self.job_id, worker_id=self.worker_id, token=self.token,
-                                checkpoint_id=checkpoint_id, parent_id=self.parent_id,
-                                source=checkpoint_root / f"step-{step:06d}", store=self.store)
-                        if session.get(ManagedCheckpoint, checkpoint_id).step != step:
-                            raise ValueError("Worker checkpoint step mismatch")
+                    checkpoint_id = self._publish(step, checkpoint_root / f"step-{step:06d}")
                     self.parent_id, last_step = checkpoint_id, step
                     self.emit("checkpoint_published", step=step, checkpoint_id=checkpoint_id,
                               publication_seconds=perf_counter() - publication_start, **metrics)
                     if on_checkpoint:
                         on_checkpoint(self, checkpoint_id, step)
                     if getattr(self.runtime, "preemption_capable", False):
-                        from .preemption import accept_checkpoint
-                        with Session(self.engine) as session, session.begin():
-                            pause_request = accept_checkpoint(session, self.job_id, self.worker_id, self.token, checkpoint_id)
+                        pause_request = self._pause_request(checkpoint_id)
                     command = {"type": "pause", "request_id": pause_request} if pause_request else {"type": "continue"}
                     self.process.stdin.write(json.dumps(command) + "\n")
                     self.process.stdin.flush()
                 elif kind == "paused" and pause_request and event == {"type": "paused", "request_id": pause_request, "step": last_step}:
                     if self.process.wait(timeout=5) != 0:
                         raise RuntimeError("Cooperative worker exit failed")
-                    from .physical_cpu import confirm_voluntary_exit
-                    if not confirm_voluntary_exit(self.engine, self.job_id, self.runtime.launch_id, self.token):
+                    if not self._confirm_exit():
                         raise RuntimeError("Could not confirm voluntary termination")
                     self.emit("worker_preempted", step=last_step, request_id=pause_request, checkpoint_id=self.parent_id)
                     return event
@@ -227,30 +273,17 @@ class LocalWorker:
                         raise ValueError("Worker did not publish its final checkpoint")
                     if self.process.wait(timeout=5) != 0:
                         raise RuntimeError("Worker exited unsuccessfully")
-                    with Session(self.engine) as session, session.begin():
-                        if self.workload_kind == "llm-fixture":
-                            from .managed_results import publish_final_llm_result
-                            result_id = publish_final_llm_result(
-                                session, job_id=self.job_id, worker_id=self.worker_id,
-                                token=self.token, checkpoint_id=self.parent_id,
-                                bundle=self.staging / "llm-output",
-                            )
-                        else:
-                            result_id = publish_final_result(
-                                session, job_id=self.job_id, worker_id=self.worker_id, token=self.token,
-                                checkpoint_id=self.parent_id, validation=event["validation"],
-                            )
+                    result_id = self._complete(event)
                     self.emit("worker_completed", step=event["step"], result_id=result_id)
                     return {**event, "result_id": result_id}
                 else:
                     raise ValueError("Unexpected worker event")
         except Exception as error:
-            if getattr(self.runtime, "preemption_capable", False):
-                from .preemption import abort_attempt
-                with Session(self.engine) as session, session.begin():
-                    session.get(Job, self.job_id, with_for_update=True)
-                    abort_attempt(session, self.job_id, self.token, "broker_failure", failed=True)
+            self._abort(error)
             self.emit("worker_failed", error_type=type(error).__name__)
+            # The attempt itself changes only when its lease expires and the reconciler commits that.
+            oplog.observed("worker_failed", job_id=self.job_id, worker_id=self.worker_id, fencing_token=self.token,
+                           error_class=type(error).__name__)
             raise
         finally:
             stop_reader.set()

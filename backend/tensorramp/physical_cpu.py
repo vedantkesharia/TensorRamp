@@ -16,7 +16,7 @@ from .models import Job, LocalCPUPool, ResourceReservation, WorkerInventory, Sup
 from .resource_contracts import HardwareInventory
 from .resources import active_for_job, report_inventory, release
 from .admission import event
-from .worker_runtime import LinuxContainerRuntime
+from .worker_runtime import LinuxContainerRuntime, remove_owned_container, reserved_container_arguments
 
 
 def _docker_env():
@@ -83,6 +83,8 @@ def refresh_pool(engine, worker_id):
         pool = session.get(LocalCPUPool, worker_id)
         if pool is None:
             raise ValueError("CPU pool is not enrolled")
+        if pool.agent_id is not None:
+            raise ValueError("A remote CPU pool is refreshed by its agent")
         info = _info(pool.socket)
         if info["ID"] != pool.daemon_id:
             raise RuntimeError("Local Docker daemon identity changed")
@@ -91,6 +93,9 @@ def refresh_pool(engine, worker_id):
 
 
 def _docker_for(pool, *args):
+    if pool.agent_id is not None:
+        # "No such container" from this machine's Docker would be false proof for another machine.
+        raise RuntimeError("A remote worker's containers are not reachable from the control plane")
     if _info(pool.socket)["ID"] != pool.daemon_id:
         raise RuntimeError("Local Docker daemon identity changed")
     return _command("--host", pool.socket, *args)
@@ -108,32 +113,20 @@ def validate_pool_image(engine, worker_id, image_id):
 
 def _remove_owned(pool, row):
     """Confirm absence by immutable ID on the original daemon, or fail closed."""
-    container_id = row.container_id
-    identifier = container_id or "tensorramp-cpu-" + row.launch_id
-    inspect = _docker_for(pool, "container", "inspect", identifier)
-    if inspect.returncode:
-        if "No such container" in inspect.stderr or "No such object" in inspect.stderr:
-            return
-        raise RuntimeError("Cannot establish container state")
-    container, = json.loads(inspect.stdout)
-    if ((container_id and container["Id"] != container_id) or
-            (container["Config"].get("Labels") or {}).get("org.tensorramp.owner") != row.launch_id):
-        raise RuntimeError("Container ownership mismatch")
-    if not container_id and container["State"]["Status"] != "created":
-        raise RuntimeError("Unrecorded container is not inert")
-    container_id = container["Id"]
-    if not re.fullmatch(r"[0-9a-f]{64}", container_id):
-        raise RuntimeError("Invalid immutable container identity")
-    row.container_id = container_id
-    if row.release_reason == "preempted":
-        if container["State"]["Status"] != "exited" or container["State"]["ExitCode"] != 0:
-            raise RuntimeError("Preempted container is not confirmed voluntarily exited")
-        _checked(_docker_for(pool, "container", "rm", container_id))
-    else:
-        _checked(_docker_for(pool, "container", "rm", "--force", container_id))
-    inspect = _docker_for(pool, "container", "inspect", container_id)
-    if not inspect.returncode or not ("No such container" in inspect.stderr or "No such object" in inspect.stderr):
-        raise RuntimeError("Cannot confirm container removal")
+    row.container_id = remove_owned_container(lambda *args: _docker_for(pool, *args), row.launch_id, row.container_id,
+                                              voluntary=row.release_reason == "preempted")
+
+
+def finish_termination(session, job, row, token):
+    """The container is proven gone. Free its capacity unless this token still owns a running job."""
+    row.runtime_state = "terminated"
+    event(session, job.id, "container_removed", row, container_id=row.container_id)
+    if job.state != "running" or job.lease_token != token:
+        released = release(session, job.id, reason=row.release_reason or "terminated", token=token)
+        if released and job.state == "queued":
+            enrollment = session.get(SupervisedJob, job.id, with_for_update=True, populate_existing=True)
+            if enrollment is not None:
+                enrollment.next_attempt_at = max(enrollment.next_attempt_at, row.released_at)
 
 
 def reclaim(engine, job_id, launch_id, token, *, broker_cleanup=False):
@@ -151,6 +144,8 @@ def reclaim(engine, job_id, launch_id, token, *, broker_cleanup=False):
         if not broker_cleanup and row.runtime_state not in ("reclaiming", "quarantined"):
             return False
         pool = session.get(LocalCPUPool, row.worker_id)
+        if pool.agent_id is not None:
+            return False  # only the remote agent can prove this, see remote_dispatch.report_termination
         try:
             _remove_owned(pool, row)
         except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError, KeyError):
@@ -158,14 +153,7 @@ def reclaim(engine, job_id, launch_id, token, *, broker_cleanup=False):
                 row.runtime_state = "quarantined"
                 event(session, job_id, "resource_quarantined", row)
             return False
-        row.runtime_state = "terminated"
-        event(session, job_id, "container_removed", row, container_id=row.container_id)
-        if job.state != "running" or job.lease_token != token:
-            released = release(session, job_id, reason=row.release_reason or "terminated", token=token)
-            if released and job.state == "queued":
-                enrollment = session.get(SupervisedJob, job_id, with_for_update=True, populate_existing=True)
-                if enrollment is not None:
-                    enrollment.next_attempt_at = max(enrollment.next_attempt_at, row.released_at)
+        finish_termination(session, job, row, token)
         return True
 
 
@@ -233,8 +221,6 @@ class ReservedContainerRuntime(LinuxContainerRuntime):
         return _docker_for(self.pool, *args)
 
     def launch(self, *, workspace, staging, store, env, stderr):
-        if "," in str(staging) or "\n" in str(staging):
-            raise ValueError("Unsupported container staging path")
         # Hold the job lock through creation and identity publication. A process
         # cannot start before the identity transaction has committed.
         with Session(self.engine) as session, session.begin():
@@ -244,16 +230,8 @@ class ReservedContainerRuntime(LinuxContainerRuntime):
             if (row is None or row.launch_id != self.launch_id or row.fencing_token != self.token
                     or row.runtime_state != "pending" or job.state != "running" or job.lease_expires_at <= now):
                 raise RuntimeError("CPU launch authority lost")
-            ram = str(row.ram_bytes)
-            cpus = f"{row.cpu_millicores // 1000}.{row.cpu_millicores % 1000:03d}"
-            container_id = _checked(self._docker("create", "--interactive", "--pull=never",
-                "--name", "tensorramp-cpu-" + self.owner, "--label", "org.tensorramp.owner=" + self.owner,
-                "--network=none", "--read-only", "--user", f"{os.getuid()}:{os.getgid()}",
-                "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=128",
-                "--memory=" + ram, "--memory-swap=" + ram, "--cpus=" + cpus,
-                "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=64m",
-                "--mount", f"type=bind,src={staging},dst=/work", "--env", "HOME=/work",
-                "--env", "TMPDIR=/work", self.image_id))
+            container_id = _checked(self._docker(*reserved_container_arguments(
+                self.owner, staging, self.image_id, row.cpu_millicores, row.ram_bytes)))
             if not re.fullmatch(r"[0-9a-f]{64}", container_id):
                 raise RuntimeError("Invalid container identity")
             row.container_id, row.runtime_state = container_id, "created"

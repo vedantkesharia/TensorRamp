@@ -1,0 +1,97 @@
+# Local monitoring stack, separate from compose.yaml. Setup, start and removal: docs/OBSERVABILITY.md.
+name: tensorramp-observability
+
+x-restricted: &restricted
+  restart: "no"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  dns: [127.0.0.1]  # container names still resolve; public host names do not, so nothing can call home
+  logging:
+    driver: json-file
+    options: {max-size: 5m, max-file: "2"}
+
+services:
+  exporter:
+    <<: *restricted
+    build:
+      context: .
+      dockerfile: docker/exporter/Dockerfile
+    image: tensorramp-exporter:local
+    environment:
+      TENSORRAMP_EXPORTER_DATABASE_URL_FILE: /run/secrets/exporter_database_url
+    secrets: [exporter_database_url]
+    networks: [database, metrics]  # no published port
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 32
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:9464/healthz', timeout=2)"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+  prometheus:
+    <<: *restricted
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    pull_policy: never  # pulling is a separate, approved step
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=512MB
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/prometheus/rules.yml:/etc/prometheus/rules.yml:ro
+      - ./observability/prometheus/targets:/etc/prometheus/targets:ro
+      - prometheus_data:/prometheus
+    ports: ["127.0.0.1:${TENSORRAMP_PROMETHEUS_PORT:-9090}:9090"]
+    networks: [metrics, ui]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+
+  grafana:
+    <<: *restricted
+    image: grafana/grafana:13.4.1@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7
+    pull_policy: never
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    secrets: [grafana_admin_password]
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    tmpfs: ["/tmp:size=64m"]
+    ports: ["127.0.0.1:${TENSORRAMP_GRAFANA_PORT:-3000}:3000"]
+    networks: [metrics, ui]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
+    depends_on: [prometheus]
+
+networks:
+  database:
+    external: true
+    name: tensorramp-database  # created by compose.yaml; the exporter only joins it
+  metrics:
+    internal: true
+  ui: {}  # needed to publish ports on 127.0.0.1; Docker Desktop also lets it reach the internet by address
+
+volumes:
+  prometheus_data:
+  grafana_data:
+
+secrets:
+  exporter_database_url:
+    file: ./.local/observability/${TENSORRAMP_MONITOR_ROLE:-tensorramp_monitor}-url  # written by scripts/monitoring_role.py
+  grafana_admin_password:
+    file: ./.local/observability/grafana-admin-password

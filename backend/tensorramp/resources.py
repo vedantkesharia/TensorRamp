@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import insert
 from pydantic import ValidationError
 from .models import Worker, WorkerInventory, GPUDevice, ResourceReservation, Job, SupervisedJob, LocalCPUPool, SchedulingPoolMember
 from .resource_contracts import HardwareInventory, ResourceRequirements
-from . import admission
+from . import admission, oplog, worker_metrics
 from .scheduling_policy import device_order
 
 FRESH_SECONDS = 120
@@ -46,7 +46,7 @@ def report_inventory(session, report: HardwareInventory):
     if report.generation > previous["generation"]:
         active = session.scalar(select(func.count()).select_from(ResourceReservation).where(
             ResourceReservation.worker_id == report.worker_id, ResourceReservation.state.in_(ACTIVE)))
-        if active and any(payload[k] != previous[k] for k in payload if k not in ("generation", "health")):
+        if active and any(_fixed(payload)[k] != _fixed(previous)[k] for k in payload):
             raise ValueError("Cannot change allocated worker inventory")
         row.report, row.reported_at = payload, now
         worker.heartbeat_at = now
@@ -57,6 +57,11 @@ def report_inventory(session, report: HardwareInventory):
         if owner.worker_id != report.worker_id:
             raise ValueError("Device already belongs to another worker")
     session.flush()
+
+
+def _fixed(report):
+    """The part of a report that must not change under a running reservation."""
+    return {**report, "generation": 0, "health": "", "devices": [{**device, "availability": ""} for device in report["devices"]]}
 
 
 def requirements(job):
@@ -92,6 +97,11 @@ def available_devices(report, request, active):
     return [device for device in report["devices"] if device["id"] not in occupied and _compatible(device, request)]
 
 
+def _physical_gpus(row):
+    from .gpu_pools import SOURCES
+    return row.report["execution_environment"] in SOURCES
+
+
 def allocate(session, job, launch_id, request, *, cpu_worker_id=None, enrollment=None,
              pool_id=None, placement="first_fit", competing_requests=(), compatibility_demand=None):
     """Called with group/job/enrollment locks held; pool policy holds its pool lock."""
@@ -101,7 +111,10 @@ def allocate(session, job, launch_id, request, *, cpu_worker_id=None, enrollment
     tenant_id = enrollment.tenant_id if enrollment is not None else None
     estimate = enrollment.estimated_cost_microusd if enrollment is not None else 0
     reason, usage = admission.check(session, tenant_id, request, estimate)
+    gpu = cpu_worker_id is not None and request.gpu_count
     if reason:
+        if gpu:
+            worker_metrics.gpu_admissions.add("quota" if reason.startswith("quota") else reason)
         admission.rejected(session, enrollment, reason, usage=usage)
         return None
     query = select(WorkerInventory)
@@ -124,7 +137,7 @@ def allocate(session, job, launch_id, request, *, cpu_worker_id=None, enrollment
                 anchor.report["classification"] != "simulated" or
                 any(row.report[key] != anchor.report[key] for key in ("execution_environment", "architecture"))):
             continue
-        if cpu_worker_id is not None and (row.worker_id != cpu_worker_id or request.gpu_count):
+        if cpu_worker_id is not None and (row.worker_id != cpu_worker_id or bool(request.gpu_count) != _physical_gpus(row)):
             continue
         if not _fresh(row, now, physical=cpu_worker_id is not None):
             continue
@@ -132,6 +145,9 @@ def allocate(session, job, launch_id, request, *, cpu_worker_id=None, enrollment
             ResourceReservation.worker_id == row.worker_id,
             ResourceReservation.state.in_(ACTIVE))).all()
         candidates = available_devices(row.report, request, active)
+        if cpu_worker_id is not None and request.gpu_count:
+            from .gpu_pools import ready
+            candidates = [device for device in candidates if ready(session, device["id"], now)]
         if not candidates:
             continue
         if request.gpu_count:
@@ -155,11 +171,15 @@ def allocate(session, job, launch_id, request, *, cpu_worker_id=None, enrollment
         session.flush()
         if enrollment is not None:
             enrollment.last_admission_reason = None
+        if gpu:
+            worker_metrics.gpu_admissions.add("admitted")
         admission.event(session, job.id, "resource_admitted", reservation,
             cpu_millicores=request.cpu_millicores, ram_bytes=request.ram_bytes,
             device_id=device_id, vram_bytes=request.min_vram_bytes, estimated_cost_microusd=estimate,
             queue_wait_seconds=(now - job.created_at).total_seconds(), prior_tenant_usage=usage)
         return reservation
+    if gpu:
+        worker_metrics.gpu_admissions.add("no_compatible_capacity")
     if enrollment is not None:
         admission.rejected(session, enrollment, "no_compatible_capacity")
     return None
@@ -201,7 +221,16 @@ def mark_claimed(session, job_id, attempt):
         reservation.state = "claimed"
         reservation.attempt_id = attempt.id
         reservation.fencing_token = attempt.fencing_token
-        admission.event(session, job_id, "attempt_claimed", reservation, attempt_id=attempt.id)
+    admission.transition(session, job_id, "attempt_claimed", reservation, attempt_id=attempt.id,
+                         **({} if reservation is not None else
+                            {"worker_id": attempt.worker_id, "fencing_token": attempt.fencing_token}))
+
+
+def mark_running(session, job, reservation, restore_step, restore_seconds):
+    """The workload in the recorded container reported ready; caller has checked its authority."""
+    reservation.runtime_state = "running"
+    admission.event(session, job.id, "worker_ready", reservation, restore_step=restore_step,
+                    restore_seconds=restore_seconds)
 
 
 def release(session, job_id, *, reason, launch_id=None, token=None):
@@ -230,6 +259,8 @@ def release(session, job_id, *, reason, launch_id=None, token=None):
         dispatch = session.scalar(select(Dispatch).where(Dispatch.reservation_id == row.id).with_for_update())
         if dispatch is not None and dispatch.state in ("pending", "claimed"):
             dispatch.state = "abandoned"
+            oplog.stage(session, "dispatch_abandoned", job_id=job_id, dispatch_id=dispatch.id,
+                        worker_id=dispatch.worker_id, dispatch_epoch=dispatch.epoch, reason=reason)
     row.state = "released"
     row.released_at = session.scalar(select(func.clock_timestamp()))
     row.release_reason = reason

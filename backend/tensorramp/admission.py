@@ -3,6 +3,7 @@ from uuid import UUID
 from sqlalchemy import select, func
 from sqlalchemy.dialects.postgresql import insert
 
+from . import oplog
 from .models import TenantQuota, ResourceReservation, SchedulingEvent
 
 
@@ -67,6 +68,17 @@ def event(session, job_id, kind, reservation=None, **details):
                        fencing_token=reservation.fencing_token, tenant_id=reservation.tenant_id)
     session.add(SchedulingEvent(job_id=job_id, kind=kind,
         reservation_id=reservation.id if reservation else None, details=details))
+    oplog.stage(session, kind, job_id=job_id, reservation_id=reservation.id if reservation else None,
+                **{name: details[name] for name in oplog.FIELDS + ("fencing_token",)
+                   if name in details and name not in ("job_id", "reservation_id")})
+
+
+def transition(session, job_id, kind, reservation, **details):
+    """Audit an attempt change. Jobs without a reservation have no scheduling event, only the log record."""
+    if reservation is not None:
+        event(session, job_id, kind, reservation, **details)
+    else:
+        oplog.stage(session, kind, job_id=job_id, **details)
 
 
 def rejected(session, item, reason, **details):

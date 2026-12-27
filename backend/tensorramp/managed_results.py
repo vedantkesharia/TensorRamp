@@ -7,11 +7,12 @@ from sqlalchemy.orm import Session
 
 from tensorramp.domain import Manifest
 from tensorramp_ml.artifacts import ValidationMetrics
-from tensorramp_ml.llm_artifacts import read_json_bytes, validate_evaluation, validate_llm_bundle
+from tensorramp_ml.llm_artifacts import read_json_bytes, validate_evaluation
 from tensorramp_ml.llm_data import strict_json
-from tensorramp_ml.llm_spec import validate_llm_manifest
+from tensorramp_ml.llm_contract import validate_llm_bundle, validate_llm_manifest
 from tensorramp_ml.spec import digest, validate_manifest
 
+from . import oplog
 from .checkpoints import latest_for_recovery
 from .models import ExecutionAttempt, Job, ManagedResult
 
@@ -79,10 +80,14 @@ def _finish(session, job, attempt, checkpoint, existing, metadata, result_type):
     job.state, job.lease_worker_id, job.lease_expires_at = "succeeded", None, None
     attempt.state, attempt.ended_at = "succeeded", now
     from .resources import release, active_for_job
-    from .admission import event
+    from .admission import transition
     reservation = active_for_job(session, job.id)
-    if reservation is not None:
-        event(session, job.id, "attempt_completed", reservation, attempt_id=attempt.id, result_id=result_id)
+    transition(session, job.id, "attempt_completed", reservation, attempt_id=attempt.id, result_id=result_id,
+               **({} if reservation is not None else
+                  {"worker_id": attempt.worker_id, "fencing_token": attempt.fencing_token}))
+    oplog.stage(session, "result_registered", job_id=job.id, attempt_id=attempt.id, worker_id=attempt.worker_id,
+                fencing_token=attempt.fencing_token, checkpoint_id=checkpoint.id, result_id=result_id,
+                result_kind="managed")
     release(session, job.id, reason="completed", token=attempt.fencing_token)
     session.flush()
     return result_id
@@ -145,9 +150,12 @@ def publish_final_llm_result(session: Session, *, job_id: str, worker_id: str, t
     if manifest != bundle_manifest:
         raise ValueError("LLM result does not match the job manifest")
     if manifest.resources is not None:
-        from .managed_workloads import classify
-        if classify(manifest, runtime_name="resource-cpu") != "llm-fixture":
-            raise ValueError("Resource-backed results require a managed CPU LLM fixture")
+        from .managed_workloads import classify, reserved_runtime
+        if classify(manifest, runtime_name=reserved_runtime(manifest)) != "llm-fixture":
+            raise ValueError("Resource-backed results require a managed LLM fixture")
+        if manifest.resources.gpu_count:
+            from .gpu_pools import require_device
+            require_device(session, job_id, token, result.hardware)
     existing, attempt, checkpoint = _authority(
         session, job, worker_id, token, checkpoint_id, config.steps,
         require_physical_cpu=manifest.resources is not None,

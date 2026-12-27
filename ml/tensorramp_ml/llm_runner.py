@@ -7,11 +7,12 @@ import uuid
 from pathlib import Path
 from tensorramp.domain import Manifest
 from .artifacts import write_json
-from .llm_spec import LLMConfig, QWEN, make_llm_manifest, validate_llm_manifest
+from .llm_contract import validate_llm_bundle, validate_llm_manifest
+from .llm_spec import LLMConfig, QWEN, make_llm_manifest
 from .llm_data import prepare_dataset
 from .llm_runtime import preflight, download_data, load_base, runtime_fingerprint
 from .llm_eval import evaluate
-from .llm_artifacts import LLMResult, FILES, record, validate_llm_bundle, validate_evaluation
+from .llm_artifacts import LLMResult, FILES, record, validate_evaluation
 from .llm_checkpoint import save, restore
 from .llm_training import LLMTrainer, seed_all
 from .spec import digest

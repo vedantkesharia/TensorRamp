@@ -6,9 +6,12 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import aliased
 
+from . import oplog
+from .managed_workloads import CPU_RUNTIME, GPU_RUNTIME
 from .models import Dispatch, Job, ResourceReservation, SupervisedJob, SupervisorGroup
 
 DISCOVERY_BATCH_SIZE = 64
+RUNTIMES = (CPU_RUNTIME, GPU_RUNTIME)  # reservations with a real container behind them
 
 
 def create(session, job, item, reservation):
@@ -17,6 +20,8 @@ def create(session, job, item, reservation):
                         launch_id=reservation.launch_id, state="pending", epoch=0)
     session.add(dispatch)
     session.flush()
+    oplog.stage(session, "dispatch_created", job_id=job.id, dispatch_id=dispatch.id, reservation_id=reservation.id,
+                worker_id=reservation.worker_id, launch_id=reservation.launch_id)
     return dispatch
 
 
@@ -86,6 +91,8 @@ def claim_next(engine, group_id, owner_id, startup_seconds, *, exclude=()):
                         or reservation.state != "reserved" or reservation.launch_id != row.launch_id
                         or reservation.runtime_state != "pending"):
                     row.state = "abandoned"
+                    oplog.stage(session, "dispatch_abandoned", job_id=row.job_id, dispatch_id=row.id,
+                                worker_id=row.worker_id, dispatch_epoch=row.epoch, reason="launch_no_longer_current")
                     continue
                 if row.state == "claimed" and row.owner_expires_at > now:
                     continue
@@ -96,6 +103,8 @@ def claim_next(engine, group_id, owner_id, startup_seconds, *, exclude=()):
                 row.owner_expires_at = min(item.launch_expires_at, now + timedelta(seconds=max(1, startup_seconds // 2)))
                 row.state = "claimed"
                 session.flush()
+                oplog.stage(session, "dispatch_claimed", job_id=row.job_id, dispatch_id=row.id,
+                            worker_id=row.worker_id, launch_id=row.launch_id, dispatch_epoch=row.epoch)
                 return {"job_id": row.job_id, "worker_id": row.worker_id, "launch_id": row.launch_id,
                         "group_id": row.group_id, "receiver_group_id": group_id,
                         "launch_count": item.launch_count, "dispatch_id": row.id,

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, JSON, DateTime, ForeignKey, ForeignKeyConstraint, func, Integer, Boolean, BigInteger, CheckConstraint, UniqueConstraint, Index
+from sqlalchemy import Column, String, JSON, DateTime, ForeignKey, ForeignKeyConstraint, func, Integer, Boolean, BigInteger, CheckConstraint, UniqueConstraint, Index, Text
 from sqlalchemy.orm import declarative_base
 
 Base = declarative_base()
@@ -67,6 +67,41 @@ class WorkerAgentBinding(Base):
     __tablename__ = "worker_agent_bindings"
     agent_id = Column(String(36), ForeignKey("worker_agents.id"), primary_key=True)
     worker_id = Column(String(36), ForeignKey("worker_inventories.worker_id"), nullable=False, unique=True)
+
+
+class WorkerIdentity(Base):
+    """An agent that must present a client certificate. generation increases with every new invitation."""
+    __tablename__ = "worker_identities"
+    __table_args__ = (
+        CheckConstraint("generation > 0 AND length(invitation_hash) = 64", name="worker_identity_values"),
+        CheckConstraint("confirmed_at IS NULL OR invitation_used_at IS NOT NULL", name="worker_identity_order"),
+    )
+    agent_id = Column(String(36), ForeignKey("worker_agents.id"), primary_key=True)
+    generation = Column(Integer, nullable=False)
+    invitation_hash = Column(String(64), nullable=False)
+    invitation_expires_at = Column(DateTime(timezone=True), nullable=False)
+    invitation_used_at = Column(DateTime(timezone=True))
+    confirmed_at = Column(DateTime(timezone=True))
+    revoked_at = Column(DateTime(timezone=True))
+
+
+class WorkerCertificate(Base):
+    """Issued client certificates. Public data only; private keys never reach the control plane."""
+    __tablename__ = "worker_certificates"
+    __table_args__ = (
+        CheckConstraint("generation > 0 AND length(fingerprint) = 64 AND length(public_key_sha256) = 64",
+                        name="worker_certificate_values"),
+        Index("ix_worker_certificates_agent", "agent_id", "generation"),
+    )
+    fingerprint = Column(String(64), primary_key=True)
+    agent_id = Column(String(36), ForeignKey("worker_identities.agent_id"), nullable=False)
+    generation = Column(Integer, nullable=False)
+    serial = Column(String(40), nullable=False, unique=True)
+    public_key_sha256 = Column(String(64), nullable=False)
+    certificate = Column(Text, nullable=False)
+    not_after = Column(DateTime(timezone=True), nullable=False)
+    issued_at = Column(DateTime(timezone=True), server_default=func.clock_timestamp(), nullable=False)
+    revoked_at = Column(DateTime(timezone=True))
 
 
 class ExecutionAttempt(Base):
@@ -494,12 +529,16 @@ class TenantQuota(Base):
 
 
 class LocalCPUPool(Base):
+    """CPU capacity behind one container runtime. With agent_id set, only that remote agent can operate it."""
     __tablename__ = "local_cpu_pools"
+    __table_args__ = (UniqueConstraint("agent_id", name="local_cpu_pool_agent_unique"),
+                      CheckConstraint("agent_id IS NULL OR socket = ''", name="local_cpu_pool_remote_socket"))
     worker_id = Column(String(36), ForeignKey("worker_inventories.worker_id"), primary_key=True)
     daemon_id = Column(String(128), nullable=False, unique=True)
     socket = Column(String, nullable=False)
     detected_cpu_millicores = Column(Integer, nullable=False)
     detected_ram_bytes = Column(BigInteger, nullable=False)
+    agent_id = Column(String(36), ForeignKey("worker_identities.agent_id"))
 
 
 class GPUDevice(Base):
@@ -516,8 +555,9 @@ class ResourceReservation(Base):
         CheckConstraint("(device_id IS NULL AND vram_bytes = 0) OR (device_id IS NOT NULL AND vram_bytes > 0)", name="reservation_device_memory"),
         UniqueConstraint("launch_id", name="resource_launch_unique"),
         CheckConstraint("estimated_cost_microusd >= 0 AND committed_cost_microusd >= 0 AND committed_cost_microusd <= estimated_cost_microusd", name="reservation_cost_bounds"),
-        CheckConstraint("(runtime_state IS NULL AND container_id IS NULL) OR (runtime_state IS NOT NULL AND device_id IS NULL AND (runtime_state NOT IN ('created','running') OR container_id IS NOT NULL) AND (runtime_state <> 'pending' OR container_id IS NULL) AND (state <> 'released' OR runtime_state = 'terminated'))", name="reservation_runtime_identity"),
-        CheckConstraint("(tenant_id IS NOT NULL OR estimated_cost_microusd = 0) AND (runtime_state IS NULL OR estimated_cost_microusd = 0)", name="reservation_cost_scope"),
+        CheckConstraint("(runtime_state IS NULL AND container_id IS NULL) OR (runtime_state IS NOT NULL AND (runtime_state NOT IN ('created','running') OR container_id IS NOT NULL) AND (runtime_state <> 'pending' OR container_id IS NULL) AND (state <> 'released' OR runtime_state = 'terminated'))", name="reservation_runtime_identity"),
+        CheckConstraint("(tenant_id IS NOT NULL OR estimated_cost_microusd = 0) AND (runtime_state IS NULL OR device_id IS NOT NULL OR estimated_cost_microusd = 0)", name="reservation_cost_scope"),
+        CheckConstraint("(runtime_generation IS NULL OR (device_id IS NOT NULL AND runtime_state IS NOT NULL)) AND (device_id IS NULL OR runtime_state IS NULL OR runtime_state NOT IN ('created','running') OR runtime_generation IS NOT NULL)", name="reservation_runtime_generation"),
         CheckConstraint("runtime_state IS NULL OR runtime_state IN ('pending','created','running','reclaiming','quarantined','terminated')", name="reservation_runtime_state"),
     )
     id = Column(String(36), primary_key=True)
@@ -539,6 +579,40 @@ class ResourceReservation(Base):
     tenant_id = Column(String(36), ForeignKey("tenant_quotas.id"), index=True)
     estimated_cost_microusd = Column(BigInteger, server_default="0", nullable=False)
     committed_cost_microusd = Column(BigInteger, server_default="0", nullable=False)
+    runtime_generation = Column(String(64))  # physical GPUs only: boot, container runtime and driver of the worker host
+
+
+class GPUObservation(Base):
+    """What the owning agent last saw of an approved physical GPU."""
+    __tablename__ = "gpu_observations"
+    __table_args__ = (
+        CheckConstraint("source IN ('nvidia-smi','simulated')", name="gpu_observation_source"),
+        CheckConstraint("status IN ('ready','in_use','blocked','missing')", name="gpu_observation_status"),
+        CheckConstraint("(status IN ('ready','in_use')) = (reason IS NULL)", name="gpu_observation_reason"),
+    )
+    device_id = Column(String(128), ForeignKey("gpu_devices.id"), primary_key=True)
+    agent_id = Column(String(36), ForeignKey("worker_identities.agent_id"), nullable=False)
+    source = Column(String(16), nullable=False)
+    runtime_generation = Column(String(64), nullable=False)
+    status = Column(String(16), nullable=False)
+    reason = Column(String(32))
+    report = Column(JSON, nullable=False)
+    observed_at = Column(DateTime(timezone=True), nullable=False)
+
+
+class GPURelease(Base):
+    """Evidence that one attempt gave its GPU back. A trigger refuses to free the reservation without it."""
+    __tablename__ = "gpu_releases"
+    __table_args__ = (CheckConstraint("device_confirmed_at IS NULL OR device_confirmed_at >= workload_ended_at", name="gpu_release_order"),)
+    reservation_id = Column(String(36), ForeignKey("resource_reservations.id"), primary_key=True)
+    device_id = Column(String(128), ForeignKey("gpu_devices.id"), nullable=False)
+    agent_id = Column(String(36), ForeignKey("worker_identities.agent_id"), nullable=False)
+    attempt_id = Column(String(36), ForeignKey("execution_attempts.id"), nullable=False)
+    fencing_token = Column(BigInteger, nullable=False)
+    container_id = Column(String(64))
+    runtime_generation = Column(String(64), nullable=False)
+    workload_ended_at = Column(DateTime(timezone=True), nullable=False)
+    device_confirmed_at = Column(DateTime(timezone=True))
 
 
 class Dispatch(Base):

@@ -8,7 +8,7 @@ from fastapi import FastAPI, Header, HTTPException, Query, Response
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
-from . import inference_registry
+from . import inference_registry, oplog
 from .config import Settings
 from .domain import Manifest
 from .models import Job, ExperimentSpecification
@@ -18,6 +18,7 @@ log = logging.getLogger('tensorramp')
 def create_app(database_url=None):
     @asynccontextmanager
     async def lifespan(app):
+        oplog.configure('api')
         app.state.engine = create_engine(database_url or Settings.from_env().database_url, pool_pre_ping=True, connect_args={"connect_timeout": 3})
         yield
         app.state.engine.dispose()
@@ -52,6 +53,7 @@ def create_app(database_url=None):
                 # Insert the parent first: no ORM relationship links these objects.
                 session.flush()
                 session.add(ExperimentSpecification(id=str(uuid.uuid4()), job_id=job.id, manifest=data))
+                oplog.stage(session, 'job_submitted', job_id=job.id, outcome='queued')
                 session.commit()
             except IntegrityError:
                 session.rollback()

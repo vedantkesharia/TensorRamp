@@ -7,7 +7,7 @@ import torch
 from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training, get_peft_model_state_dict, set_peft_model_state_dict
 from torch.optim import AdamW
 from .llm_data import collate
-from .llm_spec import validate_llm_manifest
+from .llm_contract import validate_llm_manifest
 
 
 def seed_all(seed, device):

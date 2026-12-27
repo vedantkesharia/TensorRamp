@@ -1,0 +1,10 @@
+# Only for controlled drills, loaded next to the unchanged normal rules. Never mount this in the development stack.
+groups:
+  - name: tensorramp-drill-accelerated
+    rules:
+      - alert: DrillAcceleratedOutboxOld
+        expr: tensorramp_outbox_oldest_undelivered_seconds{environment="drill"} > 60
+        for: 30s
+        labels: {severity: drill}
+        annotations:
+          summary: Shortened copy of TensorRampOutboxOld (1 h, 5 m). Its times say nothing about the normal alert.

@@ -1,5 +1,109 @@
 # Testing
 
+## Native CUDA worker session (2026-12-27 UTC)
+
+**Full offline regression: 654 passed, 0 failed, 4 skipped**, in one run of fifteen partitions. The skipped tests need the live drill stack and ran separately, see below. Logs: `.local/inference-benchmark/full-20261227T062413/`.
+
+| Partitions | Passed | Database |
+|---|---:|---|
+| `free1`–`free3` | 83 + 82 + 82 | None |
+| `db1`–`db4` | 50 + 51 + 51 + 50 | A separate throwaway PostgreSQL each |
+| `registry`, `observe` | 29 + 36 | Throwaway PostgreSQL each |
+| `remote`, `agents` | 25 + 4 | Throwaway PostgreSQL each |
+| `gpu`: admission, evidence, database rules | 25 | Throwaway PostgreSQL |
+| `gpuagents1`, `gpuagents2`: real agent on a simulated host | 1 + 1 | Throwaway PostgreSQL each |
+| `main` | 84 | Normal test database on port 55439 |
+
+**No test used a GPU.** GPU tests replace `nvidia-smi`, the process table and Docker; they are marked as simulated in their files. Real in these tests: TLS, PostgreSQL, processes, the agent, the training code (on the CPU).
+
+| Requirement | Where |
+|---|---|
+| UUID binding, wrong identity, duplicates, missing device | `test_nvidia_host.py`, `test_gpu_workers.py` |
+| Exclusive use, six concurrent schedulers, quota, budget | `test_gpu_workers.py` |
+| Too little memory, stale or contradictory observation, old driver, unsupported precision or runtime | Both |
+| Release by the wrong worker, without proof, with old epoch, token or generation | `test_gpu_workers.py` |
+| Lost worker stays quarantined; foreign process is not touched | `test_gpu_workers.py` |
+| Crash, resume under a higher token, result, tracking event; same adapter hash as the uninterrupted run | `test_gpu_workers.py` |
+| Off by default | All three GPU test files |
+| Real removal of a CPU container, with a simulated GPU beside it | `test_gpu_workers.py` |
+
+**Defects found by these tests and fixed**
+
+- A database trigger from migration 0023 refused every GPU dispatch.
+- The checkpoint transfer refused every reservation with a device.
+- The first package list for the CUDA image was unusable: resolved on macOS, it lacked torch's NVIDIA packages.
+
+**Earlier focused runs with failures** came from these defects, from two older tests that had to know the new metric label and schema version, and from running agent tests beside other tests on the same database. Agent tests now always get their own database.
+
+**Live drills, separate runs** against the temporary drill stack, normal alert thresholds. Results: `.local/obs-live/m7/`.
+
+| Test in `test_observability_live.py` | Result |
+|---|---|
+| Preemption; exporter outage | 2 passed, 126 s |
+| MLflow outage, then database outage | 1 passed, 246 s |
+| Lost worker and supervisor | **Not run.** Two test jobs had expired leases younger than one hour, so its alerts were already active at the start. It last passed on 2026-12-27 in milestone 5; the same failure without Prometheus is part of the full regression |
+
+**Dashboard 5** was rendered in a throwaway Prometheus and Grafana with invented numbers: all queries returned data, a simulated GPU stayed invisible, and three of the four new alerts fired.
+
+## Remote worker session (2026-12-27 UTC)
+
+**Full offline regression: 547 passed, 0 failed, 4 skipped**, in one run of twelve partitions (longest 8 min 43 s). The skipped tests need the live drill stack. Logs: `.local/inference-benchmark/full-20261227T043554/`.
+
+| Partitions | Passed | Database |
+|---|---:|---|
+| `free1`–`free3` | 83 + 82 + 82 | None |
+| `db1`–`db4` | 30 + 31 + 31 + 30 | A separate throwaway PostgreSQL each |
+| `registry`, `observe` | 29 + 36 | Throwaway PostgreSQL each |
+| `remote`: `test_remote_security.py` | 25 | Throwaway PostgreSQL |
+| `agents`: `test_remote_agents.py` | 4 | Throwaway PostgreSQL, real processes and containers |
+| `main` | 84 | Normal test database on port 55439 |
+
+**It was the fourth attempt.** The runs are separate and are not added together:
+
+| Start (UTC) | Result | Cause and action |
+|---|---|---|
+| 03:50 | Invalid | The Mac slept for 15 minutes and leases expired. Two failures after waking were real weaknesses: `reassign` could lose a race, and one test had too short a lease. Both fixed |
+| 04:16 | 546 passed, 1 failed | `test_natural_expiry_after_worker_killed`: no worker message within 5 s. Most likely twelve partitions starting together; not proven. Two partitions now start later; the product limit is unchanged |
+| 04:26 | 546 passed, 1 failed | `test_process_endpoints_restart_and_secrecy` used a 1-second lease across an exporter restart. Test corrected |
+| 04:35 | **547 passed** | Final code |
+
+- **What the new tests cover:** wrong CA, foreign, expired, revoked, unissued and swapped certificates; wrong server name; missing, wrong, revoked and expired credentials; forged headers; one-time invitations and races; rotation, also interrupted; another worker's requests; old epoch, token, attempt, launch and reservation; damaged and interrupted uploads; repeated acknowledgement and result; crash and restart of agent and control plane; a frozen agent; quarantine and later release; preemption.
+- **Real:** TLS handshakes, PostgreSQL, processes, containers. In `test_remote_security.py` container IDs are invented, because those tests check authority and not Docker.
+- **Defects found and fixed:** a resuming worker could not fetch its checkpoint; preemption was never considered for a one-slot remote group; archives lacked a file mode; a refused or crashed upload left a copy on the server.
+- **Keep the computer awake:** `caffeinate -is zsh .local/inference-benchmark/regression-parallel.sh`.
+
+## Live monitoring session (2026-12-27 UTC)
+
+**No new full regression.** Only the exporter, its database role, dashboards, Compose files and tests changed; nothing that jobs, workers or results use. The last full run stays 516 passed (below).
+
+| Separate runs | Result |
+|---|---|
+| `test_observability.py`, final code | 36 passed |
+| `test_observability_drills.py`, real containers | 2 passed |
+| `test_observability_live.py`, preemption and exporter outage | 2 passed |
+| `test_observability_live.py`, MLflow and database outage | 1 passed |
+| `test_observability_live.py`, lost worker and supervisor | 1 passed |
+
+- The live tests are skipped unless the drill stack is running, so a normal full run now shows 4 skipped tests.
+- **Corrected on the way:** one dashboard test failed after the environment filter was added, because it did not know that label; the test now requires the filter.
+- Live results: `OBSERVABILITY.md`. Raw data: `.local/obs-live/`.
+
+## Observability session (2026-12-27 UTC)
+
+**Full offline regression: 516 passed, 0 failed, 0 skipped**, in one run of ten partitions started together (longest partition 8 min 42 s). Logs: `.local/inference-benchmark/full-20261227T020040/`.
+
+| Partitions | Tests | Database |
+|---|---:|---|
+| `free1`–`free3` | 83 + 82 + 82 | None |
+| `db1`–`db4` | 31 + 31 + 30 + 30 | A separate throwaway PostgreSQL each |
+| `registry` | 29 | A separate throwaway PostgreSQL |
+| `observe` | 34 | Its own throwaway PostgreSQL |
+| `main` | 84, including 2 container drills | Normal test database on port 55439 |
+
+**Afterwards, not part of that run:** the monitoring role was restricted to one database and one test was added. `tests/test_observability.py` was rerun alone: 35 passed. No application code changed.
+
+**Earlier failures, fixed:** the worker-termination drill expected `container_removed` after `attempt_expired`; the logs were right and the test was corrected. Prometheus and Grafana were not part of any test.
+
 ## Inference registry session (2026-12-27 UTC)
 
 **Full offline regression: 480 passed, 0 failed, 0 skipped**, in one run of nine partitions started together (7 min 56 s). Logs: `.local/inference-benchmark/full-20261227T003447/`.

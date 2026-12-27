@@ -1,5 +1,6 @@
 """Opt-in local job supervision using PostgreSQL as execution authority."""
 import json
+import logging
 import math
 import os
 import subprocess
@@ -9,17 +10,18 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, true
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import OperationalError, TimeoutError as SQLTimeoutError
 from sqlalchemy.orm import Session
 
 from .domain import Manifest
 from .leases import reconcile_expired, supervised_retry_delay
+from .managed_workloads import CPU_RUNTIME, GPU_RUNTIME
 from .models import Job, SupervisedJob, SupervisorGroup, ResourceReservation, LocalCPUPool, SchedulingPool
 from .snapshot_lifecycle import _root
 from .worker_runtime import worker_runtime
-from . import resources, admission
+from . import resources, admission, oplog
 
 
 def enroll(session, job_id, group_id, *, retry_base_seconds=1, cpu_request=None, tenant_id=None, estimated_cost_microusd=0, base_priority=0, eligible_at=None, deadline_at=None):
@@ -53,8 +55,8 @@ def enroll(session, job_id, group_id, *, retry_base_seconds=1, cpu_request=None,
             raise ValueError("Tenant accounting requires resource-backed enrollment")
     if (type(estimated_cost_microusd) is not int or not 0 <= estimated_cost_microusd <= 2**63 - 1
             or (estimated_cost_microusd and (tenant_id is None or cpu_request is not None
-                or (group is not None and group.runtime == "resource-cpu")))):
-        raise ValueError("Nonzero estimates are permitted only for tenant simulations")
+                or (group is not None and group.runtime == CPU_RUNTIME)))):
+        raise ValueError("Nonzero estimates need a tenant and a GPU request")
     existing = session.get(SupervisedJob, job_id, with_for_update=True)
     if existing is not None:
         if (existing.group_id, existing.retry_base_seconds, existing.cpu_request, existing.tenant_id, existing.estimated_cost_microusd) != (group_id, retry_base_seconds, cpu_request, tenant_id, estimated_cost_microusd):
@@ -124,7 +126,8 @@ def _ensure_group(engine, group_id, store, staging, logs, runtime, image_id, con
             pool = session.get(SchedulingPool, scheduler_pool_id)
             inventory = session.get(WorkerInventory, scheduler_pool_id)
             if pool is None or inventory is None or not (
-                (runtime == "resource-cpu" and cpu_worker_id == scheduler_pool_id) or
+                (runtime == CPU_RUNTIME and cpu_worker_id == scheduler_pool_id) or
+                (runtime == GPU_RUNTIME and cpu_worker_id == scheduler_pool_id and resources._physical_gpus(inventory)) or
                 (runtime == "simulated-gpu" and inventory.report["classification"] == "simulated")):
                 raise ValueError("Scheduling pool does not match group runtime")
         session.execute(insert(SupervisorGroup).values(id=group_id, **settings)
@@ -204,12 +207,23 @@ def _reserve_in_session(session, job_id, group_id, startup_seconds, *, pool_id=N
         return None
     if item.launch_count - item.preemptions_completed >= job.max_attempts:
         job.state = "failed"
+        oplog.stage(session, "job_failed", job_id=job_id, fencing_token=job.lease_token, reason="attempts_exhausted")
         return {"exhausted": True, "job_id": job_id}
     request = resources.requirements(job)
     launch_id = str(uuid4())
     if resources.active_for_job(session, job_id) is not None:
         return None
-    if group.runtime == "resource-cpu":
+    if group.runtime == GPU_RUNTIME:
+        if (group.cpu_worker_id is None or request is None or item.cpu_request is not None
+                or workload_kind != "llm-fixture" or request.gpu_count != 1):
+            return None
+        reservation = resources.allocate(session, job, launch_id, request, cpu_worker_id=group.cpu_worker_id,
+            enrollment=item, pool_id=pool_id, placement=placement, competing_requests=competing_requests,
+            compatibility_demand=compatibility_demand)
+        if reservation is None:
+            return None
+        worker_id = reservation.worker_id
+    elif group.runtime == CPU_RUNTIME:
         from .resource_contracts import ResourceRequirements
         if group.cpu_worker_id is None:
             return None
@@ -250,8 +264,8 @@ def _reserve_in_session(session, job_id, group_id, startup_seconds, *, pool_id=N
     item.launch_id, item.launch_worker_id = launch_id, worker_id
     item.launch_expires_at = session.scalar(select(func.clock_timestamp())) + timedelta(seconds=startup_seconds)
     if durable_dispatch:
-        if group.runtime != "resource-cpu":
-            raise ValueError("Durable dispatch requires a physical CPU reservation")
+        if group.runtime not in (CPU_RUNTIME, GPU_RUNTIME):
+            raise ValueError("Durable dispatch requires a physical reservation")
         from .dispatch import create
         create(session, job, item, reservation)
     return {"job_id": job_id, "launch_id": item.launch_id, "worker_id": item.launch_worker_id,
@@ -270,6 +284,8 @@ def _release_unclaimed(engine, launch):
                         dispatch.owner_expires_at <= session.scalar(select(func.clock_timestamp()))):
                     return
                 dispatch.state = "abandoned"
+                oplog.stage(session, "dispatch_abandoned", job_id=job.id, dispatch_id=dispatch.id,
+                            worker_id=dispatch.worker_id, dispatch_epoch=dispatch.epoch, reason="launch_failed")
             now = session.scalar(select(func.clock_timestamp()))
             resources.release(session, job.id, reason="launch_failed", launch_id=item.launch_id)
             item.launch_id = item.launch_worker_id = item.launch_expires_at = None
@@ -335,6 +351,8 @@ def _spawn(launch, *, store, staging, logs, runtime, image_id, lease_seconds, he
            "TMPDIR": str(staging), "PYTHONPATH": os.pathsep.join((str(workspace / "backend"), str(workspace / "ml"))),
            "TENSORRAMP_DATABASE_URL": os.environ["TENSORRAMP_DATABASE_URL"], "HF_HUB_OFFLINE": "1",
            "HF_DATASETS_OFFLINE": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}
+    if "TENSORRAMP_LOG_LEVEL" in os.environ:
+        env["TENSORRAMP_LOG_LEVEL"] = os.environ["TENSORRAMP_LOG_LEVEL"]
     log_id = launch["launch_id"] + ("-" + str(launch["dispatch_epoch"]) if "dispatch_id" in launch else "")
     with (logs / (log_id + ".jsonl")).open("x") as output, \
             (logs / (log_id + ".stderr")).open("x") as errors:
@@ -477,6 +495,8 @@ def run_service(engine, stop, *, group_id, store, staging, logs, runtime="macos-
                 except (OperationalError, SQLTimeoutError) as error:
                     errors += 1
                     emit("supervisor_database_error", error_type=type(error).__name__, consecutive_errors=errors)
+                    oplog.observed("control_plane_database_error", level=logging.ERROR,
+                                   error_class=type(error).__name__)
                     if leader.invalidated:
                         raise RuntimeError("Supervisor leadership connection lost") from error
                     stop.wait(min(30, interval_seconds * (2 ** min(errors - 1, 8))))
@@ -506,8 +526,8 @@ def configure_simulated_group(engine, group_id, concurrency=1, scheduler_pool_id
     return group_id
 
 
-def reconcile_simulated_reservations(engine, *, batch_size=100):
-    """Reconcile expired authority across groups. Physical containers retain
+def reconcile_simulated_reservations(engine, *, batch_size=100, worker_ids=None):
+    """Reconcile expired authority across groups, or only for the given workers. Physical containers retain
     their reservations until the separate runtime reclaimer proves removal.
     """
     if type(batch_size) is not int or not 1 <= batch_size <= 1000:
@@ -520,7 +540,8 @@ def reconcile_simulated_reservations(engine, *, batch_size=100):
                 ((ResourceReservation.state == "reserved") &
                  (SupervisedJob.launch_expires_at <= func.clock_timestamp())) |
                 ((ResourceReservation.state == "claimed") &
-                 (Job.lease_expires_at <= func.clock_timestamp())))
+                 (Job.lease_expires_at <= func.clock_timestamp())),
+                ResourceReservation.worker_id.in_(worker_ids) if worker_ids is not None else true())
             .order_by(ResourceReservation.job_id).limit(batch_size)))
     for job_id in ids:
         with Session(engine) as session, session.begin():

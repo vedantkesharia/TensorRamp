@@ -1,6 +1,7 @@
 """Explicitly scoped local broker and reconciler processes."""
 import argparse
 import json
+import logging
 import select
 import signal
 import sys
@@ -13,6 +14,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
+from . import oplog
 from .config import Settings
 from .legacy_inventory import inventory
 from .local_execution import start_local_worker
@@ -122,6 +124,7 @@ def main(argv=None):
             service.add_argument("--max-restarts", type=int, default=5)
     args = parser.parse_args(argv)
     engine = None
+    oplog.configure({"worker": "broker", "reconcile": "reconciler"}.get(args.command, "supervisor"))
     try:
         engine = _local_engine()
         if args.command == "inventory":
@@ -254,6 +257,9 @@ def main(argv=None):
                 signal.signal(signal.SIGTERM, previous)
     except Exception as error:
         _emit({"type": "supervisor_failed", "command": args.command, "error_type": type(error).__name__})
+        # Covers a broker that fails before its worker runs, for example when the container cannot be created.
+        oplog.observed("process_failed", level=logging.ERROR, job_id=getattr(args, "job_id", None),
+                       worker_id=getattr(args, "worker_id", None), error_class=type(error).__name__)
         raise
     finally:
         if engine is not None:

@@ -248,7 +248,7 @@ def reserve_next(engine, group_id, startup_seconds=30, *, poll_seconds=5, timing
                     if item.group_id == group_id:
                         return _reserve_in_session(session, job.id, group_id, startup_seconds, pool_id=pool.worker_id)
                     continue
-                elif request is None or (physical and request.gpu_count) or not any(
+                elif request is None or (physical and bool(request.gpu_count) != resources._physical_gpus(anchor)) or not any(
                         resources.available_devices(report, request, []) for report in static_reports.values()):
                     reason = "incompatible_inventory"
                 elif not any(resources._fresh(inventory, now, physical)

@@ -11,6 +11,7 @@ from tensorramp_ml.llm_artifacts import validate_llm_bundle
 from tensorramp_ml.artifacts import file_bytes
 from tensorramp.domain import Manifest
 
+from . import oplog
 from .models import Artifact, ExperimentResult, Job
 
 
@@ -46,6 +47,7 @@ def import_result(session: Session, job_id: str, directory: Path, *, defer_track
         ))
     # Caller owns the transaction, including every artifact row.
     session.flush()
+    oplog.stage(session, "result_registered", job_id=job_id, result_id=result_id, result_kind="manual")
     if not defer_tracking:
         registered = session.get(ExperimentResult, result_id)
         from .tracking import enqueue_result

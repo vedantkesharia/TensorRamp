@@ -2,12 +2,13 @@
 
 Caller owns each transaction. No network worker exists yet.
 """
+import logging
 import uuid
 from datetime import timedelta
 from sqlalchemy import select, func
 from sqlalchemy.dialects.postgresql import insert
 from .models import Job, Worker, ExecutionAttempt, SupervisedJob
-from . import resources, admission
+from . import resources, admission, oplog
 
 
 def supervised_retry_delay(item):
@@ -67,6 +68,7 @@ def claim(session, job_id, worker_id, seconds, *, launch_id=None, dispatch_owner
         job.lease_worker_id = None
         job.lease_expires_at = None
         session.flush()
+        oplog.stage(session, "job_failed", job_id=job.id, fencing_token=job.lease_token, reason="attempts_exhausted")
         return None
     if not worker.simulated and launch_id is None:
         return None
@@ -93,26 +95,29 @@ def claim(session, job_id, worker_id, seconds, *, launch_id=None, dispatch_owner
         dispatch.attempt_id = attempt.id
         dispatch.fencing_token = attempt.fencing_token
         dispatch.acknowledged_at = now
+        oplog.stage(session, "dispatch_acknowledged", job_id=job.id, dispatch_id=dispatch.id, worker_id=worker_id,
+                    attempt_id=attempt.id, fencing_token=attempt.fencing_token, dispatch_epoch=dispatch.epoch)
     session.flush()
     return job.lease_token
 
 
-def _expire_attempt(session, job, now):
+def _expire_attempt(session, job, now, state="expired", reason="lease_expired"):
     attempt = session.scalar(select(ExecutionAttempt).where(
         ExecutionAttempt.job_id == job.id, ExecutionAttempt.fencing_token == job.lease_token,
         ExecutionAttempt.worker_id == job.lease_worker_id,
     ).with_for_update().execution_options(populate_existing=True))
     if attempt is None or attempt.state != "running":
         raise ValueError("Running lease has no matching running attempt")
-    attempt.state = "expired"
+    attempt.state = state
     attempt.ended_at = now
-    attempt.failure_reason = "lease_expired"
+    attempt.failure_reason = reason
     from .preemption import abort_attempt
-    abort_attempt(session, job.id, job.lease_token, "lease_expired", failed=True)
+    abort_attempt(session, job.id, job.lease_token, reason, failed=True)
     reservation = resources.active_for_job(session, job.id)
-    if reservation is not None:
-        admission.event(session, job.id, "attempt_expired", reservation, attempt_id=attempt.id)
-    released = resources.release(session, job.id, reason="lease_expired", token=job.lease_token)
+    admission.transition(session, job.id, "attempt_" + state, reservation, attempt_id=attempt.id,
+                         **({} if reservation is not None else
+                            {"worker_id": attempt.worker_id, "fencing_token": attempt.fencing_token}))
+    released = resources.release(session, job.id, reason=reason, token=job.lease_token)
     if resources.requirements(job) is not None and not released:
         raise ValueError("Resource attempt has no matching reservation")
 
@@ -129,7 +134,20 @@ def reconcile_expired(session, job_id):
         raise ValueError("Running job has no lease expiry")
     if job.lease_expires_at > now:
         return None
-    _expire_attempt(session, job, now)
+    return _end_attempt(session, job, now, "expired", "lease_expired")
+
+
+def fail_attempt(session, job_id, token, reason):
+    """End the current attempt because its own worker reported the end. Capacity is not freed here."""
+    job = session.get(Job, job_id, with_for_update=True, populate_existing=True)
+    if job is None or job.state != "running" or job.lease_token != token:
+        return None
+    return _end_attempt(session, job, session.scalar(select(func.clock_timestamp())), "failed", reason)
+
+
+def _end_attempt(session, job, now, state, reason):
+    job_id = job.id
+    _expire_attempt(session, job, now, state, reason)
     supervised = session.get(SupervisedJob, job_id, with_for_update=True)
     job.execution_failures += 1
     job.state = "failed" if job.lease_token - (supervised.preemptions_completed if supervised else 0) >= job.max_attempts else "queued"
@@ -140,6 +158,8 @@ def reconcile_expired(session, job_id):
         supervised.next_attempt_at = max(session.scalar(select(func.clock_timestamp())),
                                          now + timedelta(seconds=supervised_retry_delay(supervised)))
     session.flush()
+    oplog.stage(session, "job_failed" if job.state == "failed" else "job_requeued", job_id=job.id,
+                fencing_token=job.lease_token, outcome=job.state, reason=reason)
     return job.state
 
 
@@ -171,6 +191,9 @@ def renew(session, job_id, worker_id, token, seconds):
     job.lease_expires_at = max(job.lease_expires_at, now + timedelta(seconds=seconds))
     worker.heartbeat_at = now
     session.flush()
+    # Once per heartbeat, so only at DEBUG.
+    oplog.stage(session, "lease_renewed", level=logging.DEBUG, job_id=job_id, worker_id=worker_id,
+                attempt_id=attempt.id, fencing_token=token)
     return True
 
 
@@ -187,8 +210,8 @@ def finish(session, job_id, worker_id, token):
     from .preemption import abort_attempt
     abort_attempt(session, job.id, token, "normal_completion")
     reservation = resources.active_for_job(session, job.id)
-    if reservation is not None:
-        admission.event(session, job.id, "attempt_completed", reservation, attempt_id=attempt.id)
+    admission.transition(session, job.id, "attempt_completed", reservation, attempt_id=attempt.id,
+                         **({} if reservation is not None else {"worker_id": worker_id, "fencing_token": token}))
     released = resources.release(session, job.id, reason="completed", token=token)
     if resources.requirements(job) is not None and not released:
         return False

@@ -7,6 +7,7 @@ import sys
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from . import oplog
 from .config import Settings
 from .inference_registry import ConflictingEvidence, RejectedEvidence, read_evidence, register
 
@@ -16,6 +17,7 @@ def main(argv=None):
     parser.add_argument("archive", type=Path)
     parser.add_argument("--allow-partial", action="store_true", help="register a valid partial run, labelled as partial")
     args = parser.parse_args(argv)
+    oplog.configure("import")
     try:
         evidence = read_evidence(args.archive, allow_partial=args.allow_partial)
         engine = create_engine(Settings.from_env().database_url, pool_pre_ping=True, connect_args={"connect_timeout": 3})

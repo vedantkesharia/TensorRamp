@@ -1,5 +1,61 @@
 # Implementation status
 
+## Native CUDA worker (2026-12-27 UTC)
+
+**No GPU was used. Nothing in this table is GPU-verified.**
+
+| Capability | Status |
+|---|---|
+| GPU discovery, health, freshness | Implemented; **simulated**. Parser also run on seven published samples of real `nvidia-smi` output |
+| Exclusive reservation by UUID, quota, budget, fencing | Implemented; database rules **locally verified**, devices **simulated** |
+| Container isolation with one device | Implemented; arguments and refusals tested; **no NVIDIA runtime has run it** |
+| Proof of release, quarantine, database enforcement | Implemented; **locally verified** on PostgreSQL with **simulated** devices |
+| Managed FP16 LoRA on CUDA, small generated model | Implemented; **simulated** on the CPU |
+| Recovery on the same GPU | Implemented; **simulated** |
+| Managed pretrained LoRA on CUDA | **Pending**; refused |
+| Managed QLoRA | **Partially completed**: contract and checks exist; execution refused |
+| GPU preemption | Disabled until hardware verification |
+| CUDA image | Definition and hash locks exist; **never built** |
+| Validation script for a real host | Implemented; its logic tested with simulated tools |
+| Dashboard 5, four alerts | Queries **locally verified** with invented numbers; no real GPU data |
+| Private network option of the worker server | Implemented; refusal tests only |
+| AWS and Kubernetes | **Plans only** |
+
+- **Tests:** 654 passed, 0 failed, 4 skipped. Both databases at 0033 without drift.
+- **Runbook:** `CUDA_WORKER.md`. **Decision:** 0035.
+- **Next bounded milestone:** first AWS GPU validation, `AWS_GPU_VALIDATION_PLAN.md`. **Not approved, not started.**
+
+## Authenticated remote workers (2026-12-27 UTC)
+
+| Capability | Status |
+|---|---|
+| Private CA, enrollment, rotation, revocation | Implemented; **locally verified** with real TLS and PostgreSQL |
+| Mutual TLS combined with the scoped credential on every request | **Locally verified** (TLS 1.2; 1.3 needs a newer Python) |
+| Separate worker agent, dispatch, checkpoints, results, preemption | **Locally verified** with separate processes and real CPU containers |
+| Recovery on a second agent, equal to the uninterrupted run | **Locally verified** for the small generated LoRA workload |
+| Lost worker keeps its capacity until removal is confirmed | **Locally verified** |
+| Several worker machines | **Simulated**: two agents, one Mac, one Docker daemon |
+| Real network, real second machine, CUDA | **Pending** |
+
+- **Tests:** full regression **547 passed, 0 failed, 4 skipped**; earlier runs with failures are listed in `TESTING.md`. Both databases at 0032 without drift.
+- **Not done:** alerts and dashboard panels for the worker server; rebuild of the running exporter image.
+- **Runbook, threat model and limits:** `REMOTE_WORKERS.md`. Decision 0034.
+- **Next at that time:** the CUDA worker; now implemented, see above. The missing alerts and panels exist now as well.
+
+## Observability foundation (2026-12-27 UTC)
+
+| Capability | Status |
+|---|---|
+| Read-only metrics exporter, restricted role, JSON logs | Implemented; **locally verified** on PostgreSQL 17 |
+| Failure drills | **Locally verified** with metrics and logs, two with real worker containers |
+| Prometheus, Grafana, Compose stack | Running locally since 2026-12-27; **locally verified** |
+| Alerts | 14 loaded and evaluated; 5 **locally verified** from failure to clearing, 2 seen firing only, 7 never seen firing |
+| Monitoring role in development | Created with approval; cannot write or open another database |
+
+- **Tests:** full regression **516 passed, 0 failed, 0 skipped**; details in `TESTING.md`. Both databases at 0031 without drift.
+- **Live session:** focused and live tests only, no new full regression; `TESTING.md`. Runbook and results: `OBSERVABILITY.md`.
+- **Next at that time:** authenticated remote workers; now done, see above.
+
 ## Complete vLLM comparison, inference registry and MLflow runs (2026-12-27 UTC)
 
 | Capability | Status |
@@ -10,7 +66,7 @@
 | Partial evidence import | Implemented and tested; v1 is deliberately **not** registered |
 | Synthetic inference reports | Still files only; the registry refuses them |
 | TensorRamp-managed inference, live serving metrics | Pending; does not exist |
-| Prometheus and Grafana | Pending; plan in decision 0033 |
+| Prometheus and Grafana | Superseded by the section above |
 
 - **Development:** at 0031. One registered benchmark, `ac1895e4-98f2-5ea8-ad13-1f37e7ea8b4f`, linked to the v4 LoRA training result `aa6a26d6…`. Its event is delivered as 1 parent and 9 child runs. All earlier results, artifacts, comparisons and events are unchanged.
 - **Tests:** full regression **480 passed, 0 failed, 0 skipped**, in one run of nine partitions. Details: `TESTING.md`.

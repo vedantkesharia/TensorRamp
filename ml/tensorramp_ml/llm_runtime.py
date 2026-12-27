@@ -25,7 +25,7 @@ def runtime_fingerprint(device):
               "libraries": {name: importlib.metadata.version(name) for name in runtime_pins()}}
     if device == "cuda":
         execution_environment = os.environ.get("TENSORRAMP_EXECUTION_ENVIRONMENT", "unspecified")
-        if execution_environment not in ("kaggle", "colab", "unspecified"):
+        if execution_environment not in ("kaggle", "colab", "managed-container", "unspecified"):
             raise ValueError("Unsupported execution environment")
         result["execution_environment"] = execution_environment
         result["visible_gpu_count"] = torch.cuda.device_count()

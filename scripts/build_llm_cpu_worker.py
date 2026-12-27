@@ -28,6 +28,7 @@ SOURCES = (
     "ml/tensorramp_ml/training.py",
     "ml/tensorramp_ml/llm_artifacts.py",
     "ml/tensorramp_ml/llm_checkpoint.py",
+    "ml/tensorramp_ml/llm_contract.py",
     "ml/tensorramp_ml/llm_data.py",
     "ml/tensorramp_ml/llm_dependencies.py",
     "ml/tensorramp_ml/llm_eval.py",

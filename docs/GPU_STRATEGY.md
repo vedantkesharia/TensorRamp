@@ -1,4 +1,6 @@
 # GPU strategy
+**Native CUDA worker (2026-12-27): implemented, simulated only.** Discovery, exclusive use, isolation and proof of release exist and are off by default (`CUDA_WORKER.md`, decision 0035). The next GPU step is one bounded AWS session of about $3 (`AWS_GPU_VALIDATION_PLAN.md`). **Not approved.**
+
 **vLLM benchmark (2026-12-27): complete, no further GPU session planned.** The user ran v2 on Kaggle (T4 x2, one GPU used, 40 minutes to export, $0). Results: `VLLM_KAGGLE_EVIDENCE.md`. Any new GPU use needs new approval.
 
 **Current status (2026-12-25 UTC):** The manually executed v4 matched eight-step LoRA/QLoRA experiment passed the method and cross-method evidence validators and was registered as a pair; measurements and limits are in `QLORA_COMPARISON_EVIDENCE.md`. Two Tesla T4s were assigned, exactly one selected and visible. This validates only the reported manual run; it does not prove Kaggle account quota debit, actual shutdown, producer identity, or future-image compatibility. No additional GPU run or upload was started by Copilot. The local benchmark client is implemented with synthetic evidence only; the proposed single-T4 vLLM experiment and platform comparison are in `INFERENCE_BENCHMARK.md` and require separate approval. Managed CUDA, remote execution and physical GPU scheduling remain disabled.
@@ -16,6 +18,17 @@ The historical v2 preparation artifacts are `notebooks/qlora_comparison_kaggle_v
 ## Managed QLoRA capability contract (2026-12-23)
 
 The local code has a fail-closed validator for future managed CUDA admission. It requires a pinned manifest/runtime, one CUDA device visible to the workload, the selected GPU UUID among the assigned devices, device-zero assignment, supported mixed precision, at least 8 GiB free VRAM and a workload estimate that fits, plus a matching successful measured smoke record. QLoRA additionally requires the pinned bitsandbytes 0.50.0 backend and the existing 4-bit NF4/double-quant configuration; checkpoints must match schema 2. Tests use synthetic capability evidence only. The manual v4 Kaggle report separately records a passing backend/NF4 gate and one-update smoke on that session; this does not enable managed QLoRA. The generated-Qwen managed LoRA fixture exercises authenticated dispatch and confirmed reclamation on local Docker CPU; the managed worker still rejects CUDA/QLoRA requests. Do not treat synthetic contracts or manual notebook evidence as verified managed GPU support or enable physical GPU scheduling until actual device isolation, runtime/driver compatibility, memory admission, checkpoint recovery and termination/reclamation are verified.
+
+## Remote workers are ready for CPU, not for GPU (2026-12-27)
+
+Encrypted, authenticated remote execution works with real local processes and CPU containers (`REMOTE_WORKERS.md`). **Dated note, later on 2026-12-27:** the first three rows are now implemented and tested with simulated devices; none is GPU-verified. At the time of writing these parts were missing:
+
+| Missing | Why it matters |
+|---|---|
+| Discovery of real devices by UUID on the worker | GPU claims in a remote inventory are discarded today |
+| One device per container, checked on a real driver | The database forbids a container on a reservation with a device |
+| Proof that no process or memory remains after removal | Removing a container does not prove that the GPU is free |
+| A real second machine and network | Only loopback was tested |
 
 ## Approval-gated CUDA transition
 

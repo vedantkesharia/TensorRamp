@@ -2,7 +2,27 @@
 
 ## Status
 
-**Proposed. Nothing is implemented.** This is the plan for the next session.
+**Accepted 2026-12-26; completed locally 2026-12-27.** All steps are locally verified, including live Prometheus and Grafana. How it works now: `../OBSERVABILITY.md`.
+
+**Decided during implementation**
+
+- **All or nothing:** one failed query withholds every control-plane value. A partial snapshot could look healthy.
+- **No percentiles.** PostgreSQL stores no histogram buckets, so durations have only a sum and a count.
+- **Attempts are counted from their own table**, not from scheduling events, because jobs without a reservation have no events.
+- **Expired reservations are split** into `overdue` (up to 1 hour) and `stale` (older). Old simulated rows are visible but never alert.
+- **The exporter refuses a role that can write**, and never uses the application's credentials.
+- **Logs are written after commit** through SQLAlchemy session events and drop every field that is not listed.
+- **No index, migration or cached total was added.** Cost grows linearly with the event history: about 330–350 ms at 350,000 events. Around several million events the 2-second query limit would be reached; then a stored daily total is the next step.
+
+**Decided while running it live (2026-12-27)**
+
+- **Two JSON columns are read through narrow views**, so the monitoring role never sees tenant, container or device IDs. The views are outside Alembic, because they belong to the role and disappear with it.
+- **The server's default database access is recorded before it is removed**, and exactly that is restored. A blanket restore would have given `PUBLIC` a right on `template1` that it never had.
+- **Every dashboard query filters by environment.** Otherwise a second exporter would be added to the first.
+- **Drills use a separate stack** with the unchanged normal rules. One shortened copy of a rule has its own name and file.
+- **Alerts that clear during an exporter outage stay as they are.** Holding them would also delay real recoveries. The runbook explains how to read them.
+
+The rest of this document is the original plan.
 
 ## Approach
 

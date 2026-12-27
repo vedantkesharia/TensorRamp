@@ -1,0 +1,4 @@
+*
+!docker/exporter/requirements.lock
+!backend/tensorramp/__init__.py
+!backend/tensorramp/exporter.py

@@ -14,7 +14,17 @@ Migration 0030 adds the minimal pair row. Development is at 0030 without schema 
 
 **Completed locally (2026-12-27) — inference evidence registry and MLflow runs:** migration 0031, importer, read-only API and run tree. See decision 0032.
 
-**Next bounded milestone — observability:** exporter, structured logs, Prometheus and Grafana, following decision 0033. Not started; the two images need download approval. Later, in this order: authenticated remote GPU execution, native CUDA worker verification, Kubernetes, AWS deployment and the frontend. Managed CUDA remains disabled until encrypted communication, secure credential delivery, complete authorization, exclusive physical-device isolation and independent runtime termination/reclamation are verified. No scheduler simulation expansion is planned.
+**Completed locally (2026-12-26) — observability foundation:** read-only exporter, metrics, JSON logs, restricted role (tested on disposable databases only), alert rules, dashboards, Compose stack, drills and overhead. Prometheus and Grafana have not been run. See `OBSERVABILITY.md`.
+
+**Completed locally (2026-12-27) — live monitoring:** Prometheus 3.17.0, Grafana 13.4.1 and the exporter run on this Mac against development with a restricted role; alerts and dashboards were checked in live drills. See `OBSERVABILITY.md`.
+
+**Completed locally (2026-12-27) — authenticated remote workers:** mutual TLS plus credentials, enrollment, rotation, a separate worker agent, recovery on a second agent, confirmed reclamation. CPU only; two agents on one Mac. See `REMOTE_WORKERS.md` and decision 0034.
+
+**Completed locally (2026-12-27) — native CUDA worker preparation:** GPU discovery, exclusive reservation, container isolation, GPU-aware managed training for the small generated model, proof of release, validation package, dashboard and alerts. **Simulated only; no GPU has run it.** See `CUDA_WORKER.md` and decision 0035.
+
+**Next bounded milestone — first AWS GPU validation:** one session, one T4, at most 4 hours and $10. Plan: `AWS_GPU_VALIDATION_PLAN.md`. **Not approved, not started.** Afterwards, each separately approved: pretrained LoRA on a managed GPU, a local Kubernetes chart (`KUBERNETES_PLAN.md`), then the frontend.
+
+*Before this, the milestone read:* CUDA worker preparation: native CUDA worker discovery, physical GPU isolation, GPU-aware execution and trustworthy device termination and reclamation. **Not approved, not started.** A real GPU test and any network exposure need their own approval. Later, in this order: authenticated remote GPU execution, native CUDA worker verification, Kubernetes, AWS deployment and the frontend. Managed CUDA remains disabled until encrypted communication, secure credential delivery, complete authorization, exclusive physical-device isolation and independent runtime termination/reclamation are verified. No scheduler simulation expansion is planned.
 
 ## Historical managed LLM execution status
 
@@ -32,7 +42,7 @@ Natural expiry and real broker-process restart have been tested locally on macOS
 
 An earlier contention slice batched peer activity counts; subsequent work added durable equivalent-group CPU dispatch and bounded candidate pages. Notifications remain optional and are not implemented.
 
-Future MLflow work is validated artifact-byte transfer and, only if useful, separately scoped Model Registry versioning/promotion; PostgreSQL remains the sole execution authority. Plan Prometheus/Grafana telemetry and vLLM serving with the specialized comparisons in BENCHMARKING.md. Kubernetes starts locally; controlled AWS EC2/S3/ECR deployment and only justified EKS require separate approval and verified quotas, GPU/VRAM availability, credit eligibility, total costs including idle resources and shutdown plans.
+Future MLflow work is validated artifact-byte transfer and, only if useful, separately scoped Model Registry versioning/promotion; PostgreSQL remains the sole execution authority. Plan vLLM serving with the specialized comparisons in BENCHMARKING.md. Kubernetes starts locally; controlled AWS EC2/S3/ECR deployment and only justified EKS require separate approval and verified quotas, GPU/VRAM availability, credit eligibility, total costs including idle resources and shutdown plans.
 
 Bedrock is an optional future hybrid-inference extension, disabled by default and not a replacement for self-hosted vLLM. Any eventual gateway must use capability/availability-aware routing, circuit breakers, explicit authorization before paid-provider failover, quota/cost admission and comparable provider telemetry. No silent chargeable fallback. No live MLflow server, inference, monitoring, Kubernetes or cloud deployment is verified.
 

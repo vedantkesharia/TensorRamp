@@ -1,0 +1,36 @@
+# Temporary drill stack, added on top of compose.observability.yaml under its own project name, ports and volumes.
+# "test" is the shared test database; "drill" is a throwaway PostgreSQL in memory. Usage: docs/OBSERVABILITY.md.
+name: tensorramp-observability-drill
+
+services:
+  drill-db:
+    image: postgres:17
+    pull_policy: never
+    restart: "no"
+    environment: {POSTGRES_USER: tensorramp, POSTGRES_DB: tensorramp_drill, POSTGRES_PASSWORD_FILE: /run/secrets/drill_db_password}
+    secrets: [drill_db_password]
+    tmpfs: [/var/lib/postgresql/data]
+    ports: ["127.0.0.1:${TENSORRAMP_DRILL_DB_PORT:-55440}:5432"]
+    networks: [drill, ui]
+    mem_limit: 512m
+
+  exporter-drill:
+    extends: {file: ./compose.observability.yaml, service: exporter}
+    secrets: !override
+      - {source: drill_exporter_url, target: exporter_database_url}
+    networks: !override [drill, metrics]
+
+  prometheus:
+    volumes:
+      - ./observability/drill/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/drill/rules-accelerated.yml:/etc/prometheus/rules-accelerated.yml:ro
+
+networks:
+  drill:
+    internal: true
+
+secrets:
+  drill_db_password:
+    file: ./.local/observability/drill-db-password
+  drill_exporter_url:
+    file: ./.local/observability/tensorramp_monitor_drill-url

@@ -69,20 +69,33 @@ def revoke(session, worker_id):
     session.flush()
 
 
-def authenticate(session, authorization):
-    """Authenticate and lock the identity until the caller's transaction ends."""
+def verify(session, authorization, certificate=None, *, confirmed=True):
+    """Return (agent, None) or (None, reason). Locks the identity until the caller's transaction ends.
+
+    certificate is the DER client certificate that the TLS transport verified, or None on the loopback API. An agent
+    that has a certificate identity is refused without it, so its credential alone is useless.
+    """
     if not isinstance(authorization, str) or len(authorization) > 128 or not authorization.startswith("Bearer "):
-        return None
+        return None, "credential_missing"
     match = _TOKEN.fullmatch(authorization[7:])
     if match is None:
-        return None
+        return None, "credential_invalid"
     worker_id, secret = match.groups()
     worker = session.get(WorkerAgent, worker_id, with_for_update=True, populate_existing=True)
     if worker is None:
-        return None
+        return None, "credential_invalid"
     credential = session.get(WorkerCredential, worker_id, with_for_update=True, populate_existing=True)
-    now = session.scalar(select(func.clock_timestamp()))
-    if (credential is None or credential.revoked_at is not None or credential.expires_at <= now
-            or not hmac.compare_digest(credential.secret_hash, _hash(secret))):
-        return None
-    return worker
+    if credential is None or not hmac.compare_digest(credential.secret_hash, _hash(secret)):
+        return None, "credential_invalid"
+    if credential.revoked_at is not None:
+        return None, "credential_revoked"
+    if credential.expires_at <= session.scalar(select(func.clock_timestamp())):
+        return None, "credential_expired"
+    from .worker_identity import problem
+    reason = problem(session, worker_id, certificate, confirmed=confirmed)
+    return (None, reason) if reason else (worker, None)
+
+
+def authenticate(session, authorization, certificate=None):
+    """Authenticate and lock the identity until the caller's transaction ends."""
+    return verify(session, authorization, certificate)[0]

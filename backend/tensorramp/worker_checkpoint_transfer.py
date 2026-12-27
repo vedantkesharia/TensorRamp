@@ -1,8 +1,11 @@
 """Attempt-scoped, bounded checkpoint transfer for loopback worker agents."""
 import hashlib
 import os
+import re
+import shutil
 import stat
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -27,6 +30,11 @@ from .models import (
 
 MAX_TRANSFER_BYTES = MAX_BUNDLE
 MAX_ARCHIVE_ENTRIES = 4
+MAX_RESULT_ENTRIES = 403  # three documents and up to 100 checkpoints
+_RESULT_FILE = re.compile(r"(?:manifest|selection|result)\.json|checkpoints/step-[0-9]{6}/"
+                          r"(?:checkpoint\.json|state\.pt|adapter_model\.safetensors|adapter_config\.json)")
+
+STAGED_NAME = re.compile(r"attempt-([0-9a-f-]{36})-fence-[0-9]+-checkpoint-[0-9a-f-]{36}")
 
 
 def _checkpoint_files(manifest):
@@ -80,8 +88,8 @@ def _records(path, manifest):
     return checkpoints._validate_snapshot(path, manifest)[1]
 
 
-def _extract_archive(archive_path, destination, manifest, *, create_directory=True):
-    expected, file_limit = _checkpoint_files(manifest)
+def _unpack(archive_path, destination, names_allowed, file_limit, max_entries, *, create_directory=True):
+    """Extract only regular files with accepted names; sizes are enforced while writing, not only as declared."""
     if archive_path.is_symlink() or not archive_path.is_file():
         raise ValueError("Checkpoint archive must be a regular file")
     size = archive_path.stat().st_size
@@ -91,8 +99,8 @@ def _extract_archive(archive_path, destination, manifest, *, create_directory=Tr
         with zipfile.ZipFile(archive_path) as archive:
             entries = archive.infolist()
             names = [entry.filename for entry in entries]
-            if (not 0 < len(entries) <= MAX_ARCHIVE_ENTRIES
-                    or len(names) != len(set(names)) or set(names) != expected
+            if (not 0 < len(entries) <= max_entries
+                    or len(names) != len(set(names)) or not names_allowed(set(names))
                     or sum(entry.file_size for entry in entries) > MAX_BUNDLE):
                 raise ValueError("Checkpoint archive contents do not match the manifest")
             for entry in entries:
@@ -107,6 +115,7 @@ def _extract_archive(archive_path, destination, manifest, *, create_directory=Tr
                 raise ValueError("Checkpoint staging directory is not empty")
             for entry in entries:
                 target = destination / entry.filename
+                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 written = 0
                 with archive.open(entry) as source, target.open("xb") as output:
                     while chunk := source.read(min(1024 * 1024, entry.file_size - written + 1)):
@@ -121,6 +130,12 @@ def _extract_archive(archive_path, destination, manifest, *, create_directory=Tr
                 target.chmod(0o400)
     except zipfile.BadZipFile as error:
         raise ValueError("Invalid checkpoint ZIP") from error
+
+
+def _extract_archive(archive_path, destination, manifest, *, create_directory=True):
+    expected, file_limit = _checkpoint_files(manifest)
+    _unpack(archive_path, destination, expected.__eq__, file_limit, MAX_ARCHIVE_ENTRIES,
+            create_directory=create_directory)
     if set(item.name for item in destination.iterdir()) != expected:
         raise ValueError("Checkpoint archive is incomplete")
     _records(destination, manifest)
@@ -130,6 +145,22 @@ def _extract_archive(archive_path, destination, manifest, *, create_directory=Tr
         os.fsync(directory_fd)
     finally:
         os.close(directory_fd)
+
+
+def extract_result(archive_path, destination):
+    """Unpack a completed LLM result. Its content is validated by managed_results, without loading any state."""
+    _unpack(archive_path, destination, lambda names: all(_RESULT_FILE.fullmatch(name) for name in names), MAX_FILE,
+            MAX_RESULT_ENTRIES)
+
+
+def pack(files, output):
+    """Write (name, open binary file) pairs into an uncompressed archive."""
+    with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_STORED) as archive:
+        for name, source in files:
+            entry = zipfile.ZipInfo(name)
+            entry.external_attr = (stat.S_IFREG | 0o600) << 16
+            with archive.open(entry, "w", force_zip64=True) as target:
+                shutil.copyfileobj(source, target, 1024 * 1024)
 
 
 def stage_archive(archive_path, store, attempt_id, token, checkpoint_id, manifest):
@@ -169,7 +200,7 @@ def stage_archive(archive_path, store, attempt_id, token, checkpoint_id, manifes
 
 
 def _authorized_attempt(session, agent_id, dispatch_id, owner_id, epoch,
-                        reservation_id, launch_id, attempt_id, token):
+                        reservation_id, launch_id, attempt_id, token, *, require_runtime=True):
     agent_id, dispatch_id, owner_id, reservation_id, launch_id, attempt_id = (
         str(UUID(value)) for value in
         (agent_id, dispatch_id, owner_id, reservation_id, launch_id, attempt_id)
@@ -196,13 +227,14 @@ def _authorized_attempt(session, agent_id, dispatch_id, owner_id, epoch,
             or reservation.state != "claimed" or reservation.job_id != job.id
             or reservation.worker_id != worker_id or reservation.launch_id != launch_id
             or reservation.attempt_id != attempt_id or reservation.fencing_token != token
-            or reservation.device_id is not None or attempt is None
+            or (reservation.device_id is not None and reservation.runtime_state is None) or attempt is None
             or attempt.worker_id != worker_id or attempt.fencing_token != token
             or attempt.state != "running"):
         raise PermissionError("Dispatch unavailable")
-    from .resources import require_runtime_authority
-    require_runtime_authority(session, job.id, worker_id, token,
-                              require_physical_cpu=job.specification.get("resources") is not None)
+    if require_runtime:
+        from .resources import require_runtime_authority
+        require_runtime_authority(session, job.id, worker_id, token,
+                                  require_physical_cpu=job.specification.get("resources") is not None)
     return job, attempt, reservation
 
 
@@ -218,14 +250,14 @@ def _store_is_registered(session, store):
 
 
 def validate_request(session, agent, store, *, dispatch_id, owner_id, epoch,
-                     reservation_id, launch_id, attempt_id, token):
+                     reservation_id, launch_id, attempt_id, token, require_runtime=True):
     """Authorize this agent against the current dispatch and filesystem authority."""
     if not isinstance(agent, WorkerAgent):
         raise PermissionError("Worker unavailable")
     _store_is_registered(session, store)
     job, attempt, _ = _authorized_attempt(
         session, agent.id, dispatch_id, owner_id, epoch, reservation_id,
-        launch_id, attempt_id, token,
+        launch_id, attempt_id, token, require_runtime=require_runtime,
     )
     return Manifest.model_validate(job.specification), attempt.id
 
@@ -325,9 +357,10 @@ def existing_publication(session, agent, store, *, dispatch_id, owner_id, epoch,
 
 def retrieve_latest(session, agent, store, *, dispatch_id, owner_id, epoch,
                     reservation_id, launch_id, attempt_id, token, checkpoint_id):
+    # A resuming worker reads its checkpoint before its container exists, so a live lease is enough for reading.
     job, _, _ = _authorized_attempt(
         session, agent.id, dispatch_id, owner_id, epoch, reservation_id,
-        launch_id, attempt_id, token,
+        launch_id, attempt_id, token, require_runtime=False,
     )
     latest = session.get(LatestCheckpoint, job.id, populate_existing=True)
     if latest is None or latest.checkpoint_id != str(UUID(checkpoint_id)):
@@ -380,3 +413,35 @@ def remove_staged(path):
         item.chmod(0o600)
         item.unlink()
     path.rmdir()
+
+
+def discard_staged(path):
+    """Remove a staged copy that is no longer needed. The sweep below may do the same at the same moment."""
+    try:
+        remove_staged(path)
+    except FileNotFoundError:
+        pass
+
+
+def sweep_staging(engine, store, *, stale_seconds=3600):
+    """Remove what a crashed control plane left in staging. Copies of running attempts stay: their worker may retry."""
+    removed = 0
+    for path in list(stage_root(store).iterdir()):
+        match = STAGED_NAME.fullmatch(path.name)
+        try:
+            if match:
+                with Session(engine) as session:
+                    attempt = session.get(ExecutionAttempt, match.group(1))
+                if attempt is not None and attempt.state != "running":
+                    discard_staged(path)
+                    removed += 1
+            elif time.time() - path.lstat().st_mtime > stale_seconds:
+                if path.name.startswith(".upload-") and path.is_file() and not path.is_symlink():
+                    path.unlink()
+                    removed += 1
+                elif path.name.startswith(".worker-upload-") and path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path)
+                    removed += 1
+        except FileNotFoundError:
+            continue
+    return removed

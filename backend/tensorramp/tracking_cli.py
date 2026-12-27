@@ -5,6 +5,7 @@ import os
 
 from sqlalchemy import create_engine
 
+from . import oplog
 from .config import Settings
 from .tracking import drain_outbox, requeue_dead_event
 
@@ -17,6 +18,7 @@ def main():
     retry = commands.add_parser("requeue", help="requeue one explicitly selected dead event")
     retry.add_argument("event_id")
     args = parser.parse_args()
+    oplog.configure("tracking")
 
     engine = create_engine(
         Settings.from_env().database_url,

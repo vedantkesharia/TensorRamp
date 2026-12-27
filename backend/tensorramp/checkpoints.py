@@ -14,7 +14,9 @@ from sqlalchemy.orm import Session
 
 from tensorramp.domain import Manifest
 from tensorramp_ml.artifacts import MAX_FILE_BYTES, verify_checkpoint
-from tensorramp_ml.llm_artifacts import FILES, MAX_FILE, validate_checkpoint
+from tensorramp_ml.llm_artifacts import FILES, MAX_FILE
+from tensorramp_ml.llm_contract import validate_checkpoint
+from . import oplog
 from .models import ExecutionAttempt, Job, LatestCheckpoint, ManagedCheckpoint
 from .snapshot_lifecycle import mark_ready, reserve
 
@@ -109,9 +111,9 @@ def publish(session: Session, *, job_id: str, worker_id: str, token: int,
         raise ValueError("Unknown job")
     manifest = Manifest.model_validate(job.specification)
     if manifest.resources is not None:
-        from .managed_workloads import classify
-        if classify(manifest, runtime_name="resource-cpu") != "llm-fixture":
-            raise ValueError("Resource-backed checkpoints require a managed CPU LLM fixture")
+        from .managed_workloads import classify, reserved_runtime
+        if classify(manifest, runtime_name=reserved_runtime(manifest)) != "llm-fixture":
+            raise ValueError("Resource-backed checkpoints require a managed LLM fixture")
     reservation_id = reserve(session, store)
     snapshot, metadata, records = _snapshot(source, store, manifest, reservation_id)
     mark_ready(session, reservation_id)
@@ -161,6 +163,8 @@ def publish(session: Session, *, job_id: str, worker_id: str, token: int,
     else:
         latest.checkpoint_id = checkpoint_id
     session.flush()
+    oplog.stage(session, "checkpoint_published", job_id=job_id, attempt_id=attempt.id, worker_id=worker_id,
+                fencing_token=token, checkpoint_id=checkpoint_id, step=metadata.step)
     return checkpoint_id
 
 

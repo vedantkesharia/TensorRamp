@@ -26,6 +26,7 @@ COPY source/ml/tensorramp_ml/spec.py /opt/tensorramp/ml/tensorramp_ml/spec.py
 COPY source/ml/tensorramp_ml/training.py /opt/tensorramp/ml/tensorramp_ml/training.py
 COPY source/ml/tensorramp_ml/llm_artifacts.py /opt/tensorramp/ml/tensorramp_ml/llm_artifacts.py
 COPY source/ml/tensorramp_ml/llm_checkpoint.py /opt/tensorramp/ml/tensorramp_ml/llm_checkpoint.py
+COPY source/ml/tensorramp_ml/llm_contract.py /opt/tensorramp/ml/tensorramp_ml/llm_contract.py
 COPY source/ml/tensorramp_ml/llm_data.py /opt/tensorramp/ml/tensorramp_ml/llm_data.py
 COPY source/ml/tensorramp_ml/llm_dependencies.py /opt/tensorramp/ml/tensorramp_ml/llm_dependencies.py
 COPY source/ml/tensorramp_ml/llm_eval.py /opt/tensorramp/ml/tensorramp_ml/llm_eval.py

@@ -7,7 +7,8 @@ from uuid import UUID
 
 from sqlalchemy import and_, func, or_, select
 
-from . import leases
+from . import leases, oplog, worker_metrics
+from .dispatch import RUNTIMES
 from .models import (Dispatch, ExecutionAttempt, Job, ResourceReservation, SupervisedJob,
                      SupervisorGroup, Worker, WorkerAgent, WorkerAgentBinding,
                      WorkerInventory)
@@ -92,7 +93,7 @@ def claim(session, agent_id, dispatch_id, owner_id):
     group = session.get(SupervisorGroup, row.group_id)
     now = session.scalar(select(func.clock_timestamp()))
     if (group is None or group.scheduler_pool_id != worker_id or group.cpu_worker_id != worker_id
-            or group.runtime != "resource-cpu" or job.state != "queued" or item is None
+            or group.runtime not in RUNTIMES or job.state != "queued" or item is None
             or item.group_id != row.group_id or item.launch_id != row.launch_id
             or item.launch_worker_id != worker_id or item.launch_expires_at is None
             or item.launch_expires_at <= now or reservation.state != "reserved"
@@ -108,6 +109,8 @@ def claim(session, agent_id, dispatch_id, owner_id):
         row.epoch += 1
         row.owner_expires_at = min(item.launch_expires_at, now + timedelta(seconds=10))
         session.flush()
+        oplog.stage(session, "dispatch_claimed", job_id=row.job_id, dispatch_id=row.id, worker_id=worker_id,
+                    launch_id=row.launch_id, dispatch_epoch=row.epoch)
     else:
         return None
     return {"dispatch_id": row.id, "job_id": row.job_id, "worker_id": worker_id,
@@ -116,7 +119,7 @@ def claim(session, agent_id, dispatch_id, owner_id):
             "receiver_group_id": row.receiver_group_id, "owner_expires_at": row.owner_expires_at}
 
 
-def acknowledge(session, agent_id, dispatch_id, owner_id, epoch, reservation_id, launch_id):
+def acknowledge(session, agent_id, dispatch_id, owner_id, epoch, reservation_id, launch_id, lease_seconds=30):
     worker_id = inventory_id(session, agent_id)
     locked = _lock_dispatch(session, dispatch_id, worker_id) if worker_id else None
     if locked is None:
@@ -134,11 +137,12 @@ def acknowledge(session, agent_id, dispatch_id, owner_id, epoch, reservation_id,
                 or reservation.fencing_token != row.fencing_token):
             return None
     elif row.state == "claimed":
-        token = leases.claim(session, row.job_id, worker_id, 30, launch_id=row.launch_id,
+        token = leases.claim(session, row.job_id, worker_id, lease_seconds, launch_id=row.launch_id,
                              dispatch_owner=owner_id, dispatch_epoch=epoch,
                              dispatch_receiver_group=row.receiver_group_id)
         if token is None:
             return None
+        worker_metrics.acknowledgement_seconds.observe((now - row.created_at).total_seconds())
     else:
         return None
     return {"dispatch_id": row.id, "attempt_id": row.attempt_id, "fencing_token": row.fencing_token}
@@ -188,7 +192,7 @@ def attach_acknowledged(session, agent_id, dispatch_id, owner_id, epoch, reserva
     return fencing_token
 
 
-def renew(session, agent_id, dispatch_id, owner_id, epoch, fencing_token):
+def renew(session, agent_id, dispatch_id, owner_id, epoch, fencing_token, lease_seconds=30):
     worker_id = inventory_id(session, agent_id)
     locked = _lock_dispatch(session, dispatch_id, worker_id) if worker_id else None
     if locked is None:
@@ -197,4 +201,4 @@ def renew(session, agent_id, dispatch_id, owner_id, epoch, fencing_token):
     if (row.state != "acknowledged" or row.agent_id != agent_id or row.owner_id != owner_id
             or row.epoch != epoch or row.fencing_token != fencing_token):
         return False
-    return leases.renew(session, row.job_id, worker_id, fencing_token, 30)
+    return leases.renew(session, row.job_id, worker_id, fencing_token, lease_seconds)

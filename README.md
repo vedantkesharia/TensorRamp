@@ -28,6 +28,12 @@ HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python -m pytest -q -rs
 
 The project is **not fully reproducible from Git alone**: Python packages and the PostgreSQL image are external dependencies, and manual Kaggle experiments require separately obtained model/data assets, platform access, and approval. Curated evidence summaries and limitations in `docs/` are intended for version control; raw benchmark JSON, checkpoints, model weights, executed notebooks, Kaggle ZIPs and downloaded evidence remain local and ignored. The summaries do not replace those raw artifacts.
 
+## Monitoring
+
+A read-only metrics exporter, JSON logs, alert rules and Grafana dashboards are in `backend/tensorramp/exporter.py`, `backend/tensorramp/oplog.py` and `observability/`. They run locally with Docker Compose, on loopback only. Setup, access, results and limits: `docs/OBSERVABILITY.md`.
+
+Remote CPU workers connect over mutual TLS with a second, separate credential and run as their own process: `docs/REMOTE_WORKERS.md`. Tested on one machine; no GPU.
+
 ## Pre-push review
 
 This workspace is a Git repository on branch `main` with an `origin` remote. Commits and pushes are made manually. Before pushing, review status and both staged/unstaged diffs; run a redacted secret scan and inspect large-file candidates:
@@ -57,3 +63,5 @@ git push origin main
 ```
 
 Run the pre-push large-file check above before committing and investigate anything over 10 MiB. Do not treat `.gitignore` as protection for files already tracked or present in Git history. No full secret scan of the Git history has been recorded; `gitleaks` was not installed at the last audit.
+
+A native CUDA worker for one exclusive NVIDIA GPU is implemented and off by default: `docs/CUDA_WORKER.md`. It has only run against a simulated GPU host.

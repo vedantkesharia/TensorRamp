@@ -20,8 +20,8 @@ def create_fixture(config=None):
             train_examples=4, validation_examples=2, test_examples=2,
             unseen_examples=2, gradient_checkpointing=False,
         )
-    if config.device != "cpu" or config.precision != "fp32":
-        raise ValueError("Generated Qwen fixture requires CPU FP32")
+    if (config.device, config.precision) not in (("cpu", "fp32"), ("cuda", "fp16")):
+        raise ValueError("Generated Qwen fixture requires CPU FP32 or CUDA FP16")
 
     torch.set_num_threads(1)
     vocab = {word: index for index, word in enumerate((
@@ -62,11 +62,13 @@ def create_fixture(config=None):
 
     def model_factory():
         torch.manual_seed(19)
-        return Qwen2ForCausalLM(Qwen2Config(
+        model = Qwen2ForCausalLM(Qwen2Config(
             vocab_size=len(tokenizer), hidden_size=16, intermediate_size=32,
             num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=1,
             max_position_embeddings=128, pad_token_id=tokenizer.pad_token_id,
             eos_token_id=tokenizer.eos_token_id,
         ))
+        # Created on the CPU in both cases, so the initial weights are the same before conversion.
+        return model.to(device="cuda", dtype=torch.float16) if config.device == "cuda" else model
 
     return tokenizer, raw, prepared, model_factory

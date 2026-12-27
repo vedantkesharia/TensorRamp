@@ -20,6 +20,99 @@ The pair is registered as two separate method comparisons plus a shared pair row
 
 **Status (2026-12-27): complete.** Run v2 finished all 18 cells on one T4. The adapter had 2.6–3.2 times the base p95 latency and 31–38% of its throughput. Tables and limits: `VLLM_KAGGLE_EVIDENCE.md`. Definitions: `INFERENCE_BENCHMARK.md`.
 
+### What a real GPU session will measure (prepared 2026-12-27, no value exists yet)
+
+No timing from the simulated GPU host is reported anywhere, because it would say nothing about a GPU.
+
+| Measure | Source |
+|---|---|
+| Admission attempts by outcome | `gpu_admissions_total` |
+| Dispatch until the workload is ready; model preparation | `readiness_seconds`, `initialization_seconds` with `resource="gpu"` |
+| Reservation utilization, duty cycle | `gpu_reserved_bytes`, `gpu_utilization_ratio` |
+| Checkpoint bandwidth, save and restore time | `transfer_bytes_total` over `request_seconds`; `restore_seconds` |
+| Failure detection and recovery | Event times in `cuda_validation.py evidence` |
+| Preserved and recomputed updates | Restore step against the last step before the failure, same file |
+| Container proven gone; GPU free again | `gpu_termination_seconds`, `reclamation_seconds`; exact times in `gpu_releases` |
+| Quarantined memory and duration | `gpu_reserved_bytes{state="quarantined"}`, `gpu_quarantine_seconds` |
+
+### Remote worker transport and recovery (2026-12-27)
+
+`scripts/measure_remote_worker.py`, 79 seconds, one run, nothing else active. arm64 Mac with 10 CPUs, Python 3.9.6, LibreSSL 2.8.3, TLS 1.2 (ECDHE-ECDSA-AES256-GCM-SHA384), throwaway PostgreSQL 17, loopback only. Raw data: `.local/remote-worker/measure.json`. **This says nothing about a real network.**
+
+**Existing loopback HTTP against mutual TLS.** Same client code, same 25 KB checkpoint archive, same runtime check, alternating blocks after a warm-up. Client and servers shared one Python process. The TLS side also checks the certificate in the database. Milliseconds:
+
+| Operation | Samples each | HTTP p50 / p95 | TLS p50 / p95 | Added at p50 |
+|---|---:|---:|---:|---:|
+| New connection | 100 | 0.34 / 0.50 | 1.72 / 1.96 | 1.38 |
+| Request without a login (404) | 300 | 0.22 / 0.26 | 0.28 / 0.31 | 0.06 |
+| Heartbeat (login check) | 300 | 2.62 / 2.97 | 3.17 / 3.48 | 0.55 |
+| Lease renewal (login and fencing) | 300 | 7.28 / 8.30 | 8.13 / 8.99 | 0.85 |
+| Checkpoint upload | 60 | 19.73 / 22.21 | 21.40 / 24.02 | 1.67 |
+| Checkpoint download | 60 | 9.72 / 10.73 | 10.68 / 11.86 | 0.96 |
+
+- p99 with 300 samples: heartbeat 4.43 against 4.45 ms, renewal 10.0 against 11.14 ms.
+- **Bulk upload of 64 MiB, 5 samples each:** 4,028 against 152 MiB/s. Encryption in this Python setup is the limit for large files; 152 MiB/s is still faster than a 1 Gbit/s network.
+- Over TLS the login check costs about 2.9 ms and fencing with renewal about 5 ms more. Most of the time is database work, not encryption.
+- Repeated uploads of the same checkpoint are measured. They run the full transfer, unpacking and hash check, but not a new publication.
+
+**Real lifecycle** with separate processes and a CPU container: 8 cycles, lease 6 s, agent and control loop every 0.2 s, 0.6 s pause per checkpoint. Too few samples for p95. Seconds:
+
+| Step | Samples | Median | Range |
+|---|---:|---:|---:|
+| Dispatch to acknowledgement | 16 | 0.40 | 0.16–0.54 |
+| Submission to workload ready | 8 | 1.37 | 1.29–1.46 |
+| Container killed to failure recorded | 6 | 0.59 | 0.58–0.63 |
+| Failure recorded to confirmed release | 6 | 0.18 | 0.17–0.20 |
+| Release to next attempt ready | 6 | 1.28 | 1.25–1.39 |
+| Loading the checkpoint in the worker | 6 | 0.003 | 0.003–0.003 |
+| Next attempt ready to completion, 8 steps | 6 | 1.64 | 1.62–1.69 |
+| Completion to confirmed release | 6 | 0.18 | 0.17–0.19 |
+| Silent agent to expired lease | 2 | – | 5.11–5.17 |
+
+Detecting a silent agent depends on the lease length, here 6 s; the default is 30 s.
+
+### Live monitoring stack (2026-12-27)
+
+`scripts/measure_live_stack.py` on the running development stack: 60 seconds, scrape and rule interval 15 s, small database (5 jobs), no dashboard open. Docker Desktop with 10 CPUs and 8.3 GB on an arm64 Mac; the idle drill stack ran at the same time.
+
+| Service | CPU, share of one core | Process memory (median) | With file cache (maximum) |
+|---|---:|---:|---:|
+| Exporter | 1.0% | 28 MB | 35 MB |
+| Prometheus | 0.7% | 52 MB | 71 MB |
+| Grafana | 1.3% | 284 MB | 350 MB |
+
+- **Scrape seen by Prometheus**, 65 scrapes: p50 11.7 ms, p95 23.2 ms, maximum 36.6 ms. Collection inside the exporter: p50 7.7 ms, p95 14.6 ms.
+- **Volume:** 262 series and 23.6 kB per scrape; 1,247 series in Prometheus including its own; about 77 samples per second.
+- **Storage:** 480 KiB after 13 minutes, 1.27 MB after about 43 minutes. This is the uncompacted log, too short for a forecast. Limits: 7 days or 512 MB.
+- **Alert timing:** `OBSERVABILITY.md`, "Live drills".
+
+### Observability overhead (2026-12-26, repeated 2026-12-27)
+
+The table shows the repeated run, with the narrow monitoring views in place. The first run, without them, gave medians of 15.4, 73.2 and 353 ms; one run each does not show whether the views change anything.
+
+`scripts/measure_observability.py`, about one minute. Disposable PostgreSQL 17 in memory in Docker Desktop, arm64 Mac with 10 CPUs, exporter on Python 3.9 with the restricted role. One client, no pause, result sharing switched off. The history is generated: per job one reservation, attempt, checkpoint, outbox event and seven scheduling events, including one expiry; 20 workers.
+
+| Finished jobs | Events | Scrapes | p50 | p95 | p99 | Queries, sum of medians | Exporter CPU per scrape |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 7,000 | 100 | 14.9 ms | 17.0 ms | 18.0 ms | 10.7 ms | 4.0 ms |
+| 10,000 | 70,000 | 100 | 74.1 ms | 75.7 ms | 76.4 ms | 68.4 ms | 5.6 ms |
+| 50,000 | 350,000 | 50 | 328 ms | 334 ms | 339 ms (maximum) | 322 ms | 6.0 ms |
+
+- **Fixed cost:** 262 series and 23.7 kB at every size; 17 round trips per collection; about 49 MB of memory.
+- **Growth is linear in the event history.** `next_claim`, `events` and `admission_wait` read all scheduling events and take about 87% of the query time at the largest size. In this data every job has an expiry, which is the worst case for `next_claim`.
+- **Start to first successful scrape** at 10,000 jobs: 388 ms median, 395 ms maximum, 5 starts.
+
+| Admission plus claim, 240 each, 10,000 jobs | p50 | p95 | p99 |
+|---|---:|---:|---:|
+| Exporter idle | 21.0 ms | 23.5 ms | 29.4 ms |
+| Scraped once per second (12 scrapes) | 21.3 ms | 23.2 ms | 25.8 ms |
+| Logs off | 22.7 ms | 24.6 ms | 27.6 ms |
+| Logs on, written to `/dev/null` | 22.9 ms | 24.9 ms | 30.6 ms |
+
+**Reading:** any effect on scheduling is below the noise of this test. That is not proof of zero: one simulated worker, one scheduler, few scrapes, no disk latency. Prometheus and Grafana were not part of this comparison.
+
+**Found on the way, not changed:** for groups without a scheduling pool, `resources.allocate` runs one membership query per registered inventory. With 1,000 inventories, admission took about 325 ms instead of 21 ms.
+
 ### Inference registry timings (2026-12-27)
 
 One Mac with PostgreSQL in local Docker, client and server on the same machine. Times include opening a session and committing. These are local figures for this data size, not a performance claim.

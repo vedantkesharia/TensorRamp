@@ -21,6 +21,7 @@ from tensorramp_ml.inference_analysis import analyse
 from tensorramp_ml.llm_spec import QWEN, QWEN_REVISION
 from tensorramp_ml.spec import digest
 
+from . import oplog
 from .models import Artifact, ExperimentResult, InferenceBenchmark, InferenceBenchmarkCell
 from .tracking import enqueue_inference
 
@@ -197,6 +198,7 @@ def register(session, evidence):
     session.execute(insert(InferenceBenchmarkCell), [{"benchmark_id": created, **cell} for cell in evidence.cells])
     enqueue_inference(session, benchmark_id=created, runs=tracking_runs(
         {**values, "training_result_id": result_id, "training_artifact_id": artifact_id}, evidence.cells))
+    oplog.stage(session, "result_registered", result_id=created, result_kind="inference")
     return created, True
 
 

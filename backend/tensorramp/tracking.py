@@ -5,6 +5,7 @@ import json
 import math
 import re
 from datetime import datetime, timedelta, timezone
+from time import perf_counter
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
@@ -17,6 +18,7 @@ from sqlalchemy.orm import Session
 from tensorramp.domain import Manifest
 from tensorramp_ml.spec import digest
 
+from . import oplog
 from .models import (
     Artifact,
     ExperimentComparison,
@@ -329,6 +331,8 @@ def _insert_event(session, payload):
         .returning(TrackingOutbox.id)
     )
     if created is not None:
+        oplog.stage(session, "outbox_enqueued", job_id=job_id, result_id=result_id, result_kind=result_kind,
+                    outbox_id=created, outcome="pending")
         return created, True
     existing = session.scalar(
         select(TrackingOutbox).where(TrackingOutbox.event_key == event_key).with_for_update()
@@ -652,7 +656,12 @@ def _claim_one(session, owner, event_ids=None):
     return row.id, row.payload, row.payload_sha256, row.attempts
 
 
-def _record_delivery(engine, outbox_id, owner, run_id):
+def _log_fields(row):
+    return {"job_id": row.job_id, "result_id": row.result_id, "result_kind": row.result_kind,
+            "outbox_id": row.id, "delivery_attempt": row.attempts}
+
+
+def _record_delivery(engine, outbox_id, owner, run_id, duration=None):
     with Session(engine) as session, session.begin():
         row = session.scalar(
             select(TrackingOutbox)
@@ -671,9 +680,10 @@ def _record_delivery(engine, outbox_id, owner, run_id):
         row.lease_owner = None
         row.lease_expires_at = None
         row.last_error = None
+        oplog.stage(session, "outbox_delivered", outcome="delivered", duration_seconds=duration, **_log_fields(row))
 
 
-def _record_failure(engine, outbox_id, owner, attempts, exc):
+def _record_failure(engine, outbox_id, owner, attempts, exc, duration=None):
     now_delta = min(900, 2 ** min(attempts, 9))
     with Session(engine) as session, session.begin():
         row = session.scalar(
@@ -694,6 +704,9 @@ def _record_failure(engine, outbox_id, owner, attempts, exc):
         row.lease_owner = None
         row.lease_expires_at = None
         row.last_error = _safe_error(exc)
+        oplog.stage(session, "outbox_delivery_failed", outcome="dead" if row.state == "dead" else "retry",
+                    error_class=type(exc).__name__, reason=getattr(exc, "code", "").replace("-", "_"), duration_seconds=duration,
+                    **_log_fields(row))
 
 
 def drain_outbox(engine, tracking_uri, *, limit=25, backfill=True, event_ids=None):
@@ -728,12 +741,13 @@ def drain_outbox(engine, tracking_uri, *, limit=25, backfill=True, event_ids=Non
                 if claimed is None:
                     break
                 outbox_id, payload, payload_hash, attempts = claimed
+                started = perf_counter()
                 try:
                     run_id = client.publish(payload, payload_hash)
-                    _record_delivery(engine, outbox_id, owner, run_id)
+                    _record_delivery(engine, outbox_id, owner, run_id, perf_counter() - started)
                     counts["delivered"] += 1
                 except Exception as exc:
-                    _record_failure(engine, outbox_id, owner, attempts, exc)
+                    _record_failure(engine, outbox_id, owner, attempts, exc, perf_counter() - started)
                     state = "dead" if attempts >= MAX_ATTEMPTS or (
                         isinstance(exc, TrackingError) and not exc.retryable
                     ) else "retried"
@@ -760,3 +774,4 @@ def requeue_dead_event(engine, event_id):
         row.attempts = 0
         row.available_at = session.scalar(select(func.clock_timestamp()))
         row.last_error = None
+        oplog.stage(session, "outbox_requeued", outcome="pending", **_log_fields(row))

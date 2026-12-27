@@ -1,0 +1,67 @@
+{
+ "checkpoint_config": {
+  "every_steps": 1
+ },
+ "dataset_fingerprint": "3f9a1f7f3f63dc56b58a11e0eccc895344dac7c4a2f8ac1e99d6f3dc5b6ad66b",
+ "dataset_reference": "tensorramp/fixture-extraction",
+ "environment": {
+  "device": "cuda",
+  "precision": "fp16"
+ },
+ "expected_artifacts": [
+  "adapter",
+  "checkpoint",
+  "result"
+ ],
+ "model_reference": "tensorramp/random-qwen-fixture",
+ "model_revision": "0000000000000000000000000000000000000000",
+ "required_capabilities": [
+  "cuda"
+ ],
+ "resources": {
+  "cpu_millicores": 2000,
+  "estimated_runtime_seconds": 60,
+  "gpu_count": 1,
+  "gpu_model": null,
+  "gpu_vendor": "nvidia",
+  "min_vram_bytes": 4294967296,
+  "precisions": [
+   "fp16"
+  ],
+  "priority": 0,
+  "ram_bytes": 8589934592,
+  "workload_type": "training"
+ },
+ "schema_version": "1",
+ "seed": 42,
+ "training_config": {
+  "accumulation": 2,
+  "alpha": 4,
+  "batch_size": 1,
+  "dataset_revision": "0000000000000000000000000000000000000000",
+  "device": "cuda",
+  "dropout": 0.1,
+  "gradient_checkpointing": false,
+  "learning_rate": 0.0002,
+  "max_new_tokens": 4,
+  "max_runtime_seconds": 1800,
+  "max_sequence_length": 128,
+  "optimizer": "adamw",
+  "precision": "fp16",
+  "prompt_version": "extraction-v1",
+  "rank": 2,
+  "sampling_seed": 23,
+  "steps": 12,
+  "target_modules": [
+   "q_proj",
+   "v_proj"
+  ],
+  "test_examples": 2,
+  "tokenizer_revision": "0000000000000000000000000000000000000000",
+  "train_examples": 4,
+  "unseen_examples": 2,
+  "validation_examples": 2,
+  "weight_decay": 0.0
+ },
+ "training_method": "lora"
+}

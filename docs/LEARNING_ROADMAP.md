@@ -1,5 +1,13 @@
 # Learning roadmap
 
+**Proof that a GPU is free (2026-12-27):** read `CUDA_WORKER.md`, then `nvidia.check_cleared`, `gpu_pools.record_release` and the trigger in migration 0033. Questions to answer:
+
+- Why does an empty GPU not prove that the old workload has ended?
+- Why does evidence name the boot, the Docker daemon and the driver?
+- Why is `CUDA_VISIBLE_DEVICES` not a security boundary?
+- Why does a machine that is lost for good keep its GPU quarantined, and what would a "force release" button risk?
+- What does the simulated host prove, and what can only a real GPU show?
+
 **Immutable evidence (2026-12-27):** read `inference_registry.py` with decision 0032 open. Explain why validation happens before the transaction, how eight simultaneous imports end in one row, why the cell count is checked at commit and not per insert, and why the tracking event belongs in the same transaction although MLflow may be down. Then read the v2 results and explain why +15 ms per step means 3.2 times at concurrency 4 but 2.6 times at 16.
 
 **Reading a failed benchmark (2026-12-26):** with `VLLM_KAGGLE_EVIDENCE.md` open, explain why a request cancelled by the client is not a server failure, why a pilot of one target cannot predict the other, why cut-off cells bias throughput but hardly the median latency, and why a nearly constant extra time per decoding step makes the adapter's relative cost shrink as concurrency grows.
@@ -9,6 +17,15 @@
 **Inference measurement (2026-12-25):** trace `inference_benchmark.py` from `EventParser` through `StreamRecorder` to `summarize` in `inference_spec.py`, with `INFERENCE_BENCHMARK.md` open. Explain why a network read is neither an event nor a token, why TPOT divides by server-reported tokens minus one, and why one missing count makes token throughput unavailable. Work through `test_throughput_and_goodput_denominators` by hand. Then explain how timeouts bias success-only latency percentiles, and why closed-loop load hides queueing delay (coordinated omission).
 
 **Managed offline LLM execution (2026-12-23):** trace `backend/tensorramp/managed_workloads.py`, `ml/tensorramp_ml/managed_llm_worker.py`, `local_execution.py`, `local_supervision.py`, `llm_runner.py`, `llm_checkpoint.py` and `managed_results.py`. Draw the broker/worker process boundary and the heartbeat → optimizer-boundary checkpoint → fenced publication → final result transaction. Explain why the recovery test's explicit lease expiry is not failure detection or proof of process death, and why this generated CPU fixture does not establish model quality. Read `validate_cuda_admission` and the QLoRA tests: distinguish synthetic capability-contract checks from real driver, device, memory-estimate and measured smoke-test evidence. Managed CUDA/QLoRA remain disabled.
+
+**Authenticated remote workers (2026-12-27):** read `REMOTE_WORKERS.md`, then follow one request through `worker_client.py`, `remote_server.py`, `worker_auth.verify` and `worker_dispatch.py`. Questions to answer:
+
+- Why must the certificate come from the TLS connection and never from a header?
+- Why is a valid certificate checked in the database again on every request?
+- Why does the agent count its lease from when it *sent* the renewal?
+- Why is the container created, recorded and only then started?
+- Why would asking the control plane's own Docker about a remote container be dangerous?
+- What can an administrator of a worker machine still falsify?
 
 **Attempt-scoped worker checkpoint transport:** trace `worker_checkpoint_transfer.py`, the worker API upload/download routes, `checkpoints.publish`, snapshot lifecycle and decision 0025. Draw the transfer stages from authenticated request through private bounded staging, manifest/hash validation, transactionally published immutable snapshot and authoritative pointer. Explain why authority is rechecked after transfer, why deterministic attempt/fence/checkpoint staging makes retries safe after a process restart, and why bytes in staging do not become authoritative until PostgreSQL commits. Identify orphan-stage cleanup, loopback-only plaintext, the unauthenticated general API, and independent physical termination proof as remaining limits; the transfer integration fixture stubs runtime authority and does not establish Docker termination or remote security.
 
@@ -91,6 +108,7 @@ The local standard-library MLflow REST publisher and PostgreSQL outbox are imple
 
 - **Matched LoRA/QLoRA pilot:** use `KAGGLE_QLORA_PLAN.md` to compare matched FP16 LoRA with 4-bit NF4/double-quant QLoRA using the pinned Qwen and dataset revisions. Explain why single-run, eight-example evaluation cannot establish statistical significance, and why Kaggle notebook execution is manual rather than managed remote execution. Check actual device and dependency compatibility only after separate approval; do not download assets or start a GPU session for this exercise.
 - **vLLM and inference metrics:** read the official [vLLM architecture source](https://github.com/vllm-project/vllm/blob/main/docs/design/arch_overview.md); trace prefill, decode, KV-cache blocks, batching and prefix reuse. Watch [Let's build GPT](https://www.youtube.com/watch?v=kCc8FmEb1nY). Define TTFT, TPOT and SLO-constrained goodput and identify cache/model/quality controls before comparing serving configurations.
+- **Observability in this project:** follow `OBSERVABILITY.md`, then `exporter.py` and `oplog.py`. Explain why a failed query must hide all values, why a summary without buckets has no percentiles, why expiry-to-claim is not a recovery time, and why a log line is written after the commit. Run drill B and predict each metric before reading it.
 - **Observability:** read the [Prometheus overview](https://prometheus.io/docs/introduction/overview/) and [Grafana overview](https://grafana.com/docs/grafana/latest/introduction/), and watch [Prometheus Architecture explained](https://www.youtube.com/watch?v=h4Sl21AKiDg). Design low-cardinality metrics for lease expiry, recovery latency and failed publication, with logs/traces for attempt IDs rather than job IDs as metric labels.
 
 These public resource pages and YouTube titles were checked on 2026-12-20; the hosted vLLM documentation returned HTTP 429, so the linked official repository source was used instead. Reading or watching does not authorize new services, downloads, GPU workloads or cloud resources.

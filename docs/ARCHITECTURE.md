@@ -1,5 +1,9 @@
 # Architecture
 
+## Native CUDA workers (migration 0033, 2026-12-27; simulated only)
+
+A GPU worker is a remote pool that owns approved devices. The agent on its host observes them with `nvidia-smi` and reports to the control plane, which stores the latest observation per device in `gpu_observations`. A GPU job is admitted only onto an approved, healthy, unused and recently observed device; the reservation names its UUID. The agent creates a container with exactly that device, checks what Docker recorded, and confirms from the host that the container runs on it. Ending a reservation needs a matching row in `gpu_releases`: container gone, no process left, device clear, same runtime generation. A trigger enforces this. Modules: `nvidia.py` (host facts), `gpu_pools.py` (rules and evidence), `cuda_worker.py` (container entry point), `llm_contract.py` (accepted CUDA workload). See `CUDA_WORKER.md` and decision 0035.
+
 ## Inference evidence registry (migration 0031, 2026-12-27)
 
 `inference_registry.py` validates a downloaded benchmark archive offline, then writes one benchmark, its cells and one tracking event in a single PostgreSQL transaction. Rows are immutable, and a check at commit keeps the set of cells complete. Raw requests stay in the archive and are addressed by path and SHA-256. The adapter's hash links each benchmark to the training result that produced it. Five read-only routes in the local API serve history, details, cells, comparisons and references. No worker, job, lease or reservation is created: this is manually produced evidence, not managed inference. See decision 0032.
@@ -74,7 +78,7 @@ CPU workers publish an immutable managed result and complete the job/attempt in 
 
 Explicitly enrolled local snapshot roots use durable reservations, PostgreSQL root/reference coordination, immutable history, bounded dry-run-by-default orphan collection and durable cleanup events. Referenced checkpoints protect recovery readers; committed deletion intents make interrupted cleanup retryable. Legacy untracked files remain untouched. Local files and PostgreSQL are not one atomic storage system; trust assumptions, lock order, failure boundaries and S3 limitations are in decisions/0010-snapshot-lifecycle.md. Future GPU inventory, reservations, quota, budget and preemption design is in decisions/0011-gpu-admission-design.md.
 
-Future MLflow model-version promotion/registry integration remains separate from the implemented local tracking outbox. Planned infrastructure includes vLLM self-hosted serving, Prometheus/Grafana telemetry, local Kubernetes first, then separately approved AWS EC2/S3/ECR and EKS only when justified. Bedrock remains a disabled optional hybrid-inference provider, never a core dependency or silent chargeable fallback. Any future gateway requires explicit failover authorization, capability/availability routing, circuit breakers, quota/cost admission and provider-specific comparable telemetry.
+Future MLflow model-version promotion/registry integration remains separate from the implemented local tracking outbox. Planned infrastructure includes vLLM self-hosted serving, local Kubernetes first, then separately approved AWS EC2/S3/ECR and EKS only when justified. Bedrock remains a disabled optional hybrid-inference provider, never a core dependency or silent chargeable fallback. Any future gateway requires explicit failover authorization, capability/availability routing, circuit breakers, quota/cost admission and provider-specific comparable telemetry.
 
 Specialized fault recovery, GPU placement and LLM inference baselines and evidence requirements are in BENCHMARKING.md; no GPU or inference benchmark is implied by the local CPU sample.
 
@@ -111,3 +115,17 @@ Durable dispatch discovery can be served by another explicitly pool-bound local 
 ## Simulated multi-worker pools
 
 Explicit memberships extend the anchor pool to compatible simulated inventories, with worker-specific CPU/RAM, exclusive devices, health and freshness. A locked admission selects one worker and commits its reservation and launch; tenant quota and logical budget remain global. Rolling resource-time fairness uses nominal capacity across compatible members, not exact dominant-resource fairness. The polling reconciler can release and reassign an unstarted simulated launch from an unhealthy or stale worker. See decision 0021 for lock order, tie-breaking, history scope and limits. Simulated reservations do not provide cross-worker durable delivery or actual execution; physical CPU dispatch remains bound to its original worker. Physical GPU execution, authenticated remote workers and proof of remote resource termination remain unimplemented.
+
+## Observability (2026-12-26)
+
+A separate exporter process reads PostgreSQL in one read-only transaction per scrape and serves Prometheus text on loopback. The control plane never calls it, so its failure affects only visibility. Lifecycle changes are also written as JSON log lines after their transaction commits (`oplog.py`). Prometheus and Grafana run in a separate local Compose project. Only the exporter joins the database network; stopping the project does not affect TensorRamp. A second, temporary project with its own ports, role and volumes is used for drills. See `OBSERVABILITY.md` and decision 0033.
+
+## Remote workers (migration 0032, 2026-12-27)
+
+`remote_server` is a separate process with its own ports. It reuses the worker API routes and adds what a worker without a shared disk or Docker daemon needs: specification, container record, readiness, pause, result, failure, termination. `worker_agent` runs on the worker machine without database access and drives its own Docker.
+
+- `worker_identities` holds one identity per agent and its enrollment generation; `worker_certificates` holds every issued certificate and allows only revocation.
+- `local_cpu_pools.agent_id` makes a pool remote. Database triggers then let only that agent claim its dispatches, and check at commit that identity, certificate and credential are still valid.
+- Capacity is released only by the owning agent's confirmed removal; otherwise it is quarantined.
+
+Details, trust and limits: `REMOTE_WORKERS.md`.
