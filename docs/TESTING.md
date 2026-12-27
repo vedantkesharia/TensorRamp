@@ -1,5 +1,71 @@
 # Testing
 
+## Inference registry session (2026-12-27 UTC)
+
+**Full offline regression: 480 passed, 0 failed, 0 skipped**, in one run of nine partitions started together (7 min 56 s). Logs: `.local/inference-benchmark/full-20261227T003447/`.
+
+| Partitions | Tests | Database |
+|---|---:|---|
+| `free1`–`free3` | 83 + 82 + 82 | None |
+| `db1`–`db4` | 31 + 31 + 30 + 30 | A separate throwaway PostgreSQL each |
+| `registry` | 29 | A separate throwaway PostgreSQL |
+| `main` | 82 | Normal test database on port 55439, because of the supervisor's guard |
+
+This is the first complete run of the corrected split script. No guard was relaxed. Afterwards only `scripts/measure_inference_registry.py` and documentation changed; no test uses that script.
+
+**Earlier in the session:** the first focused run had 34 passed and 1 failed. The API test found that the stored serving settings contain folders of the server machine. The API now removes them.
+
+**New file `tests/test_inference_registry.py` (29 tests, real PostgreSQL):** complete and partial import; corrupted, altered, synthetic and unreviewed archives; wrong model or adapter; missing cells; repeated, concurrent and conflicting imports; rollback; immutability; database constraints; run tree, outage and interrupted delivery; API; both real archives, rolled back.
+
+**Migration 0031:** upgraded, downgraded and upgraded again on a throwaway database without drift. The downgrade refuses to run once inference evidence exists.
+
+**Live MLflow 2.22.1 check** on a copy of the tracking store, with test data:
+
+| Case | Result |
+|---|---|
+| Server down | Event kept for retry; registry unchanged |
+| Server killed while writing the fourth run | 4 runs present; the next drain completed the tree to exactly 10 |
+| Same event delivered again | Same runs, no change in the store |
+| Server restarted on the same store | Same content |
+| 12 earlier training runs | Unchanged |
+
+**Test database growth:** registered evidence cannot be deleted, so tests that commit leave rows. After this session: 76 benchmarks (copies of the v2 measurements with random IDs), 70 undelivered inference events, 1,789 running-state jobs with no live lease. The three stale reservations below are untouched. Never run an untargeted `drain` against this database.
+
+## v2 readiness session (2026-12-26 UTC)
+
+No application code changed and no full regression ran. `tests/test_vllm_kaggle.py`: **75 passed**, in six parallel parts.
+
+**Fixed test leak:** a test that failed before its own cleanup left its stand-in server and two samplers running. Two failed runs in the previous session left six such processes; they were identified by their command lines and stopped. An automatic cleanup now runs after every test in this file. A deliberately failing test confirmed that nothing stays behind.
+
+### The three claimed test reservations: stale test state
+
+Read-only check. Nothing was changed.
+
+| Question | Finding |
+|---|---|
+| Origin | `transfer_context` in `test_worker_checkpoint_transfer.py`, during the failed regression of 2026-12-26 04:36:49 UTC. That run had exactly three setup errors in this fixture. The rows match its values: 1,000 millicores, 1,024 bytes of memory, a synthetic job |
+| Why they stayed | The fixture commits its rows and then calls `register_store`. That call failed because of the reused folder, so the cleanup after `yield` never ran |
+| Workers and processes | Workers are marked simulated. No process or container exists for them, and no container ID was ever recorded |
+| Leases and credentials | Expired since 04:41:49 UTC; no valid credential |
+| Capacity | None is really held. Each row belongs to its own random fixture worker, so it does not affect other tests |
+| Development database | Not affected; no active reservation |
+
+**Recommendation, not carried out:** leave them. If a clean count is wanted, call the fixture's own `resources.cancel_running` for exactly these three jobs, in the test database, after rechecking origin and expired leases. It ends each attempt, releases the reservation and keeps every row. Do not use a global reconciler: it would also process the 1,788 other running-state jobs and would put these three back in the queue. To prevent new ones, run the fixture's cleanup also when its setup fails.
+
+## Kaggle vLLM v1 evidence and v2 repair (2026-12-26 UTC)
+
+New tests reproduce the observed failure with a slow stand-in adapter: a cell cut off by its own limit gives the same records as on Kaggle, and v2 now stops at `freeze`, before the matrix. Others pin the v1 workload hashes, show that v2 changes only the time limit, apply the Kaggle latencies to both limits, refuse to run v1 sessions, reject archives whose version differs from their session, and revalidate the real private archive (skipped where it is absent).
+
+Focused: 189 passed (`test_vllm_kaggle.py`, `test_inference_gpu_evidence.py`, `test_inference_benchmark.py`).
+
+**Full regression: all 451 tests passed on the final code, 0 skipped, in two steps.**
+1. Eight parallel parts, four of them with their own throwaway PostgreSQL: 444 passed, 7 failed, in 6.5 minutes (19 minutes before).
+2. The 7 failures reran on the normal test database: 7 passed in 89 s. No code or assertion changed in between.
+
+**Cause of the 7:** the split, not the application. These tests need the normal test database, because the supervisor accepts only port 55439 and one comparison test refuses any other test database. For one managed-LLM recovery test the log shows only a timeout, so this cause is inferred from its use of the same worker command. The split script now keeps such tests on the normal database; the corrected split has not been run as a whole.
+
+Database audit afterwards: both at 0030, no drift, no valid credential, no live lease. Development is unchanged (18 results, 122 artifacts, 3 comparisons, 1 pair, 11/11 events). The test database gained normal fixture rows (1,788 running-state jobs, 1 more) and still has the 3 claimed reservations from an earlier failed run. Nothing was deleted.
+
 ## Kaggle vLLM experiment (2026-12-26 UTC)
 
 Focused: `PYTHONPATH=backend:ml .venv/bin/python -m pytest -q tests/test_vllm_kaggle.py` — **70 passed**.
@@ -8,7 +74,9 @@ A scripted stand-in (`tests/fixtures/fake_vllm.py`) takes vLLM's arguments, rout
 
 Coverage: a complete run and archive; repeated and changed stages; 12 kinds of inconsistent evidence with matching hashes; altered, rehashed and damaged archives; failed server start, retry and a killed server; missing token usage; session limits and CPU mode; partial matrix; package lookup, unsafe and corrupted ZIPs; wrong adapter; unsupported GPU, image and runtime; dependency conflicts; mixed output; credential removal; SLO, percentile, telemetry and saturation arithmetic; the disabled notebook; the packaged source running on its own; the probe and model commands against stand-in libraries; the lock file.
 
-FINAL_REGRESSION
+**Full regression: 444 passed, 0 failed, 0 skipped** (240 without PostgreSQL or Docker in 79.84 s, 204 with them in 1158.11 s). The first run of the independent part covered 238 tests. One line of the GPU probe then changed and two tests were added, so that part was repeated on the final code. No database test imports the changed modules.
+
+Database audit afterwards: both at 0030, no drift. Development is unchanged: 18 results, 122 artifacts, 3 comparisons, 1 pair, 11/11 events delivered, no active reservation or valid credential. The test database has 1,787 running-state jobs, none with a live lease: 1,707 before, 47 more after the failed run and its rerun, 33 more after the final run. The failed run also left 3 claimed test reservations whose jobs have expired leases, because its aborted tests never reached their cleanup. Nothing was deleted or reconciled.
 
 
 ## Real-server evidence class and base-versus-adapter workload (2026-12-26 UTC)

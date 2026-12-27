@@ -1,5 +1,21 @@
 # Local MLflow tracking integration
 
+## Inference benchmarks (2026-12-27 UTC)
+
+The complete v2 benchmark is delivered to the local MLflow store: experiment `TensorRamp/inference-benchmarks`, parent run `ba10a6b59c294c66995b215dd4456dba`, 9 child runs. The 12 earlier runs are unchanged. The server was stopped afterwards.
+
+| Level | Content |
+|---|---|
+| Parent, one per benchmark | Model, adapter, GPU, versions, SLOs, workload and archive hashes; startup figures; adapter-to-base ratios |
+| Child, one per server, target and concurrency, for example `adapter-c16` | Settings; every metric with **step = repeat**; `.median`, `.min` and `.max`; path and hash of each raw report |
+
+- **To compare runs, use the `.median` metrics.** The plain metric shows only the last repeat in MLflow's table.
+- **Tags** separate this from training: `tensorramp.workload_type = inference`, plus evidence class, completeness and the linked training result.
+- **Partial benchmarks** carry `tensorramp.completeness = partial`, their metrics start with `partial.`, and incomplete levels are only named.
+- One outbox event covers the whole tree. A repeated or interrupted delivery finds existing runs by their event IDs.
+- No local paths and no file contents are sent.
+- The publisher now skips tags that are already correct and metrics that were never logged. This applies to training events too and does not change the result.
+
 ## Paired v4 LoRA/QLoRA evidence synchronization (2026-12-25 UTC)
 
 The validated manual Kaggle v4 comparison was registered as two method-specific comparisons and one shared pair using additive migration 0030. Exactly eight pair-specific outbox events were delivered to the existing loopback MLflow 2.22.1 server. The eight distinct runs were retrieved through the MLflow API and checked for `tensorramp.comparison_pair_id`, `tensorramp.comparison_method`, `tensorramp.comparison_stage`, and `tensorramp.source=manual registry`, plus training/memory metrics and artifact-reference parameters. Duplicate import returned the same registry IDs. All 11 development outbox events are now delivered; the prior three manual Kaggle events remain intact.

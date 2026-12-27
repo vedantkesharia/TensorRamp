@@ -10,7 +10,11 @@ Migration 0030 adds the minimal pair row. Development is at 0030 without schema 
 
 **Completed locally (2026-12-26) — real vLLM experiment prepared:** real-server evidence class, 18-cell matrix, notebook, packages, result archive and offline validator. Rehearsed with a stand-in only. See decisions 0029 and 0030.
 
-**Next bounded milestone — run it once on Kaggle:** needs separate approval of the session cap, downloads and private upload (`KAGGLE_VLLM_PLAN.md`). After a complete, validated archive exists: implement the small manual importer from decision 0030. Managed CUDA remains disabled until encrypted communication, secure credential delivery, complete authorization, exclusive physical-device isolation and independent runtime termination/reclamation are verified. No scheduler simulation expansion is planned.
+**Completed (2026-12-27) — real vLLM comparison:** run v2 completed all 18 cells; v1 stays as partial history. See `VLLM_KAGGLE_EVIDENCE.md`.
+
+**Completed locally (2026-12-27) — inference evidence registry and MLflow runs:** migration 0031, importer, read-only API and run tree. See decision 0032.
+
+**Next bounded milestone — observability:** exporter, structured logs, Prometheus and Grafana, following decision 0033. Not started; the two images need download approval. Later, in this order: authenticated remote GPU execution, native CUDA worker verification, Kubernetes, AWS deployment and the frontend. Managed CUDA remains disabled until encrypted communication, secure credential delivery, complete authorization, exclusive physical-device isolation and independent runtime termination/reclamation are verified. No scheduler simulation expansion is planned.
 
 ## Historical managed LLM execution status
 

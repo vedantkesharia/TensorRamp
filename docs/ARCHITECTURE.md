@@ -1,8 +1,12 @@
 # Architecture
 
+## Inference evidence registry (migration 0031, 2026-12-27)
+
+`inference_registry.py` validates a downloaded benchmark archive offline, then writes one benchmark, its cells and one tracking event in a single PostgreSQL transaction. Rows are immutable, and a check at commit keeps the set of cells complete. Raw requests stay in the archive and are addressed by path and SHA-256. The adapter's hash links each benchmark to the training result that produced it. Five read-only routes in the local API serve history, details, cells, comparisons and references. No worker, job, lease or reservation is created: this is manually produced evidence, not managed inference. See decision 0032.
+
 ## Manual vLLM experiment (2026-12-26)
 
-A Kaggle notebook calls packaged stage code that starts one loopback vLLM server, samples it from separate processes, benchmarks it and writes one archive. The Mac validates that archive offline. Nothing connects to the scheduler, workers, PostgreSQL or MLflow, and the evidence is `manual_gpu`, never managed. See decisions 0029 and 0030.
+A Kaggle notebook calls packaged stage code that starts one loopback vLLM server, samples it from separate processes, benchmarks it and writes one archive. The Mac validates that archive offline. Nothing connects to the scheduler, workers, PostgreSQL or MLflow, and the evidence is `manual_gpu`, never managed. Sessions, plans and archives name their experiment version, so older evidence stays valid. See decisions 0029, 0030 and 0031.
 
 ## Synthetic inference benchmark client (2026-12-25)
 

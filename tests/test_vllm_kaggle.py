@@ -75,6 +75,20 @@ def patched(tmp_path_factory):
         yield package.adapter_package(folder)
 
 
+OPENED = []
+
+
+@pytest.fixture(autouse=True)
+def no_leftover_servers():
+    """A test that fails before its own cleanup must not leave stand-in servers and samplers running."""
+    yield
+    for context in OPENED:
+        for path in (context.work / "servers").glob("*/state.json"):
+            state = json.loads(path.read_bytes())
+            if any(kaggle.process_start(item["pid"]) == item["start"] for item in (state, *state["samplers"]) if item["pid"]):
+                kaggle.stop_server(context, state["server_id"])
+
+
 def new_context(tmp_path, packaged, mode="gpu", minutes=150):
     smi = tmp_path / "nvidia-smi"
     smi.write_text(f'#!/bin/sh\ncase "$*" in *driver_version*) printf "%s" "{INVENTORY}";; '
@@ -87,8 +101,9 @@ def new_context(tmp_path, packaged, mode="gpu", minutes=150):
                              (sys.executable, str(ROOT / "tests/fixtures/fake_vllm.py")), free_port())
     context.work.mkdir()
     (context.work / "session.json").write_text(json.dumps({
-        "schema_version": "1", "mode": mode, "started_utc": datetime.now(timezone.utc).isoformat(), "session_minutes": minutes,
+        "schema_version": "1", "version": matrix.VERSION, "mode": mode, "started_utc": datetime.now(timezone.utc).isoformat(), "session_minutes": minutes,
         "source_package_sha256": "1" * 64, "adapter_package_sha256": hashlib.sha256(packaged).hexdigest()}))
+    OPENED.append(context)
     return context
 
 
@@ -274,7 +289,7 @@ def test_failed_server_start_is_kept_retried_and_exported(patched, tmp_path, mon
 def test_missing_token_usage_stops_before_slos_and_export_stops_the_server(patched, tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_VLLM_MODE", "no-usage")
     context = new_context(tmp_path, patched)
-    through(context, "pilot")
+    through(context, "pilot-adapter")
     assert set(kaggle.load_stage(context.work, "pilot").problems) == {
         "output_length_not_fixed", "prompt_tokens_missing_or_out_of_range"}
     with pytest.raises(ValueError, match="Pilot cannot set SLOs"):
@@ -285,6 +300,77 @@ def test_missing_token_usage_stops_before_slos_and_export_stops_the_server(patch
     assert not kaggle.running_servers(context) and "stop-lora" not in evaluation["missing_stages"]
     assert evaluation["status"] == "partial" and "pilot:output_length_not_fixed" in evaluation["problems"]
     archive.validate_archive(path)
+
+
+def test_adapter_too_slow_for_the_cell_limit_stops_before_the_matrix(patched, tmp_path, monkeypatch):
+    """The first Kaggle run started 18 cells although the six slower adapter cells could not finish in time."""
+    monkeypatch.setenv("FAKE_VLLM_MODE", "slow-adapter")
+    monkeypatch.setitem(matrix.RUN_SECONDS, matrix.VERSION, 6)
+    context = new_context(tmp_path, patched)
+    try:
+        through(context, "pilot-adapter")
+        assert not kaggle.load_stage(context.work, "pilot-adapter").problems
+        with pytest.raises(TimeoutError, match="adapter-c1 .*adapter-c4"):
+            kaggle.run_stage(context, "freeze")
+        assert not (context.work / "stages/freeze/plan.json").exists()
+        estimate = context.evidence("freeze", "estimate.json")["cell_seconds"]
+        assert estimate["base-c1"] < estimate["adapter-c1"]
+    finally:
+        path, evaluation = kaggle.finish(context, tmp_path)
+    assert evaluation["status"] == "partial" and "freeze" in evaluation["missing_stages"]
+    archive.validate_archive(path)
+
+
+def test_cell_cut_off_by_its_own_time_limit_is_not_a_server_failure(patched, tmp_path, monkeypatch):
+    """Reproduces the observed records: a full warmup, then successes, then one cancelled request per connection."""
+    monkeypatch.setenv("FAKE_VLLM_MODE", "slow-adapter")
+    context = new_context(tmp_path, patched)
+    try:
+        through(context, "freeze")
+        monkeypatch.setitem(matrix.RUN_SECONDS, matrix.VERSION, 2)
+        plan = matrix.load_plan(matrix.freeze_plan((context.work / "stages/pilot/report.json").read_bytes()).model_dump_json())
+        report = kaggle.benchmark(context, archive.StageRecord(name="cell-00", status="running", started_utc=""), "lora",
+                                  matrix.planned_workload(plan, 0))
+    finally:
+        kaggle.finish(context, tmp_path)
+    assert (plan.cells[0].target, plan.cells[0].concurrency) == ("adapter", 4)
+    assert matrix.cell_problems(report) == ["status_run_deadline", "failed_requests"]
+    assert report.warmup.succeeded == 16 and 0 < report.summary.succeeded < 200
+    assert set(report.summary.failures) == {"cancelled"} and report.summary.failures["cancelled"] <= 4
+    assert analysis.cell_metrics(report)["metrics"]["timeout_rate"] == 0
+
+
+def test_v1_sessions_are_validated_but_never_run(patched, tmp_path):
+    context = new_context(tmp_path, patched)
+    edit(context.work / "session.json", lambda value: value.pop("version"))
+    with pytest.raises(ValueError, match="v1 evidence can only be validated"):
+        kaggle.run_stage(context, "inputs")
+    assert "pilot-adapter" not in archive.evaluate(context.work)["missing_stages"]
+
+
+def test_archive_and_session_must_name_the_same_version(finished, tmp_path):
+    _, path, _ = finished
+    with zipfile.ZipFile(path) as source, zipfile.ZipFile(tmp_path / "x", "w") as target:
+        for name in source.namelist():
+            data = source.read(name)
+            target.writestr(name, data.replace(b"benchmark-v2", b"benchmark-v1") if name == "archive-manifest.json" else data)
+    with pytest.raises(ValueError, match="different experiment versions"):
+        archive.validate_archive(tmp_path / "x")
+
+
+def test_returned_kaggle_archive_still_validates(monkeypatch):
+    """The private v1 evidence, where it is present: its recorded evaluation must be reproduced exactly."""
+    path = ROOT / "vllm output/tensorramp-vllm-benchmark-v1-20261226T062238Z-partial.zip"
+    if not path.is_file():
+        pytest.skip("private Kaggle evidence is not present")
+    monkeypatch.setattr(archive, "ADAPTER_SHA256", REAL_ADAPTER)
+    assert archive.sha256(path) == "c03cb65e3fa83dcf8ce59fad52a156894c1d430388d3088c8620091ed679b25b"
+    manifest, evaluation = archive.validate_archive(path)
+    assert manifest.status == "partial" and evaluation["missing_stages"] == [] and not evaluation["matrix_complete"]
+    assert {problem.split(":")[0] for problem in evaluation["problems"]} == {f"cell-{i:02d}" for i in (0, 1, 2, 6, 11, 17)}
+    cut = [cell for cell in evaluation["analysis"]["cells"] if cell["failures"]]
+    assert {(cell["target"], cell["concurrency"]) for cell in cut} == {("adapter", 1), ("adapter", 4)} and len(cut) == 6
+    assert all(set(cell["failures"]) == {"cancelled"} for cell in cut)
 
 
 def test_time_and_mode_limits(patched, tmp_path):
@@ -642,7 +728,7 @@ run("install", gpu=False)
     assert "inputs: complete" in first.stdout and "overhead: complete" in first.stdout, first.stderr
     # This Mac is not a supported image, so the installer must stop before it downloads anything.
     assert first.returncode == 1 and "Unsupported Kaggle image" in first.stderr and "Stopped." in first.stderr
-    work = tmp_path / "kaggle/working/tensorramp-vllm-v1-cpu-check"
+    work = tmp_path / "kaggle/working/tensorramp-vllm-v2-cpu-check"
     assert json.loads((work / "session.json").read_text())["mode"] == "cpu" and not (work / "stages/install/install.log").exists()
     second = execute()
     assert "inputs: already complete, files verified" in second.stdout, second.stderr

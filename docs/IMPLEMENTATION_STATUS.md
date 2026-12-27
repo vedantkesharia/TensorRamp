@@ -1,12 +1,49 @@
 # Implementation status
 
+## Complete vLLM comparison, inference registry and MLflow runs (2026-12-27 UTC)
+
+| Capability | Status |
+|---|---|
+| Base-versus-adapter serving comparison on one T4 | **GPU-verified** (manual run v2): 18 of 18 cells, 3 of 3 reference cells. Results: `VLLM_KAGGLE_EVIDENCE.md` |
+| Inference evidence registry, importer, read-only API | Implemented; **locally verified** on PostgreSQL (migration 0031, decision 0032) |
+| MLflow run tree through the outbox | Implemented; **locally verified** against MLflow 2.22.1, including a server killed during delivery |
+| Partial evidence import | Implemented and tested; v1 is deliberately **not** registered |
+| Synthetic inference reports | Still files only; the registry refuses them |
+| TensorRamp-managed inference, live serving metrics | Pending; does not exist |
+| Prometheus and Grafana | Pending; plan in decision 0033 |
+
+- **Development:** at 0031. One registered benchmark, `ac1895e4-98f2-5ea8-ad13-1f37e7ea8b4f`, linked to the v4 LoRA training result `aa6a26d6…`. Its event is delivered as 1 parent and 9 child runs. All earlier results, artifacts, comparisons and events are unchanged.
+- **Tests:** full regression **480 passed, 0 failed, 0 skipped**, in one run of nine partitions. Details: `TESTING.md`.
+- **Next bounded milestone:** observability, decision 0033. Not started. Downloading the Prometheus and Grafana images needs approval.
+
+## Kaggle vLLM v1 evidence and v2 repair (2026-12-26 UTC)
+
+The user ran the v1 experiment. The archive passes the offline validator as **valid partial evidence: 12 of 18 matrix cells and 3 of 3 reference cells complete.** Real vLLM serving and an active LoRA adapter are verified. Measurements and limits: `VLLM_KAGGLE_EVIDENCE.md`.
+
+**Cause:** a 120-second cell limit that the slower adapter could not meet at concurrency 1 and 4, missed because the time estimate used a base-only pilot.
+
+**Repair (decision 0031):** version 2 with a 300-second limit, an adapter pilot and a check that stops before the matrix if a cell would not fit. v1 evidence still validates unchanged. No dependency, migration, registry or MLflow change; v1 is not registered.
+
+**Full regression: all 451 tests passed on the final code, 0 skipped, in two steps.** The first parallel pass gave 444 passed and 7 failed; the 7 passed when rerun on the normal test database. Details are in `TESTING.md`.
+
+**Readiness (2026-12-26):** the v2 packages and notebook were reviewed again and are unchanged. 90 minutes is enough at v1 speed with about 21 minutes to spare for delays before the cells, but it is not a worst-case guarantee; the runbook has a go/no-go rule.
+
+| Capability | Status |
+|---|---|
+| vLLM serving, active adapter, base-versus-adapter at concurrency 16 | GPU-verified (manual run) |
+| Complete base-versus-adapter comparison | Partially completed: 12 of 18 cells |
+| v2 stages, archive and validation | Simulated with a stand-in server; locally verified |
+| Inference registry and MLflow import | Pending; plan in decision 0031, needs a small additive migration |
+
+**Next bounded milestone:** the user runs v2 once on Kaggle by hand (T4 x2, one GPU used, 90-minute cap, $0). The registry importer follows only after a complete archive validates.
+
 ## Kaggle vLLM experiment prepared (2026-12-26 UTC)
 
 The base-versus-adapter experiment is ready to run by hand: a disabled-by-default notebook, reproducible source and adapter packages, a hash-locked vLLM 0.23.0 environment, staged execution with partial export, and an offline archive validator (decision 0030, runbook `KAGGLE_VLLM_PLAN.md`).
 
 **Rehearsed only with a scripted stand-in. No vLLM, GPU, Kaggle session or model was used, and the locked environment has never been installed.** No migration or registry change; the import into PostgreSQL and MLflow is a design.
 
-FINAL_REGRESSION
+**Full regression: 444 passed, 0 failed, 0 skipped** (240 without PostgreSQL or Docker in 79.84 s, 204 with them in 1158.11 s). The first run of the independent part covered 238 tests. One line of the GPU probe then changed and two tests were added, so that part was repeated on the final code. No database test imports the changed modules.
 
 **Next bounded milestone:** the real Kaggle run. It is **not approved**.
 

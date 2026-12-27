@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,6 +31,8 @@ def main():
 
     def respond(index, body):
         text = "".join(message["content"] for message in body["messages"])
+        if mode == "slow-adapter" and body["model"] in lora:
+            time.sleep(.1)
         steps = [fake.chunk("", role="assistant"), fake.chunk(body["model"]), .001, fake.chunk(" more"), .001, fake.chunk(" end"),
                  fake.chunk("", finish_reason="length")]
         if mode != "no-usage":

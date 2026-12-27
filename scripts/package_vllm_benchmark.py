@@ -14,13 +14,14 @@ import zipfile
 from tensorramp_ml import inference_archive as archive
 from tensorramp_ml.inference_adapter import MANIFEST, verify_adapter
 from tensorramp_ml.inference_kaggle import ADAPTER_PACKAGE, LOCK
+from tensorramp_ml.inference_matrix import RUN_SECONDS, VERSION
 from tensorramp_ml.inference_spec import ADAPTER_FILES
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE_PACKAGE = "vllm-benchmark-source-v1.bin"
-NOTEBOOK = "vllm_lora_benchmark_kaggle_v1.ipynb"
+SOURCE_PACKAGE = "vllm-benchmark-source-v2.bin"
+NOTEBOOK = "vllm_lora_benchmark_kaggle_v2.ipynb"
 ADAPTER = ROOT / ".local/adapters/tensorramp-lora-v4"
-SESSION_MINUTES = 150
+SESSION_MINUTES = 90
 SOURCES = ("backend/tensorramp/__init__.py", "backend/tensorramp/domain.py", "backend/tensorramp/resource_contracts.py",
            LOCK, "scripts/inference_overhead.py", *(f"ml/tensorramp_ml/{name}.py" for name in (
                "__init__", "spec", "artifacts", "llm_spec", "llm_data", "llm_eval", "llm_artifacts", "inference_spec",
@@ -98,9 +99,9 @@ SOURCE_BIN = find_package(INPUT, "{SOURCE_PACKAGE}", SOURCE_SHA256)
 find_package(INPUT, "{ADAPTER_PACKAGE}", ADAPTER_PACKAGE_SHA256)    # both are checked before any folder is created
 print("Verified packages in", SOURCE_BIN.parent)
 
-NAME = "tensorramp-vllm-v1" + ("-cpu-check" if MODE == "cpu" else "")
+NAME = "tensorramp-vllm-{VERSION}" + ("-cpu-check" if MODE == "cpu" else "")
 WORK, RUNTIME, SOURCE = Path("/kaggle/working") / NAME, Path("/kaggle/tmp") / NAME, Path("/kaggle/tmp") / (NAME + "-source")
-SESSION = {{"schema_version": "1", "mode": MODE, "started_utc": started.isoformat(), "session_minutes": SESSION_MINUTES,
+SESSION = {{"schema_version": "1", "version": "{VERSION}", "mode": MODE, "started_utc": started.isoformat(), "session_minutes": SESSION_MINUTES,
            "source_package_sha256": SOURCE_SHA256, "adapter_package_sha256": ADAPTER_PACKAGE_SHA256}}
 if not SOURCE.exists():
     safe_extract(SOURCE_BIN, SOURCE, max_files=60, max_bytes=4 * 1024 * 1024)
@@ -158,9 +159,11 @@ Attach one **private** Dataset with the two files `{SOURCE_PACKAGE}` and `{ADAPT
               'run("model")'),
         *step("6. Server with the adapter, and proof that it is active", "One LoRA-enabled server answers both base and adapter requests. "
               "The check compares greedy outputs of base, adapter and base again.", 'run("serve-lora")\nrun("adapter-check")'),
-        *step("7. Pilot and frozen SLOs", "The pilot sets the SLOs by a fixed rule (twice its p95) and estimates the matrix time. "
-              "It stops if the matrix cannot finish in time.", 'run("pilot")\nrun("freeze")'),
-        *step("8. The 18 cells", "Two targets, concurrency 1, 4 and 16, three repetitions, in a frozen shuffled order. At most 36 minutes of load. "
+        *step("7. Pilot and frozen SLOs", "The base pilot sets the SLOs by a fixed rule (twice its p95). A second pilot sends the same load to the adapter, "
+              "only to predict cell times. `freeze` stops if a cell would come close to its time limit or the matrix would not fit "
+              "into the session.", 'run("pilot")\nrun("pilot-adapter")\nrun("freeze")'),
+        *step("8. The 18 cells", "Two targets, concurrency 1, 4 and 16, three repetitions, in a frozen shuffled order. "
+              f"About 26 minutes at the speed seen in the first run; each cell may take up to {RUN_SECONDS[VERSION] // 60} minutes. "
               "If interrupted, run it again: finished cells are skipped.", 'run("cells")'),
         *step("9. Stop the first server", "Records shutdown time and released memory.", 'run("stop-lora")'),
         *step("10. Reference server without LoRA support", "Shows what enabling LoRA itself costs in memory and base-model speed. "
@@ -170,7 +173,7 @@ Attach one **private** Dataset with the two files `{SOURCE_PACKAGE}` and `{ADAPT
               "labels the archive `partial`.", '''
 command("export", "--output", "/kaggle/working")
 from IPython.display import FileLink, display
-for path in sorted(Path("/kaggle/working").glob("tensorramp-vllm-benchmark-v1-*.zip")):
+for path in sorted(Path("/kaggle/working").glob("tensorramp-vllm-benchmark-*.zip")):
     display(FileLink(os.path.relpath(path)))
 '''),
         markdown("""

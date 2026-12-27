@@ -18,7 +18,25 @@ The pair is registered as two separate method comparisons plus a shared pair row
 
 ## Next milestone: bounded vLLM inference benchmark
 
-**Status (2026-12-26): the real experiment is prepared and not approved to run; no serving result exists.** It measures latency, throughput, SLO attainment and memory for the base model and our LoRA adapter on one T4. Definitions: `INFERENCE_BENCHMARK.md`. Runbook and session cap: `KAGGLE_VLLM_PLAN.md`.
+**Status (2026-12-27): complete.** Run v2 finished all 18 cells on one T4. The adapter had 2.6–3.2 times the base p95 latency and 31–38% of its throughput. Tables and limits: `VLLM_KAGGLE_EVIDENCE.md`. Definitions: `INFERENCE_BENCHMARK.md`.
+
+### Inference registry timings (2026-12-27)
+
+One Mac with PostgreSQL in local Docker, client and server on the same machine. Times include opening a session and committing. These are local figures for this data size, not a performance claim.
+
+| Operation | n | Median ms | Min–max ms |
+|---|---:|---:|---:|
+| Validate the 3.3 MB archive and derive its rows | 10 | 536 | 522–545 |
+| Import transaction (benchmark, 21 cells, event) | 30 | 9.6 | 9.1–23.7 |
+| Duplicate import | 30 | 2.2 | 2.1–2.8 |
+| Comparison query, recomputed from cells | 30 | 1.8 | 1.7–2.9 |
+| History query, 76 rows | 30 | 1.1 | 1.0–1.9 |
+| MLflow delivery of 10 runs, clean | 5 | 298 | 290–322 |
+| MLflow recovery after the server was killed | 1 | 399 | — |
+
+**Concurrent import:** 5 rounds with 8 clients each; exactly one record per round, and all clients got the same ID.
+
+Repeat: `PYTHONPATH=backend:ml .venv/bin/python scripts/measure_inference_registry.py <archive.zip>` with the test database URL set. The MLflow times come from the live check described in `TESTING.md`.
 
 **Status (2026-12-25): the Mac-local preparation below is implemented with synthetic evidence only; no vLLM or CUDA serving result exists.** Exact metric definitions, limits and the concrete GPU proposal are in `INFERENCE_BENCHMARK.md`, which takes precedence over the outline here.
 

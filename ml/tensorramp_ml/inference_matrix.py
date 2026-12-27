@@ -14,10 +14,16 @@ from .llm_spec import QWEN, QWEN_REVISION
 
 ADAPTER_NAME = "tensorramp-lora-v4"
 CONCURRENCY, REPEATS, WARMUP = (1, 4, 16), 3, 16
+MEASURED = {1: 40, 4: 200, 16: 200}
 SEED = 23
 MAX_TOKENS = 128
 PROMPT_TOKENS = (384, 640)      # accepted range around 512, checked against server usage
 CHECK_PROMPTS, MIN_STABLE = 8, 4
+# Experiment versions differ only in the time limit of one cell, which includes its warmup. v1 cut off the slower adapter
+# cells on Kaggle; it is kept so that its evidence can still be validated. New runs use VERSION.
+RUN_SECONDS = {"v1": 120, "v2": 300}
+VERSION = "v2"
+SAFE_SHARE = .8                 # a cell predicted to need more of its limit than this must not be started
 SCHEMA = {
     "type": "object", "additionalProperties": False,
     "properties": {"ticket_number": {"type": "string"}, "customer_name": {"type": "string"},
@@ -65,7 +71,8 @@ def rows(count, seed=SEED):
     return result
 
 
-def make_workload(name, model, *, concurrency, measured, warmup, slo=None, max_tokens=MAX_TOKENS, ignore_eos=True):
+def make_workload(name, model, *, concurrency, measured, warmup, slo=None, max_tokens=MAX_TOKENS, ignore_eos=True,
+                  max_run_seconds=120):
     prompts, system = [], None
     for index, row in enumerate(rows(measured + warmup)):
         system, user = (message["content"] for message in messages(row))
@@ -73,7 +80,7 @@ def make_workload(name, model, *, concurrency, measured, warmup, slo=None, max_t
     return Workload(schema_version="1", workload_id=name, model=model, prompts=prompts, system=system,
                     distinct_prompts=True, temperature=0, seed=SEED, ignore_eos=ignore_eos,
                     warmup_requests=warmup, measured_requests=measured, concurrency=concurrency,
-                    request_timeout_seconds=60, max_run_seconds=120, slo=slo)
+                    request_timeout_seconds=60, max_run_seconds=max_run_seconds, slo=slo)
 
 
 def server_arguments(adapter_path, *, port=8000, adapter_name=ADAPTER_NAME):
@@ -104,6 +111,7 @@ class Plan(Contract):
     frozen_utc: str
     pilot_report_sha256: str = Field(pattern=SHA)
     pilot_evidence_class: Literal["synthetic", "manual_gpu"]
+    version: Literal["v1", "v2"] = "v1"     # absent from plans written before v2
     order_seed: int
     base_model: str
     adapter_name: str
@@ -111,23 +119,47 @@ class Plan(Contract):
     cells: List[Cell]
 
 
-def cell_workload(target, concurrency, repeat, slo, base_model=QWEN, adapter_name=ADAPTER_NAME):
-    return make_workload(f"base-adapter-v1-{target}-c{concurrency}-r{repeat}",
+def cell_workload(target, concurrency, repeat, slo, base_model=QWEN, adapter_name=ADAPTER_NAME, version=VERSION):
+    return make_workload(f"base-adapter-{version}-{target}-c{concurrency}-r{repeat}",
                          base_model if target == "base" else adapter_name, concurrency=concurrency,
-                         measured=40 if concurrency == 1 else 200, warmup=WARMUP, slo=slo)
+                         measured=MEASURED[concurrency], warmup=WARMUP, slo=slo,
+                         max_run_seconds=RUN_SECONDS[version])
 
 
-def cells(slo, base_model=QWEN, adapter_name=ADAPTER_NAME, seed=SEED):
+def cells(slo, base_model=QWEN, adapter_name=ADAPTER_NAME, seed=SEED, version=VERSION):
     order = [(target, concurrency, repeat) for target in ("base", "adapter")
              for concurrency in CONCURRENCY for repeat in range(1, REPEATS + 1)]
     random.Random(seed).shuffle(order)
     return [Cell(index=index, target=target, concurrency=concurrency, repeat=repeat,
-                 workload_sha256=cell_workload(target, concurrency, repeat, slo, base_model, adapter_name).sha256())
+                 workload_sha256=cell_workload(target, concurrency, repeat, slo, base_model, adapter_name,
+                                               version).sha256())
             for index, (target, concurrency, repeat) in enumerate(order)]
 
 
 def pilot_workload(base_model=QWEN):
     return make_workload("base-adapter-v1-pilot", base_model, concurrency=4, measured=40, warmup=WARMUP)
+
+
+def adapter_pilot_workload(adapter_name=ADAPTER_NAME):
+    """The pilot's load sent to the adapter. It only predicts cell times; the SLOs come from the base pilot alone."""
+    return make_workload("base-adapter-v2-pilot-adapter", adapter_name, concurrency=4, measured=40, warmup=WARMUP)
+
+
+def cell_seconds(base_pilot, adapter_pilot):
+    """Upper planning estimate per target and concurrency, warmup included.
+
+    It assumes that a request alone is as slow as at the pilot's concurrency of 4, and no throughput gain above 4.
+    """
+    result = {}
+    for target, pilot in (("base", base_pilot), ("adapter", adapter_pilot)):
+        latency = pilot.summary.latency_ms.mean.value / 1000
+        for concurrency in CONCURRENCY:
+            result[f"{target}-c{concurrency}"] = (MEASURED[concurrency] + WARMUP) * latency / min(concurrency, 4)
+    return result
+
+
+def slow_cells(seconds, version=VERSION):
+    return sorted(name for name, value in seconds.items() if value > SAFE_SHARE * RUN_SECONDS[version])
 
 
 def cell_problems(report):
@@ -144,7 +176,7 @@ def cell_problems(report):
     return [name for name, found in checks.items() if found]
 
 
-def freeze_plan(pilot_bytes, *, adapter_name=ADAPTER_NAME):
+def freeze_plan(pilot_bytes, *, adapter_name=ADAPTER_NAME, version=VERSION):
     """Derive SLOs from the pilot by a fixed rule: twice its p95, rounded up. No measured cell may precede this."""
     pilot = validate_report(pilot_bytes)
     if pilot.workload != pilot_workload(pilot.workload.model):
@@ -162,20 +194,21 @@ def freeze_plan(pilot_bytes, *, adapter_name=ADAPTER_NAME):
               tpot_ms=limit(summary.tpot_ms, 1))
     return Plan(schema_version="1", kind="inference_matrix_plan", frozen_utc=datetime.now(timezone.utc).isoformat(),
                 pilot_report_sha256=hashlib.sha256(pilot_bytes).hexdigest(), pilot_evidence_class=pilot.evidence_class,
-                order_seed=SEED, base_model=pilot.workload.model, adapter_name=adapter_name, slo=slo,
-                cells=cells(slo, pilot.workload.model, adapter_name))
+                version=version, order_seed=SEED, base_model=pilot.workload.model, adapter_name=adapter_name, slo=slo,
+                cells=cells(slo, pilot.workload.model, adapter_name, version=version))
 
 
 def load_plan(data):
     plan = Plan.model_validate_json(data)
-    if plan.cells != cells(plan.slo, plan.base_model, plan.adapter_name, plan.order_seed):
+    if plan.cells != cells(plan.slo, plan.base_model, plan.adapter_name, plan.order_seed, plan.version):
         raise ValueError("Plan cells do not match their frozen SLOs, order or workloads")
     return plan
 
 
 def planned_workload(plan, index):
     cell = plan.cells[index]
-    return cell_workload(cell.target, cell.concurrency, cell.repeat, plan.slo, plan.base_model, plan.adapter_name)
+    return cell_workload(cell.target, cell.concurrency, cell.repeat, plan.slo, plan.base_model, plan.adapter_name,
+                         plan.version)
 
 
 def check_workload(model):

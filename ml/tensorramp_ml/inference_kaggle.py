@@ -34,16 +34,17 @@ from .llm_spec import QWEN, QWEN_REVISION
 ADAPTER_PACKAGE = "vllm-lora-adapter-v4-step8.bin"
 LOCK = "configs/vllm-0.23.0-cp313-linux-x86_64.txt"
 EXPORT_RESERVE = 900        # seconds always kept for stopping, exporting, downloading and manual shutdown
-CELL_LIMIT = 200            # 120 s run limit plus one 60 s request timeout and writing
+PILOT_LIMIT = 200           # 120 s run limit plus one 60 s request timeout and writing
+CELL_LIMIT = matrix.RUN_SECONDS[matrix.VERSION] + 80
 LIMITS = {"inputs": 60, "hardware": 60, "install": 1500, "runtime": 420, "model": 900, "overhead": 240,
-          "serve-lora": 900, "adapter-check": 420, "pilot": CELL_LIMIT, "freeze": 30, "stop-lora": 120, "serve-base": 900,
+          "serve-lora": 900, "adapter-check": 420, "pilot": PILOT_LIMIT, "pilot-adapter": PILOT_LIMIT, "freeze": 30, "stop-lora": 120, "serve-base": 900,
           "stop-base": 120, **{name: CELL_LIMIT for name in (*CELLS, *BASE_ONLY)}}
 OVERHEAD_REQUESTS = 160
 CPU_STAGES = ("inputs", "install", "runtime", "overhead")
 GROUPS = {"cells": CELLS, "base-only": BASE_ONLY}
 NEEDS = {"install": ("inputs",), "runtime": ("install",), "overhead": ("inputs",), "model": ("runtime",),
          "serve-lora": ("inputs", "hardware", "runtime", "model"), "adapter-check": ("serve-lora",),
-         "pilot": ("adapter-check",), "freeze": ("pilot",), "stop-lora": ("serve-lora",),
+         "pilot": ("adapter-check",), "pilot-adapter": ("pilot",), "freeze": ("pilot", "pilot-adapter"), "stop-lora": ("serve-lora",),
          "serve-base": ("stop-lora",), "stop-base": ("serve-base",),
          **{name: ("freeze",) for name in CELLS}, **{name: ("serve-base", "freeze") for name in BASE_ONLY}}
 SERVER_ENVIRONMENT = {
@@ -425,18 +426,21 @@ def adapter_check(context, root, record):
         raise RuntimeError(f"No evidence that the adapter changes outputs: {result}")
 
 
-def matrix_seconds(pilot):
-    """Upper planning estimate from the pilot, assuming no throughput gain above its concurrency of 4."""
-    latency = pilot.summary.latency_ms.mean.value / 1000
-    single, loaded = 40 + matrix.WARMUP, 200 + matrix.WARMUP
-    per_target = matrix.REPEATS * (min(120, single * latency) + 2 * min(120, loaded * latency / 4))
-    return 2 * per_target + 3 * len(CELLS)
-
-
 def freeze(context, root, record):
     data = (context.work / "stages/pilot/report.json").read_bytes()
-    plan, seconds = matrix.freeze_plan(data), matrix_seconds(validate_report(data))
-    write_json(root / "estimate.json", {"matrix_seconds": seconds, "remaining_seconds": context.remaining()})
+    plan = matrix.freeze_plan(data)
+    adapter = validate_report((context.work / "stages/pilot-adapter/report.json").read_bytes())
+    problems = matrix.cell_problems(adapter)
+    if problems:
+        raise ValueError(f"Adapter pilot is not usable: {', '.join(problems)}")
+    cells = matrix.cell_seconds(validate_report(data), adapter)
+    seconds = matrix.REPEATS * sum(cells.values()) + 3 * len(CELLS)
+    write_json(root / "estimate.json", {"cell_seconds": cells, "cell_limit_seconds": matrix.RUN_SECONDS[plan.version],
+                                        "matrix_seconds": seconds, "remaining_seconds": context.remaining()})
+    slow = matrix.slow_cells(cells, plan.version)
+    if slow:
+        raise TimeoutError(f"These cells would come too close to their {matrix.RUN_SECONDS[plan.version]} s limit: "
+                           f"{', '.join(f'{name} {cells[name]:.0f} s' for name in slow)}; export the partial evidence")
     print(f"  SLO {plan.slo.model_dump()}; the 18 cells need about {seconds / 60:.0f} minutes", flush=True)
     if context.remaining() < seconds + EXPORT_RESERVE:
         raise TimeoutError("The matrix does not fit into the remaining session; export the partial evidence")
@@ -454,6 +458,8 @@ def action(context, name):
         return lambda *args: stop(*args, name[5:])
     if name == "pilot":
         return lambda *args: measure(*args, "lora", matrix.pilot_workload())
+    if name == "pilot-adapter":
+        return lambda *args: measure(*args, "lora", matrix.adapter_pilot_workload())
     plan = matrix.load_plan((context.work / "stages/freeze/plan.json").read_bytes())
     if name in CELLS:
         return lambda *args: measure(*args, "lora", matrix.planned_workload(plan, CELLS.index(name)))
@@ -463,6 +469,8 @@ def action(context, name):
 
 def run_stage(context, name, *, retry=False):
     session = context.session()
+    if session.version != matrix.VERSION:
+        raise ValueError(f"This code runs experiment {matrix.VERSION}; {session.version} evidence can only be validated")
     if session.mode == "cpu" and name not in CPU_STAGES:
         raise PermissionError(f"Stage {name} needs a GPU session; this is a CPU-only setup check")
     root = context.work / "stages" / name

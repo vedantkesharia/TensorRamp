@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 from pydantic import ValidationError
 import pytest
@@ -209,12 +210,37 @@ def test_cells_are_complete_shuffled_reproducible_and_paired():
     assert keys[:3] == [('adapter', 4, 2), ('adapter', 4, 3), ('adapter', 1, 3)]
     for concurrency, measured in ((1, 40), (4, 200), (16, 200)):
         base, tuned = (matrix.cell_workload(target, concurrency, 1, slo) for target in ("base", "adapter"))
-        assert (base.measured_requests, base.warmup_requests, base.max_run_seconds) == (measured, 16, 120)
+        assert (base.measured_requests, base.warmup_requests, base.max_run_seconds) == (measured, 16, 300)
         assert base.prompts_sha256() == tuned.prompts_sha256() and base.model != tuned.model
         assert base.ignore_eos and base.temperature == 0 and {p.max_tokens for p in base.prompts} == {128}
         used = [base.prompt_for("measured", i).content for i in range(measured)]
         used += [base.prompt_for("warmup", i).content for i in range(16)]
         assert len(set(used)) == measured + 16
+
+
+def test_v1_definitions_are_kept_and_v2_changes_only_the_time_limit():
+    # SLOs and workload hashes from the plan frozen in the first Kaggle run.
+    slo = matrix.SLO(ttft_ms=320, latency_ms=1930, tpot_ms=14)
+    old, new = matrix.cells(slo, version="v1"), matrix.cells(slo)
+    assert old[0].workload_sha256 == "f45d4c9e3e4468d3eb6241e6a3f1d8fcacd5dd6062228723bfe0b7b093c420fe"
+    assert old[17].workload_sha256 == "2b8e47b036ccdce2f451e025835045c45cb33750db64f6de9ed32ff4c2d3f986"
+    assert [(c.target, c.concurrency, c.repeat) for c in old] == [(c.target, c.concurrency, c.repeat) for c in new]
+    for concurrency in matrix.CONCURRENCY:
+        a, b = (matrix.cell_workload("adapter", concurrency, 1, slo, version=version) for version in ("v1", "v2"))
+        assert a.prompt_set_sha256() == b.prompt_set_sha256()
+        assert b.model_dump() == {**a.model_dump(), "workload_id": b.workload_id, "max_run_seconds": 300}
+
+
+def test_cell_times_seen_on_kaggle_fit_v2_but_not_v1():
+    """First Kaggle run: mean latency at concurrency 4 was 0.95 s for the base pilot and 3.14 s for the adapter cells."""
+    def pilot(latency):
+        return SimpleNamespace(summary=SimpleNamespace(latency_ms=SimpleNamespace(mean=SimpleNamespace(value=latency))))
+    seconds = matrix.cell_seconds(pilot(954), pilot(3140))
+    assert seconds["adapter-c1"] == pytest.approx(56 * 3.14) and seconds["adapter-c4"] == pytest.approx(54 * 3.14)
+    assert matrix.slow_cells(seconds, "v1") == ["adapter-c1", "adapter-c16", "adapter-c4"]
+    assert matrix.slow_cells(seconds) == []
+    # v1 looked at the base model only, which is why it started cells that could not finish.
+    assert not [name for name in matrix.slow_cells(seconds, "v1") if name.startswith("base")]
 
 
 def test_distinct_prompts_must_cover_every_request():

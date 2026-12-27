@@ -23,6 +23,8 @@ Accepted for preparation; tested locally with a scripted stand-in for vLLM. Runn
 
 ## Import design (not implemented)
 
+> **Superseded in part (2026-12-26):** the "no migration" statement does not provide immutable rows. See the implementation plan in decision 0031.
+
 **No migration is needed.** One archive becomes one manual registry entry, as in decision 0024.
 
 | Item | Design |

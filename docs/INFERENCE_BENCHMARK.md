@@ -1,6 +1,23 @@
 # Inference benchmark client
 
-**Status (2026-12-26): all results so far are synthetic.** The client can now also record a real vLLM server as self-reported `manual_gpu` evidence (decision 0029), but no vLLM server, CUDA device or language model has been benchmarked with it.
+**Status (2026-12-27): the real vLLM comparison is complete** (run v2). Results: `VLLM_KAGGLE_EVIDENCE.md`. The results shown in this file are synthetic.
+
+## Register and read a result
+
+```sh
+# Uses TENSORRAMP_DATABASE_URL. Repeating it changes nothing.
+PYTHONPATH=backend:ml .venv/bin/python -m tensorramp.inference_import_cli <archive.zip>
+```
+
+A valid partial archive additionally needs `--allow-partial`. Rules: decision 0032.
+
+| Route (GET, local API) | Returns |
+|---|---|
+| `/inference/benchmarks?completeness=&evidence_class=&limit=` | History, newest first |
+| `/inference/benchmarks/{id}` | Identity, hashes, hardware, runtime, serving settings, SLOs |
+| `/inference/benchmarks/{id}/cells?server=&target=&concurrency=` | Every repeat with its metrics |
+| `/inference/benchmarks/{id}/comparison` | Levels and base-versus-adapter ratios; 409 for partial evidence |
+| `/inference/benchmarks/{id}/artifacts` | Names and hashes of the archive, raw reports and adapter |
 
 ## Run it
 
@@ -65,7 +82,7 @@ Self-check on 2026-12-25 (Apple M5, in-process fake server scripted for a 10 ms 
 - Load is closed loop: when the server slows, fewer requests are offered.
 - TTFT includes connection setup and any server queueing; the client cannot separate them.
 - TPOT is biased low if the first chunk carries several tokens.
-- Wire compatibility was tested against a script written from the documented format, not against a real vLLM server.
+- Wire compatibility with a real vLLM 0.23.0 server was confirmed later by the Kaggle run.
 
 See decisions 0028 and 0029 for how synthetic and real-server evidence are kept apart.
 
@@ -85,7 +102,7 @@ See decisions 0028 and 0029 for how synthetic and real-server evidence are kept 
 - The client is one Python process, so one core is its ceiling. The command fails above 0.5 mean cores at the planned levels (up to 16). An earlier run applied that limit to 32 as well and failed at 0.52.
 - Kaggle's CPUs are different. The notebook runs the same command there. A failure is a warning, because each real cell is judged by its own client CPU use.
 
-## Base versus adapter on vLLM (not approved, not run)
+## Base versus adapter on vLLM (v1 partial; v2 complete)
 
 **Question:** how do TTFT, TPOT, latency and throughput differ between the base model and our LoRA adapter as concurrency grows, on one T4?
 
@@ -98,7 +115,8 @@ See decisions 0028 and 0029 for how synthetic and real-server evidence are kept 
 | Output | 128 tokens with `ignore_eos`, temperature 0 |
 | Cells | 2 targets × concurrency 1/4/16 × 3 repeats = 18, in one seeded shuffled order |
 | Samples | 16 warmup per cell; 200 measured at concurrency 4 and 16, 40 at concurrency 1 (no p99) |
-| Time bound | 120 seconds per cell, so at most 36 minutes for the 18 cells, plus pilot and adapter check |
+| Time bound | v2: 300 seconds per cell, warmup included; about 26 minutes expected for the 18 cells. v1 used 120 seconds, which cut off the adapter at concurrency 1 and 4 |
+| Pilots | One per target at concurrency 4. The base pilot sets the SLOs. The adapter pilot (new in v2) only predicts cell times |
 | SLOs | Twice the pilot's p95, frozen in a plan file with the pilot's hash |
 
 **Limits**
@@ -140,7 +158,7 @@ The v4 uninterrupted LoRA step-8 checkpoint passed its full bundle validation. `
 | `adapter_model.safetensors` | 2,175,168 | `02befcabd1466512e15f3f9a17e62c6d3b36bb62edde59984646dc50dae49528` |
 | `adapter_config.json` | 819 | `5476f771f2b1f78ebbc9dcf2a8233703225a72889b77cec252893baa6958f895` |
 
-**Compatible on paper with vLLM 0.23.0; not loaded in vLLM.**
+**Loaded and active in vLLM 0.23.0 on a T4** (Kaggle v1: 8 of 8 outputs changed). The table is the review from before that run.
 
 | Check | Adapter | vLLM 0.23.0 | Source |
 |---|---|---|---|
@@ -163,13 +181,13 @@ The v4 uninterrupted LoRA step-8 checkpoint passed its full bundle validation. `
 
 ### GPU memory
 
-`python -m tensorramp_ml.inference_gpu_sampler --gpu-uuid <UUID> --output <file>` runs `nvidia-smi` every second and writes timestamped lines. Failed samples are recorded as errors, never as values. **vLLM preallocates memory, so used memory mostly shows the 0.80 setting, not what the workload needs.** It also records utilization, and with `--metrics-port` it samples vLLM's `/metrics` instead. It was tested only with a fake command and a fake server.
+`python -m tensorramp_ml.inference_gpu_sampler --gpu-uuid <UUID> --output <file>` runs `nvidia-smi` every second and writes timestamped lines. Failed samples are recorded as errors, never as values. **vLLM preallocates memory, so used memory mostly shows the 0.80 setting, not what the workload needs.** It also records utilization, and with `--metrics-port` it samples vLLM's `/metrics` instead. Both samplers worked on Kaggle.
 
 ### Where it can run
 
 | Option | Fit | Unverified or blocking |
 |---|---|---|
-| **Kaggle, client and server in one notebook** (recommended) | Traffic stays on loopback, so no inbound networking is needed. T4 x2 sessions, subprocesses and downloads already worked in v4. | vLLM on this image is untested. Client and server also share the VM's CPUs. |
+| **Kaggle, client and server in one notebook** (recommended) | Traffic stays on loopback, so no inbound networking is needed. T4 x2 sessions, subprocesses and downloads already worked in v4. | vLLM 0.23.0 worked on this image in v1. Client and server also share the VM's CPUs. |
 | Colab, same layout | Same loopback design should apply. | GPU type is not guaranteed. The [FAQ](https://research.google.com/colaboratory/faq.html) bars web services unrelated to interactive Colab compute, remote proxies, and (on free runtimes) SSH and distributed workers. A loopback-only server inside a notebook is not named, so confirm it is acceptable first. |
 | Mac client, notebook server | Not proposed. | Needs a public tunnel to an unauthenticated server and would measure the internet path. |
 | Persistent worker or AWS | Needed for a client on a separate machine, long or repeated runs, stable hardware across sessions, restart tests and any managed worker. | Separate approval, quota, cost and shutdown plan. Managed CUDA prerequisites are still unmet. |

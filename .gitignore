@@ -63,6 +63,7 @@ coverage.xml
 # TensorRamp-generated local run outputs (raw evidence is preserved locally)
 /artifacts/
 /output_*/
+/vllm output/
 /wheelhouse/
 /mlruns/
 /wandb/
@@ -75,6 +76,7 @@ coverage.xml
 !/notebooks/cuda_comparison_kaggle_t4x2_approved_45m.ipynb
 !/notebooks/qlora_comparison_kaggle_v4.ipynb
 !/notebooks/vllm_lora_benchmark_kaggle_v1.ipynb
+!/notebooks/vllm_lora_benchmark_kaggle_v2.ipynb
 **/.ipynb_checkpoints/
 
 # Private shared handoff and machine-specific/editor files

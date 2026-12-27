@@ -1,5 +1,9 @@
 # Learning roadmap
 
+**Immutable evidence (2026-12-27):** read `inference_registry.py` with decision 0032 open. Explain why validation happens before the transaction, how eight simultaneous imports end in one row, why the cell count is checked at commit and not per insert, and why the tracking event belongs in the same transaction although MLflow may be down. Then read the v2 results and explain why +15 ms per step means 3.2 times at concurrency 4 but 2.6 times at 16.
+
+**Reading a failed benchmark (2026-12-26):** with `VLLM_KAGGLE_EVIDENCE.md` open, explain why a request cancelled by the client is not a server failure, why a pilot of one target cannot predict the other, why cut-off cells bias throughput but hardly the median latency, and why a nearly constant extra time per decoding step makes the adapter's relative cost shrink as concurrency grows.
+
 **Defensible serving comparisons (2026-12-26):** read `inference_analysis.py` with decision 0030 open. Explain why SLOs are frozen before the matrix, why the cells are shuffled, why overlapping ranges block a claim, why goodput here belongs to a concurrency level and not to an arrival rate, and why vLLM's used memory says little about what a model needs.
 
 **Inference measurement (2026-12-25):** trace `inference_benchmark.py` from `EventParser` through `StreamRecorder` to `summarize` in `inference_spec.py`, with `INFERENCE_BENCHMARK.md` open. Explain why a network read is neither an event nor a token, why TPOT divides by server-reported tokens minus one, and why one missing count makes token throughput unavailable. Work through `test_throughput_and_goodput_denominators` by hand. Then explain how timeouts bias success-only latency percentiles, and why closed-loop load hides queueing delay (coordinated omission).

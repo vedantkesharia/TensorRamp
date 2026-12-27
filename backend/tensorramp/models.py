@@ -325,13 +325,96 @@ class ExperimentComparisonPair(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
+class InferenceBenchmark(Base):
+    """One validated, manually executed inference experiment. Immutable; see migration 0031."""
+    __tablename__ = "inference_benchmarks"
+    HASHES = ("run_sha256", "archive_sha256", "evidence_sha256", "source_package_sha256", "adapter_package_sha256",
+              "plan_sha256", "adapter_config_sha256", "adapter_model_sha256")
+    __table_args__ = (
+        UniqueConstraint("archive_sha256", name="inference_benchmark_archive_unique"),
+        UniqueConstraint("run_sha256", "completeness", name="inference_benchmark_run_unique"),
+        CheckConstraint("evidence_class = 'manual_gpu'", name="inference_benchmark_evidence_class"),
+        CheckConstraint("completeness IN ('complete','partial')", name="inference_benchmark_completeness"),
+        CheckConstraint("completeness = 'partial' OR cell_count = 21", name="inference_benchmark_complete_cells"),
+        CheckConstraint("cell_count > 0 AND archive_bytes > 0", name="inference_benchmark_positive"),
+        CheckConstraint(" AND ".join(f"length({name}) = 64" for name in HASHES), name="inference_benchmark_hash_length"),
+        Index("ix_inference_benchmarks_history", "created_at", "id"),
+        Index("ix_inference_benchmarks_class", "evidence_class", "completeness", "created_at"),
+    )
+    id = Column(String(36), primary_key=True)
+    schema_version = Column(Integer, nullable=False)
+    experiment_version = Column(String(16), nullable=False)
+    evidence_class = Column(String(16), nullable=False)
+    completeness = Column(String(16), nullable=False)
+    run_sha256 = Column(String(64), nullable=False)
+    archive_sha256 = Column(String(64), nullable=False)
+    evidence_sha256 = Column(String(64), nullable=False)
+    source_package_sha256 = Column(String(64), nullable=False)
+    adapter_package_sha256 = Column(String(64), nullable=False)
+    plan_sha256 = Column(String(64), nullable=False)
+    adapter_config_sha256 = Column(String(64), nullable=False)
+    adapter_model_sha256 = Column(String(64), nullable=False)
+    archive_name = Column(String(200), nullable=False)
+    archive_bytes = Column(BigInteger, nullable=False)
+    archive_uri = Column(String, nullable=False)
+    archive_created_at = Column(DateTime(timezone=True), nullable=False)
+    session_started_at = Column(DateTime(timezone=True), nullable=False)
+    model_reference = Column(String(500), nullable=False)
+    model_revision = Column(String(200), nullable=False)
+    adapter_name = Column(String(200), nullable=False)
+    training_result_id = Column(String(36), ForeignKey("experiment_results.id"), nullable=False)
+    training_artifact_id = Column(String(36), ForeignKey("artifacts.id"), nullable=False)
+    hardware = Column(JSON, nullable=False)
+    runtime = Column(JSON, nullable=False)
+    serving = Column(JSON, nullable=False)
+    workload = Column(JSON, nullable=False)
+    slo = Column(JSON, nullable=False)
+    problems = Column(JSON, nullable=False)
+    warnings = Column(JSON, nullable=False)
+    cell_count = Column(Integer, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class InferenceBenchmarkCell(Base):
+    """Summary of one measured cell; its raw requests stay in the archive at `report_path`."""
+    __tablename__ = "inference_benchmark_cells"
+    __table_args__ = (
+        UniqueConstraint("benchmark_id", "server", "target", "concurrency", "repeat", name="inference_cell_identity"),
+        CheckConstraint("server IN ('lora','base') AND target IN ('base','adapter') "
+                        "AND (server = 'lora' OR target = 'base')", name="inference_cell_target"),
+        CheckConstraint("state IN ('complete','cut_off')", name="inference_cell_state"),
+        CheckConstraint("concurrency > 0 AND repeat > 0 AND succeeded >= 0 AND succeeded <= offered",
+                        name="inference_cell_counts"),
+        CheckConstraint("length(workload_sha256) = 64 AND length(report_sha256) = 64", name="inference_cell_hash_length"),
+        Index("ix_inference_cells_level", "target", "concurrency", "benchmark_id"),
+    )
+    benchmark_id = Column(String(36), ForeignKey("inference_benchmarks.id"), primary_key=True)
+    name = Column(String(32), primary_key=True)
+    server = Column(String(8), nullable=False)
+    target = Column(String(8), nullable=False)
+    concurrency = Column(Integer, nullable=False)
+    repeat = Column(Integer, nullable=False)
+    state = Column(String(16), nullable=False)
+    problems = Column(JSON, nullable=False)
+    workload_id = Column(String(64), nullable=False)
+    workload_sha256 = Column(String(64), nullable=False)
+    report_path = Column(String(200), nullable=False)
+    report_sha256 = Column(String(64), nullable=False)
+    offered = Column(Integer, nullable=False)
+    succeeded = Column(Integer, nullable=False)
+    failures = Column(JSON, nullable=False)
+    metrics = Column(JSON, nullable=False)
+    unavailable = Column(JSON, nullable=False)
+
+
 class TrackingOutbox(Base):
     __tablename__ = "tracking_outbox"
     __table_args__ = (
         CheckConstraint(
-            "result_kind IN ('manual','managed')",
+            "result_kind IN ('manual','managed','inference')",
             name="tracking_outbox_result_kind",
         ),
+        CheckConstraint("(result_kind = 'inference') = (job_id IS NULL)", name="tracking_outbox_job_required"),
         CheckConstraint(
             "state IN ('pending','leased','delivered','dead')",
             name="tracking_outbox_state",
@@ -351,7 +434,7 @@ class TrackingOutbox(Base):
     )
     id = Column(String(36), primary_key=True)
     event_key = Column(String(200), nullable=False, unique=True)
-    job_id = Column(String(36), ForeignKey("training_jobs.id"), nullable=False)
+    job_id = Column(String(36), ForeignKey("training_jobs.id"))
     result_kind = Column(String(16), nullable=False)
     result_id = Column(String(36), nullable=False)
     payload = Column(JSON, nullable=False)

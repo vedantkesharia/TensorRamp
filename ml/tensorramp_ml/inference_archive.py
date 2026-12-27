@@ -22,7 +22,7 @@ from .inference_analysis import CLIENT_CORES, analyse, cell_metrics, rows
 from .inference_spec import ADAPTER_FILES, Provenance, Report, validate_report
 from .llm_spec import QWEN, QWEN_REVISION
 
-VERSION = "tensorramp-vllm-benchmark-v1"
+NAME = "tensorramp-vllm-benchmark"      # followed by the experiment version
 VLLM = "0.23.0"
 SYSTEM_VERSIONS = {"torch": "2.11.0", "torchvision": "0.26.0", "torchaudio": "2.11.0", "triton": "3.6.0"}
 CUDA = "13.0"
@@ -40,7 +40,8 @@ MODEL_BLOBS = {"config.json": "0dbb161213629a23f0fc00ef286e6b1e366d180f",
 CELLS = tuple(f"cell-{index:02d}" for index in range(2 * len(matrix.CONCURRENCY) * matrix.REPEATS))
 BASE_ONLY = tuple(f"base-only-c{concurrency}" for concurrency in matrix.CONCURRENCY)
 STAGES = ("inputs", "hardware", "install", "runtime", "model", "overhead", "serve-lora", "adapter-check", "pilot",
-          "freeze", *CELLS, "stop-lora", "serve-base", *BASE_ONLY, "stop-base")
+          "pilot-adapter", "freeze", *CELLS, "stop-lora", "serve-base", *BASE_ONLY, "stop-base")
+V1_STAGES = tuple(name for name in STAGES if name != "pilot-adapter")
 MAX_FILES, MAX_BYTES = 400, 512 * 1024 * 1024
 TOP_LEVEL = ("session.json", "SOURCE_MANIFEST.json", "stages", "attempts", "servers")
 
@@ -177,6 +178,7 @@ class Session(Contract):
     mode: Literal["cpu", "gpu"]
     started_utc: str
     session_minutes: int = Field(ge=30, le=240)
+    version: Literal["v1", "v2"] = "v1"     # absent from sessions recorded before v2
     source_package_sha256: str = Field(pattern=SHA)
     adapter_package_sha256: str = Field(pattern=SHA)
 
@@ -221,7 +223,8 @@ def evaluate(work):
     """Recheck all evidence below `work` and derive status, problems and analysis from it."""
     missing, problems, warnings, records, reports = [], [], [], {}, {}
     session = Session.model_validate_json((work / "session.json").read_bytes())
-    for name in STAGES:
+    stages = V1_STAGES if session.version == "v1" else STAGES
+    for name in stages:
         try:
             records[name] = load_stage(work, name)
         except (ValueError, KeyError, TypeError, OSError):
@@ -290,8 +293,10 @@ def evaluate(work):
         value = matrix.load_plan((folder / "freeze/plan.json").read_bytes())
         require(value.pilot_report_sha256 == sha256(folder / "pilot/report.json")
                 and value.pilot_evidence_class == "manual_gpu"
-                and value == matrix.freeze_plan((folder / "pilot/report.json").read_bytes()).model_copy(
+                and value == matrix.freeze_plan((folder / "pilot/report.json").read_bytes(), version=session.version).model_copy(
                     update={"frozen_utc": value.frozen_utc}))
+        if session.version != "v1":
+            require(not matrix.slow_cells(matrix.cell_seconds(reports["pilot"], reports["pilot-adapter"]), session.version))
         return value
 
     check("inputs", inputs)
@@ -304,6 +309,8 @@ def evaluate(work):
         check(f"serve-{server}", lambda: provenance(server))
     check("adapter-check", adapter_check)
     check("pilot", lambda: report("pilot", "lora", matrix.pilot_workload()))
+    if "pilot-adapter" in stages:
+        check("pilot-adapter", lambda: report("pilot-adapter", "lora", matrix.adapter_pilot_workload()))
     if usable("pilot"):
         plan = check("freeze", freeze)
     elif usable("freeze"):
@@ -317,7 +324,8 @@ def evaluate(work):
         check(name, lambda: report(name, "lora", matrix.planned_workload(plan, index)))
     for name, concurrency in zip(BASE_ONLY, matrix.CONCURRENCY):
         if plan is not None:
-            check(name, lambda: report(name, "base", matrix.cell_workload("base", concurrency, 1, plan.slo)))
+            check(name, lambda: report(name, "base", matrix.cell_workload("base", concurrency, 1, plan.slo,
+                                                                         version=session.version)))
         elif usable(name):
             problems.append(f"{name}:not_after_frozen_plan")
 
@@ -359,7 +367,7 @@ class ArchiveFile(Contract):
 
 class ArchiveManifest(Contract):
     schema_version: Literal["1"]
-    kind: Literal[VERSION]
+    kind: Literal[f"{NAME}-v1", f"{NAME}-v2"]
     evidence_class: Literal["manual_gpu"]
     execution: Literal["manual Kaggle notebook; self-reported; not a TensorRamp-managed run"]
     created_utc: str
@@ -370,6 +378,7 @@ class ArchiveManifest(Contract):
 def export_archive(work, output_folder):
     """Write one new archive, complete or partial, and validate it before giving it its final name."""
     evaluation = evaluate(work)
+    kind = f"{NAME}-{Session.model_validate_json((work / 'session.json').read_bytes()).version}"
     now = datetime.now(timezone.utc)
     paths = [path for name in TOP_LEVEL for path in ([work / name] if (work / name).is_file() else sorted((work / name).rglob("*")))
              if path.is_file()]
@@ -378,10 +387,10 @@ def export_archive(work, output_folder):
     content = json.dumps(evaluation, sort_keys=True, allow_nan=False).encode()
     files = {str(path.relative_to(work)): {"sha256": sha256(path), "size": path.stat().st_size} for path in paths}
     files["evaluation.json"] = {"sha256": hashlib.sha256(content).hexdigest(), "size": len(content)}
-    manifest = ArchiveManifest(schema_version="1", kind=VERSION, evidence_class="manual_gpu",
+    manifest = ArchiveManifest(schema_version="1", kind=kind, evidence_class="manual_gpu",
                                execution="manual Kaggle notebook; self-reported; not a TensorRamp-managed run",
                                created_utc=now.isoformat(), status=evaluation["status"], files=files)
-    final = Path(output_folder) / f"{VERSION}-{now:%Y%m%dT%H%M%SZ}-{evaluation['status']}.zip"
+    final = Path(output_folder) / f"{kind}-{now:%Y%m%dT%H%M%SZ}-{evaluation['status']}.zip"
     with tempfile.TemporaryDirectory(dir=output_folder, prefix=".export-") as folder:
         temporary = Path(folder) / "archive"
         with zipfile.ZipFile(temporary, "x", compression=zipfile.ZIP_DEFLATED) as target:
@@ -406,6 +415,8 @@ def validate_archive(path):
             raise ValueError("Archive files do not match the manifest")
         if any(name.split("/")[0] not in (*TOP_LEVEL, "evaluation.json") for name in found):
             raise ValueError("Archive contains unexpected files")
+        if manifest.kind != f"{NAME}-{Session.model_validate_json((root / 'session.json').read_bytes()).version}":
+            raise ValueError("Archive and session name different experiment versions")
         evaluation = json.loads(json.dumps(evaluate(root)))
         if evaluation != _json(root / "evaluation.json") or evaluation["status"] != manifest.status:
             raise ValueError("Recorded evaluation does not match the raw evidence")

@@ -32,6 +32,7 @@ MAX_EVENT_BYTES = 2 * 1024 * 1024
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_ATTEMPTS = 12
 LEASE_SECONDS = 120
+INFERENCE_EXPERIMENT = "TensorRamp/inference-benchmarks"
 _SAFE_METRIC_KEY = re.compile(r"[^A-Za-z0-9_.\-/]")
 
 
@@ -225,6 +226,8 @@ def _tracking_params(manifest, metadata, artifacts):
 
 
 def _event_tags(payload, payload_hash):
+    if "tags" in payload:       # one run of an inference event; its tags were fixed at registration
+        return {"tensorramp.event_id": payload["event_id"], "tensorramp.event_sha256": payload_hash, **payload["tags"]}
     tags = {
         "tensorramp.event_id": payload["event_id"],
         "tensorramp.event_sha256": payload_hash,
@@ -300,6 +303,12 @@ def enqueue_result(
         "params": _tracking_params(manifest, result_metadata, artifacts),
         "metrics": _metric_rows(result_metadata),
     }
+    return _insert_event(session, payload)
+
+
+def _insert_event(session, payload):
+    event_key, result_kind = payload["event_key"], payload["result_kind"]
+    job_id, result_id = payload["job_id"], payload["result_id"]
     encoded = _canonical(payload)
     if len(encoded.encode("utf-8")) > MAX_EVENT_BYTES:
         raise ValueError("Tracking event exceeds its bounded payload size")
@@ -329,6 +338,21 @@ def enqueue_result(
             or existing.payload_sha256 != payload_hash or existing.payload != payload):
         raise ValueError("Conflicting durable tracking event")
     return existing.id, False
+
+
+def enqueue_inference(session, *, benchmark_id, runs):
+    """One event for the whole benchmark: a parent run, then its child runs. Call it in the registering transaction."""
+    event_key = _event_key("inference", benchmark_id)
+    return _insert_event(session, {
+        "schema_version": 1,
+        "event_id": _event_id(event_key),
+        "event_key": event_key,
+        "job_id": None,
+        "result_id": benchmark_id,
+        "result_kind": "inference",
+        "experiment_name": INFERENCE_EXPERIMENT,
+        "runs": [{**run, "event_id": _event_id(f"{event_key}:{run['key']}")} for run in runs],
+    })
 
 
 def enqueue_untracked_results(session, *, limit=100):
@@ -437,17 +461,16 @@ class MLflowRESTClient:
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise TrackingError("tracking-invalid-json") from None
 
-    def _experiment_id(self, name):
+    def _experiment_id(self, name, job_id):
         try:
             data = self._request("GET", "experiments/get-by-name", query={"experiment_name": name})
             return str(data["experiment"]["experiment_id"])
         except TrackingError as exc:
             if exc.code != "tracking-http-404":
                 raise
-        tags = [
-            {"key": "tensorramp.managed_by", "value": "TensorRamp"},
-            {"key": "tensorramp.job_id", "value": name.rsplit("/", 1)[-1]},
-        ]
+        tags = [{"key": "tensorramp.managed_by", "value": "TensorRamp"}]
+        if job_id is not None:
+            tags.append({"key": "tensorramp.job_id", "value": job_id})
         try:
             result = self._request("POST", "experiments/create", body={"name": name, "tags": tags})
             return str(result["experiment_id"])
@@ -506,7 +529,10 @@ class MLflowRESTClient:
             raise
 
     def _apply_payload(self, run_id, payload, payload_hash):
+        # Only differences are written, so repeating a delivery changes nothing and stays cheap.
         data = self._get_run(run_id).get("data", {})
+        existing_tags = {item["key"]: item["value"] for item in data.get("tags", [])}
+        logged_metrics = {item["key"] for item in data.get("metrics", [])}
         existing_params = {item["key"]: item["value"] for item in data.get("params", [])}
         params = [{"key": key, "value": value} for key, value in payload["params"].items()]
         missing_params = []
@@ -519,6 +545,8 @@ class MLflowRESTClient:
 
         tags = _event_tags(payload, payload_hash)
         for key, value in tags.items():
+            if existing_tags.get(key) == value:
+                continue
             self._request(
                 "POST",
                 "runs/set-tag",
@@ -539,7 +567,7 @@ class MLflowRESTClient:
                 "GET",
                 "metrics/get-history",
                 query={"run_id": run_id, "metric_key": key},
-            ).get("metrics", [])
+            ).get("metrics", []) if key in logged_metrics else []
             known = {(row["timestamp"], row["step"]): row["value"] for row in history}
             for metric in expected:
                 identity = (metric["timestamp"], metric["step"])
@@ -568,14 +596,23 @@ class MLflowRESTClient:
                 body={
                     "run_id": run_id,
                     "status": "FINISHED",
-                    "end_time": payload["started_at_ms"],
+                    "end_time": payload.get("ended_at_ms", payload["started_at_ms"]),
                 },
             )
 
     def publish(self, payload, payload_hash):
         if hashlib.sha256(_canonical(payload).encode("utf-8")).hexdigest() != payload_hash:
             raise TrackingError("tracking-event-integrity-error", retryable=False)
-        experiment_id = self._experiment_id(payload["experiment_name"])
+        experiment_id = self._experiment_id(payload["experiment_name"], payload["job_id"])
+        if payload["result_kind"] == "inference":
+            parent_id = None
+            for run in payload["runs"]:
+                if parent_id is not None:
+                    run = {**run, "tags": {**run["tags"], "mlflow.parentRunId": parent_id}}
+                run_id = self._create_or_find_run(experiment_id, run, payload_hash)
+                self._apply_payload(run_id, run, payload_hash)
+                parent_id = parent_id or run_id
+            return parent_id
         run_id = self._create_or_find_run(experiment_id, payload, payload_hash)
         self._apply_payload(run_id, payload, payload_hash)
         return run_id

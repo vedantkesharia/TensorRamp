@@ -3,10 +3,12 @@ import json
 import logging
 import uuid
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Header, HTTPException, Response
+from typing import Literal, Optional
+from fastapi import FastAPI, Header, HTTPException, Query, Response
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
+from . import inference_registry
 from .config import Settings
 from .domain import Manifest
 from .models import Job, ExperimentSpecification
@@ -77,6 +79,45 @@ def create_app(database_url=None):
     @app.get('/jobs/{job_id}/manifest')
     def export_manifest(job_id: str):
         return get_job(job_id)['manifest']
+
+    # Read-only: evidence is registered with the operator's import command, never over HTTP.
+    def found(value):
+        if value is None:
+            raise HTTPException(404, 'Inference benchmark not found')
+        return value
+
+    @app.get('/inference/benchmarks')
+    def list_inference_benchmarks(completeness: Optional[Literal['complete', 'partial']] = None,
+                                  evidence_class: Optional[Literal['manual_gpu']] = None,
+                                  limit: int = Query(default=100, ge=1, le=100)):
+        with Session(app.state.engine) as session:
+            return inference_registry.history(session, completeness=completeness, evidence_class=evidence_class, limit=limit)
+
+    @app.get('/inference/benchmarks/{benchmark_id}')
+    def get_inference_benchmark(benchmark_id: str):
+        with Session(app.state.engine) as session:
+            return found(inference_registry.detail(session, benchmark_id))
+
+    @app.get('/inference/benchmarks/{benchmark_id}/cells')
+    def get_inference_cells(benchmark_id: str, server: Optional[Literal['lora', 'base']] = None,
+                            target: Optional[Literal['base', 'adapter']] = None,
+                            concurrency: Optional[int] = Query(default=None, ge=1, le=1024)):
+        with Session(app.state.engine) as session:
+            found(inference_registry.detail(session, benchmark_id))
+            return inference_registry.cells(session, benchmark_id, server=server, target=target, concurrency=concurrency)
+
+    @app.get('/inference/benchmarks/{benchmark_id}/comparison')
+    def compare_inference_targets(benchmark_id: str):
+        with Session(app.state.engine) as session:
+            try:
+                return found(inference_registry.comparison(session, benchmark_id))
+            except ValueError as exc:
+                raise HTTPException(409, str(exc))
+
+    @app.get('/inference/benchmarks/{benchmark_id}/artifacts')
+    def get_inference_artifacts(benchmark_id: str):
+        with Session(app.state.engine) as session:
+            return found(inference_registry.artifact_references(session, benchmark_id))
     return app
 
 app = create_app()

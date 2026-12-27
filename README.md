@@ -8,7 +8,7 @@ Follow [local development](docs/LOCAL_DEVELOPMENT.md) to start the dedicated Pos
 
 AWS and Bedrock are disabled placeholders. No external execution exists. See docs/IMPLEMENTATION_STATUS.md for limitations.
 
-See [Phase 2 experiment evidence](docs/PHASE_2_EXPERIMENT.md), the [Phase 3 Kaggle pilot summary](docs/PHASE_3_KAGGLE_EVIDENCE.md), and the [validated LoRA/QLoRA comparison summary](docs/QLORA_COMPARISON_EVIDENCE.md). GPU experiments are manual and require the approvals and resource checks in their runbooks.
+See [Phase 2 experiment evidence](docs/PHASE_2_EXPERIMENT.md), the [Phase 3 Kaggle pilot summary](docs/PHASE_3_KAGGLE_EVIDENCE.md), the [validated LoRA/QLoRA comparison summary](docs/QLORA_COMPARISON_EVIDENCE.md), and the [vLLM base-versus-LoRA serving benchmark](docs/VLLM_KAGGLE_EVIDENCE.md). GPU experiments are manual and require the approvals and resource checks in their runbooks.
 
 ## Fresh clone and local verification
 
@@ -43,11 +43,11 @@ gitleaks dir --redact .
 find . -type f -size +10M -not -path './.git/*' -print
 ```
 
-The reviewed notebook allowlist is `phase3_colab_pilot.ipynb`, `phase3_kaggle_cpu_check.ipynb`, `phase3_kaggle_pilot.ipynb`, `cuda_comparison_kaggle_t4x2_approved_45m.ipynb`, `qlora_comparison_kaggle_v4.ipynb`, and `vllm_lora_benchmark_kaggle_v1.ipynb`. Stage only reviewed source, tests, migrations, configuration templates, setup documentation, and those notebooks; do not stage `.env`, `artifacts/`, `.local/`, `output_*`, or raw experiment results. After reviewing the staged diff and confirming the secret/large-file scans, commit and push manually:
+The reviewed notebook allowlist is `phase3_colab_pilot.ipynb`, `phase3_kaggle_cpu_check.ipynb`, `phase3_kaggle_pilot.ipynb`, `cuda_comparison_kaggle_t4x2_approved_45m.ipynb`, `qlora_comparison_kaggle_v4.ipynb`, `vllm_lora_benchmark_kaggle_v1.ipynb`, and `vllm_lora_benchmark_kaggle_v2.ipynb`. Stage only reviewed source, tests, migrations, configuration templates, setup documentation, and those notebooks; do not stage `.env`, `artifacts/`, `.local/`, `output_*`, or raw experiment results. After reviewing the staged diff and confirming the secret/large-file scans, commit and push manually:
 
 ```sh
 git add .gitignore .env.example AGENTS.md .github README.md alembic.ini compose.yaml configs docker docs migrations backend ml scripts tests pyproject.toml
-git add notebooks/phase3_colab_pilot.ipynb notebooks/phase3_kaggle_cpu_check.ipynb notebooks/phase3_kaggle_pilot.ipynb notebooks/cuda_comparison_kaggle_t4x2_approved_45m.ipynb notebooks/qlora_comparison_kaggle_v4.ipynb notebooks/vllm_lora_benchmark_kaggle_v1.ipynb
+git add notebooks/phase3_colab_pilot.ipynb notebooks/phase3_kaggle_cpu_check.ipynb notebooks/phase3_kaggle_pilot.ipynb notebooks/cuda_comparison_kaggle_t4x2_approved_45m.ipynb notebooks/qlora_comparison_kaggle_v4.ipynb notebooks/vllm_lora_benchmark_kaggle_v1.ipynb notebooks/vllm_lora_benchmark_kaggle_v2.ipynb
 git status --short
 git diff --cached --check
 git diff --cached
