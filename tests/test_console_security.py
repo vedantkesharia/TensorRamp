@@ -98,7 +98,7 @@ def test_https_adds_the_secure_attribute_and_other_machines_are_never_an_origin(
     _, name = make_account(world.engine)
     with TestClient(create_console(world.url, origin="https://localhost:3443")) as client:
         answer = client.post("/v1/session/login", json={"username": name, "password": PASSWORD}, headers={"origin": "https://localhost:3443"})
-        assert answer.headers["set-cookie"].startswith("__Secure-tensorramp_session_3443=") and "Secure;" in answer.headers["set-cookie"] + ";"
+        assert answer.headers["set-cookie"].startswith("__Host-tensorramp_session_3443=") and "Path=/;" in answer.headers["set-cookie"] and "Secure;" in answer.headers["set-cookie"] + ";"
     for origin in ("http://example.com:3100", "http://127.0.0.1:3100/x", "http://127.0.0.1", "ftp://127.0.0.1:1", "http://u@127.0.0.1:3100", "http://127.0.0.1.evil:3100"):
         with pytest.raises(ValueError):
             web_origin(origin)

@@ -8,14 +8,14 @@
 |---|---|
 | Sign-in | Works |
 | Prices from the AWS price list | $0.526/h, $0.09576/h, $0.08 per GB-month, $0.005/h; **about $2.70** for 4 hours |
-| Credits | $80.77, Free plan, ends 2027-05-05 |
+| Credits | Enough for this plan; amount and end date are kept in private notes |
 | GPU quota | **0 vCPU, 4 needed** |
 | Account plan | **Free plan**; `g4dn.xlarge` is not on its [list of instance types](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-free-tier-usage.html) |
-| Zones, images, network, leftovers | **Unknown**: an organization policy denies these reads in `us-east-1` |
+| Zones, images, network, leftovers | **Unknown**: this account may not read them in `us-east-1` |
 
 **Approved:** `us-east-2` (first `us-east-1`), one `g4dn.xlarge`, one `m7i-flex.large`, 150 + 30 GB, 4 hours from the first billable resource, $10 at most, ask at $5. No other instance, NAT gateway, load balancer, EKS or Bedrock.
 
-**`us-east-2`, read-only preflight, 22:43 UTC:** EC2, Systems Manager and the needed IAM actions are allowed; same prices; both machine types in three zones; network and images present; nothing left over. **GPU quota is also 0.** The `us-east-1` denial is an explicit deny in a service control policy of the organization. The user then approved `us-east-2`; the tools use it.
+**`us-east-2`, read-only preflight, 22:43 UTC:** EC2, Systems Manager and the needed IAM actions are allowed; same prices; both machine types in three zones; network and images present; nothing left over. **GPU quota is also 0.** The account cannot use `us-east-1`. The user then approved `us-east-2`; the tools use it.
 
 **Rehearsal of the control plane, 22:49–22:54 UTC: passed.** One `m7i-flex.large` with a 16 GB disk and no inbound rule. All 19 checks passed. Enrollment, authenticated requests, revocation, submission and evidence transfer worked with TLS 1.3, with both ends on that one machine. It terminated through its own deadline unit; nothing was left. Estimated cost: about $0.01. **It shows nothing about a GPU or about two machines.**
 

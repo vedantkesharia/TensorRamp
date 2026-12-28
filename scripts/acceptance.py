@@ -26,14 +26,14 @@ DATABASE, ROLE, PROMETHEUS, EXPORTER_PORT = "tensorramp_acceptance", "tensorramp
 REPORT = ROOT / ".local/platform/acceptance-report.json"
 
 
-def command(*arguments, **options):
-    done = subprocess.run(["sh", "scripts/tensorramp.sh", "--environment", "acceptance", *arguments], cwd=ROOT, text=True, timeout=300, **options)
+def command(*arguments, environment="acceptance", **options):
+    done = subprocess.run(["sh", "scripts/tensorramp.sh", "--environment", environment, *arguments], cwd=ROOT, text=True, timeout=300, **options)
     if done.returncode:
         raise SystemExit(f"{arguments[0]} failed")
 
 
-def exists():
-    return PLATFORM.psql(f"SELECT 1 FROM pg_database WHERE datname = '{DATABASE}'") == "1"
+def exists(platform=PLATFORM):
+    return platform.psql(f"SELECT 1 FROM pg_database WHERE datname = '{platform.config['database']}'") == "1"
 
 
 def monitoring():
@@ -45,7 +45,7 @@ def monitoring():
                     check=lambda: local_platform.answers(f"http://127.0.0.1:{EXPORTER_PORT}/metrics"), port=EXPORTER_PORT)
     config = (ROOT / "observability/prometheus/prometheus.yml").read_text()
     for old, new in (("exporter:9464", f"host.docker.internal:{EXPORTER_PORT}"), ("host.docker.internal:8010", f"host.docker.internal:{PLATFORM.config['api']}"),
-                     ("environment: development", "environment: acceptance"), ("_interval: 15s", "_interval: 5s"), ("scrape_timeout: 12s", "scrape_timeout: 5s")):
+                     ("host.docker.internal:9095", f"host.docker.internal:{PLATFORM.config['alerts']}"), ("environment: development", "environment: acceptance"), ("_interval: 15s", "_interval: 5s"), ("scrape_timeout: 12s", "scrape_timeout: 5s")):
         assert old in config, old
         config = config.replace(old, new)
     (folder / "prometheus.yml").write_text(config)
@@ -58,21 +58,24 @@ def monitoring():
                        "-v", f"{ROOT}/observability/prometheus/rules.yml:/etc/prometheus/rules.yml:ro", image)
 
 
-def discard():
-    """Removes the database, roles, container and folder of this environment. All of them exist only for this script."""
-    for name in ("frontend", "console-api", "worker", "publisher", "mlflow", "exporter"):
-        PLATFORM.end(name)
-    subprocess.run(["docker", "stop", PROMETHEUS], capture_output=True)
-    if exists():
-        left = PLATFORM.psql("SELECT coalesce(string_agg(container_id, ' '), '') FROM resource_reservations WHERE state <> 'released' AND container_id IS NOT NULL", DATABASE).split()
+def discard(platform=PLATFORM):
+    """Removes the database, roles, container and folder of this environment. All of them exist only for a trial."""
+    assert platform.name in ("acceptance", "restored")
+    database = platform.config["database"]
+    for name in (*local_platform.SERVICES, "exporter"):
+        platform.end(name)
+    if platform is PLATFORM:
+        subprocess.run(["docker", "stop", PROMETHEUS], capture_output=True)
+    if exists(platform):
+        left = platform.psql("SELECT coalesce(string_agg(container_id, ' '), '') FROM resource_reservations WHERE state <> 'released' AND container_id IS NOT NULL", database).split()
         for container in left:
             subprocess.run(["docker", "rm", "-f", container], capture_output=True)
-        PLATFORM.owner("tensorramp.database_roles", "remove")
-        if PLATFORM.psql(f"SELECT 1 FROM pg_roles WHERE rolname = '{ROLE}'") == "1":
-            monitoring_role.remove(local_platform.CONTAINER, DATABASE, ROLE, PLATFORM.home / "monitoring", False)
-        PLATFORM.psql(f"DROP DATABASE {DATABASE}")
-    if PLATFORM.home.exists():
-        shutil.rmtree(PLATFORM.home)
+        platform.owner("tensorramp.database_roles", "remove")
+        if platform is PLATFORM and platform.psql(f"SELECT 1 FROM pg_roles WHERE rolname = '{ROLE}'") == "1":
+            monitoring_role.remove(local_platform.CONTAINER, database, ROLE, platform.home / "monitoring", False)
+        platform.psql(f"DROP DATABASE {database}")
+    if platform.home.exists():
+        shutil.rmtree(platform.home)
 
 
 def main():

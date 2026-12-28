@@ -1,10 +1,11 @@
 """Runs the real CUDA worker entry point on the CPU, with the few torch functions that need a GPU replaced. SIMULATED."""
 import os
+import sys
 from types import SimpleNamespace
 
 import torch
 
-UUID, TOTAL = os.environ["SIMULATED_VISIBLE_GPU"], 15360 * 1024**2
+UUID, TOTAL = os.environ.get("SIMULATED_VISIBLE_GPU") or os.environ["CUDA_VISIBLE_DEVICES"], 15360 * 1024**2
 torch.version.cuda = "12.8"
 torch.backends.cudnn.version = lambda: 90100
 for name, value in dict(
@@ -26,6 +27,9 @@ torch.tensor = lambda *args, **options: make(*args, **on_cpu(options))
 torch.nn.Module.to = lambda self, *args, **options: move(self, *args, **on_cpu(options))
 torch.autocast = lambda device_type, **options: autocast("cpu", **options)
 
-from tensorramp_ml.cuda_worker import main  # noqa: E402
+if sys.argv[1:2] == ["probe"]:
+    from tensorramp_ml.cuda_fixture_check import main  # noqa: E402
+else:
+    from tensorramp_ml.cuda_worker import main  # noqa: E402
 
 main()

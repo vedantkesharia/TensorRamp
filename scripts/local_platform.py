@@ -6,12 +6,18 @@ worker                offer processor cores and memory of this machine, start th
 start                 all services in the right order, each checked before the next
 status                what runs, what does not, and what to do about it
 stop                  all services in the reverse order; jobs, checkpoints and settings stay
-backup                a private copy of the database
+https                 open the console over HTTPS, with a certificate of an authority of its own
+alerts                what the local alert receiver was told
+backup                a complete private copy: database, checkpoints, evidence, MLflow, settings
+check-backup          compare every file of a backup with its manifest
+restore               a backup into an empty environment; it replaces nothing
+restore-secrets       decrypt the passwords and keys of a backup into a new private folder
 
 It downloads nothing, creates no default password, never replaces a password or setting, never deletes a volume and starts no GPU job.
 Guide: docs/LOCAL_DEVELOPMENT.md
 """
 import argparse
+import getpass
 import hashlib
 import json
 import os
@@ -19,6 +25,7 @@ import secrets
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -34,9 +41,12 @@ WORKER_IMAGE = "tensorramp-cpu-worker:managed-llm-fixture-v3"
 GIB = 1024**3
 # development is the platform for daily use. acceptance is a second, isolated one for scripts/acceptance.py; it brings its own monitoring.
 ENVIRONMENTS = {
-    "development": {"database": "tensorramp_dev", "api": 8010, "web": 3100, "mlflow": 5105, "prometheus": 9090, "grafana": 3000, "tracking": ".local/mlflow", "compose": True},
-    "acceptance": {"database": "tensorramp_acceptance", "api": 8020, "web": 3120, "mlflow": 5120, "prometheus": 9120, "grafana": 3000,
-                   "tracking": ".local/platform/acceptance/mlflow", "compose": False}}
+    "development": {"database": "tensorramp_dev", "api": 8010, "web": 3100, "mlflow": 5105, "prometheus": 9090, "grafana": 3000, "alerts": 9095, "tracking": ".local/mlflow", "compose": True},
+    "acceptance": {"database": "tensorramp_acceptance", "api": 8020, "web": 3120, "mlflow": 5120, "prometheus": 9120, "grafana": 3000, "alerts": 9125,
+                   "tracking": ".local/platform/acceptance/mlflow", "compose": False},
+    # the empty place into which a backup is restored to look at it, or to take over
+    "restored": {"database": "tensorramp_restored", "api": 8030, "web": 3130, "mlflow": 5130, "prometheus": 9130, "grafana": 3000, "alerts": 9135,
+                 "tracking": ".local/platform/restored/mlflow", "compose": False}}
 
 
 class Problem(Exception):
@@ -51,9 +61,10 @@ def run(*command, check=True, timeout=300, **options):
     return done
 
 
-def answers(url):
+def answers(url, host=None):
     try:
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=2):
+        request = urllib.request.Request(url, headers={"Host": host} if host else {})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=2):
             return True
     except (OSError, ValueError):
         return False
@@ -63,6 +74,9 @@ def private(path, text):
     """Write a new private file. An existing one is never replaced."""
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
         stream.write(text)
+
+
+SERVICES = ("https", "frontend", "console-api", "worker", "publisher", "mlflow", "alerts")  # in the order in which they end
 
 
 class Platform:
@@ -220,6 +234,38 @@ class Platform:
     def url(self, name, path=""):
         return f"http://127.0.0.1:{self.config[name]}{path}"
 
+    def https(self):
+        """{"name", "port", "address", "private_network", "own"} if the console is used over HTTPS."""
+        path = self.home / "https.json"
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def web_host(self):
+        settings = self.https()
+        return settings["name"] + ("" if settings["port"] == 443 else f":{settings['port']}") if settings else None
+
+    def origin(self):
+        return f"https://{self.web_host()}" if self.https() else self.url("web")
+
+    def web_answers(self, path="/api/console/v1/session"):
+        """Behind HTTPS the frontend answers only to the public name, so that nobody can use it without the edge."""
+        return answers(self.url("web", path), self.web_host())
+
+    def edge_answers(self):
+        """Whether our own edge answers there: it must show exactly the certificate it was given."""
+        settings = self.https()
+        content = (self.home / "tls/server.pem").read_text()
+        start, end = content.index("-----BEGIN CERTIFICATE"), content.index("-----END CERTIFICATE-----") + len("-----END CERTIFICATE-----")
+        try:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.check_hostname, context.verify_mode = False, ssl.CERT_NONE  # replaced by the comparison below, which is stricter
+            with socket.create_connection((settings["address"], settings["port"]), timeout=2) as plain, context.wrap_socket(plain, server_hostname=settings["name"]) as stream:
+                if stream.getpeercert(binary_form=True) != ssl.PEM_cert_to_DER_cert(content[start:end]):
+                    return False
+                stream.sendall(f"GET /api/console/v1/session HTTP/1.1\r\nHost: {self.web_host()}\r\nConnection: close\r\n\r\n".encode())
+                return stream.recv(12).startswith(b"HTTP/1.1 200")
+        except OSError:
+            return False
+
     def worker_settings(self):
         path = self.home / "worker.json"
         return json.loads(path.read_text()) if path.exists() else None
@@ -240,7 +286,7 @@ class Platform:
 
     def start_api(self):
         roles = {f"TENSORRAMP_CONSOLE_{name}_DATABASE_URL": self.role_url(f"console_{name.lower()}") for name in ("READ", "AUTH", "CHANGES")}
-        return self.launch("console-api", [sys.executable, "-m", "tensorramp.console_api", "--port", self.config["api"], "--environment", self.name, "--origin", self.url("web")],
+        return self.launch("console-api", [sys.executable, "-m", "tensorramp.console_api", "--port", self.config["api"], "--environment", self.name, "--origin", self.origin()],
                            self.environment(**roles, **{f"TENSORRAMP_CONSOLE_{name.upper()}_URL": self.url(name) for name in ("mlflow", "prometheus", "grafana")}),
                            check=lambda: answers(self.url("api", "/health")), port=self.config["api"])
 
@@ -249,8 +295,23 @@ class Platform:
         if not node or not (ROOT / "frontend/.next/BUILD_ID").exists():
             raise Problem("The frontend is not built. Run: sh scripts/tensorramp.sh setup")
         return self.launch("frontend", [node, "node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", self.config["web"]],
-                           self.environment(TENSORRAMP_CONSOLE_API=self.url("api"), NEXT_TELEMETRY_DISABLED=1),
-                           check=lambda: answers(self.url("web", "/api/console/v1/session")), port=self.config["web"], cwd=ROOT / "frontend")
+                           self.environment(TENSORRAMP_CONSOLE_API=self.url("api"), NEXT_TELEMETRY_DISABLED=1, **({"TENSORRAMP_PUBLIC_ORIGIN": self.origin()} if self.https() else {})),
+                           check=self.web_answers, port=self.config["web"], cwd=ROOT / "frontend")
+
+    def start_edge(self):
+        settings = self.https()
+        if settings is None:
+            return "not set up, the console uses http on this machine"
+        if not settings["own"]:
+            from tensorramp import console_tls
+            console_tls.ensure(self.home / "tls", settings["name"])  # renews in time
+        return self.launch("https", [shutil.which("node"), "server/edge.ts", "--name", settings["name"], "--port", settings["port"], "--address", settings["address"], "--upstream", self.url("web"),
+                                     "--identity", self.home / "tls/server.pem", *(["--private-network"] if settings["private_network"] else [])],
+                           self.environment(), check=self.edge_answers, cwd=ROOT / "frontend", seconds=20)
+
+    def start_alerts(self):
+        return self.launch("alerts", [sys.executable, "-m", "tensorramp.alert_receiver", "serve", "--port", self.config["alerts"], "--prometheus", self.url("prometheus"),
+                                      "--directory", self.folder("alerts")], self.environment(), check=lambda: answers(self.url("alerts", "/-/ready")), port=self.config["alerts"], seconds=20)
 
     def start_worker(self):
         """The scheduler of the pool and the supervisor of its containers are one service."""
@@ -381,14 +442,14 @@ def start(platform, options):
     current, head = platform.revision()
     if current != head:
         raise Problem(f"The database has revision {current}, this version needs {head}. Run setup first; it makes a backup.")
-    steps = [("monitoring", platform.start_monitoring), ("mlflow", platform.start_mlflow), ("publisher", platform.start_publisher), ("console-api", platform.start_api),
-             ("frontend", platform.start_web), ("worker", platform.start_worker)]
-    skipped = {name for name, left_out in (("monitoring", options.without_monitoring), ("worker", options.without_worker)) if left_out}
+    steps = [("alerts", platform.start_alerts), ("monitoring", platform.start_monitoring), ("mlflow", platform.start_mlflow), ("publisher", platform.start_publisher), ("console-api", platform.start_api),
+             ("frontend", platform.start_web), ("https", platform.start_edge), ("worker", platform.start_worker)]
+    skipped = {name for name, left_out in (("monitoring", options.without_monitoring), ("alerts", options.without_monitoring), ("worker", options.without_worker)) if left_out}
     for name, action in steps:
         say(name, "left out" if name in skipped else action())
     if platform.worker_settings() is None:
         say("", "Offer capacity of this machine with: sh scripts/tensorramp.sh worker --name \"Local CPU\" --cpu 2 --memory-gib 2")
-    print(f"\nConsole: {platform.url('web')}/console")
+    print(f"\nConsole: {platform.origin()}/console")
 
 
 def stop(platform, options):
@@ -399,7 +460,7 @@ def stop(platform, options):
             say("", f"{active} running jobs will continue from their last checkpoint after the next start.")
     except Problem:
         pass  # the database is stopped already
-    for name in ("frontend", "console-api", "worker", "publisher", "mlflow"):
+    for name in SERVICES:
         say(name, platform.end(name))
     if platform.config["compose"] and not options.keep_database:
         platform.compose("stop")
@@ -425,9 +486,13 @@ def status(platform, options):
     if platform.config["compose"]:
         for name, up in platform.monitoring().items():
             found[name] = (up, platform.url(name) if up else "no answer")
-    for name, address in (("mlflow", platform.url("mlflow", "/health")), ("console-api", platform.url("api", "/health")), ("frontend", platform.url("web", "/login"))):
-        up = bool(platform.running(name)) and answers(address)
+    for name, address in (("mlflow", platform.url("mlflow", "/health")), ("console-api", platform.url("api", "/health")), ("frontend", platform.url("web", "/login")),
+                          ("alerts", platform.url("alerts", "/-/ready"))):
+        up = bool(platform.running(name)) and answers(address, platform.web_host() if name == "frontend" else None)
         found[name] = (up, address.rsplit("/", 1)[0] if up else "not running" if not platform.running(name) else "runs but does not answer")
+    if platform.https():
+        up = bool(platform.running("https")) and platform.edge_answers()
+        found["https"] = (up, platform.origin() if up else "not running")
     found["publisher"] = (bool(platform.running("publisher")), "" if platform.running("publisher") else "not running, results wait")
     settings = platform.worker_settings()
     if settings is None:
@@ -474,7 +539,161 @@ def worker(platform, options):
     say("capacity", f"{options.cpu:g} cores and {options.memory_gib:g} GiB of this machine")
     say("worker", platform.start_worker())
     say("check", platform.owner("tensorramp.console_admin", "check-target", "--group-id", group, "--name", options.name, timeout=180).stdout.strip())
-    print(f"\nAn administrator now approves \"{options.name}\" at {platform.url('web')}/console/management?view=targets")
+    print(f"\nAn administrator now approves \"{options.name}\" at {platform.origin()}/console/management?view=targets")
+
+
+def https(platform, options):
+    """The console over HTTPS. It changes what this platform serves, never what this machine or a browser trusts."""
+    path = platform.home / "https.json"
+    running = [name for name in ("https", "frontend", "console-api") if platform.running(name)]
+    if options.off:
+        settings = None
+    else:
+        from tensorramp import console_tls, pki
+        from tensorramp.remote_server import check_exposure
+        try:
+            check_exposure(options.address, options.private_network)
+            console_tls.host_name(options.name)
+            if not 1 <= options.port <= 65535:
+                raise ValueError("The port must be between 1 and 65535")
+            if options.certificate:
+                content = console_tls.own(options.certificate.read_bytes(), options.name)
+                platform.folder("tls")
+                pki.write_private(platform.home / "tls/server.pem", content)
+                found, done = console_tls.certificate(content), "yours"
+            else:
+                found, done = console_tls.ensure(platform.home / "tls", options.name)
+        except (ValueError, OSError) as error:
+            raise Problem(str(error))
+        settings = {"name": options.name, "port": options.port, "address": options.address, "private_network": options.private_network, "own": bool(options.certificate)}
+        say("certificate", f"{done}, for {options.name}, until {found.not_valid_after_utc:%Y-%m-%d}")
+    for name in running:
+        platform.end(name)
+    if settings:
+        temporary = platform.home / "https.json.new"
+        temporary.write_text(json.dumps(settings, indent=1) + "\n")
+        temporary.replace(path)
+    else:
+        path.unlink(missing_ok=True)
+    if running:
+        for name, action in (("console-api", platform.start_api), ("frontend", platform.start_web), ("https", platform.start_edge)):
+            say(name, action())
+    print(f"\nConsole: {platform.origin()}/console. Everybody has to sign in again, because the cookie belongs to the address.")
+    if settings and not options.certificate:
+        print(f"A browser warns until it trusts {(platform.home / 'tls/ca.pem').relative_to(ROOT)}. Whether to trust it is your decision; it can only vouch for {options.name}.")
+
+
+def mlflow_version():
+    done = run(ROOT / ".local/mlflow-venv/bin/python", "-c", "from importlib.metadata import version; print(version('mlflow'))", check=False) if (ROOT / ".local/mlflow-venv/bin/python").exists() else None
+    return done.stdout.strip() if done and done.returncode == 0 else None
+
+
+def passphrase(options, again):
+    if options.passphrase_stdin:
+        return sys.stdin.readline().rstrip("\n")
+    value = getpass.getpass("Passphrase for the secrets (at least 12 characters): ")
+    if again and getpass.getpass("Again: ") != value:
+        raise Problem("The two passphrases differ")
+    return value
+
+
+def backup(platform, options):
+    import platform_recovery as recovery
+    platform.start_database()
+    if options.database_only:
+        print(platform.backup().relative_to(ROOT))
+        return
+    target = options.output.resolve() if options.output else ROOT / ".local/backups" / f"platform-{platform.name}-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}"
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    files = {".env": ROOT / ".env", **{f"{folder}/{path.name}": path for folder in ("credentials", "tls") for path in sorted((platform.home / folder).glob("*"))}}
+    if platform.config["compose"]:
+        files.update({f"observability/{path.name}": path for path in (ROOT / ".local/observability").glob("*") if path.name in ("tensorramp_monitor-url", "grafana-admin-password")})
+    for folder in options.secret_folder or ():
+        if not folder.is_dir():
+            raise Problem(f"{folder} is not a folder")
+        files.update({f"{folder.name}/{path.name}": path for path in sorted(folder.iterdir())})
+    word = None if options.without_secrets else passphrase(options, True)
+    manifest = recovery.back_up(url=platform.owner_url(), container=CONTAINER, owner=OWNER, target=target, root=ROOT, tracking=platform.tracking, environment=platform.name,
+                                settings=[platform.home / name for name in ("worker.json", "https.json")], secret_files=sorted(files.items()), passphrase=word,
+                                evidence=not options.without_evidence, mlflow_version=mlflow_version())
+    say("backup", str(target.relative_to(ROOT) if ROOT in target.parents else target))
+    say("content", f"{sum(rows for rows, _ in manifest['database']['tables'].values())} rows, {len(manifest['files'])} files, {sum(size for size, _ in manifest['files'].values()) / 1e6:.1f} MB, {manifest['seconds']} s")
+    if manifest["left_out"]:
+        say("left out", f"{len(manifest['left_out'])} registered evidence files")
+    say("secrets", "encrypted with your passphrase; without it nobody can read them" if word else "NOT included: " + ", ".join(manifest["secrets"]["names"]))
+    say("manifest", recovery.digest(target / "manifest.json"))
+    print("\nKeep the last line in another place: it proves later that the backup was not changed.")
+
+
+def check_backup(platform, options):
+    import platform_recovery as recovery
+    manifest = recovery.check(options.backup.resolve(), options.manifest)
+    say("backup", f"of {manifest['environment']}, {manifest['created_at']}, revision {manifest['database']['revision']}")
+    say("files", f"{len(manifest['files'])} are complete and unchanged")
+
+
+def restore(platform, options):
+    """Always an empty environment. Without --take-over the original may go on; the restored platform then runs no jobs."""
+    import platform_recovery as recovery
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+    source = options.backup.resolve()
+    manifest = recovery.check(source, options.manifest)
+    platform.start_database()
+    original = manifest["environment"]
+    if options.take_over and original in ENVIRONMENTS and original != platform.name and Platform(original).running("worker"):
+        raise Problem(f"The worker of {original} still runs. Two platforms must never manage the same jobs. Stop it first.")
+    config = Config(str(ROOT / "alembic.ini"))
+    config.set_main_option("script_location", str(ROOT / "migrations"))
+    scripts = ScriptDirectory.from_config(config)
+    found = recovery.restore(source, url=platform.owner_url(), container=CONTAINER, owner=OWNER, home=platform.home, tracking=platform.tracking, head=scripts.get_current_head(),
+                             known_revisions={script.revision for script in scripts.walk_revisions()}, mlflow_version=mlflow_version(), keep_workers=options.keep_remote_workers, expected=options.manifest)
+    say("backup", f"of {found['from_environment']}, {found['backup_of']}")
+    say("database", f"{platform.config['database']}, every table as in the backup")
+    if found["migrate"]:
+        platform.owner("alembic", "upgrade", "head")
+        say("migrations", f"{manifest['database']['revision']} to {scripts.get_current_head()}")
+    say("roles", platform.owner("tensorramp.database_roles", "apply", "--directory", platform.folder("credentials")).stdout.strip().splitlines()[0])
+    for name in ("store", "staging", "worker-logs", "logs", "run", "tmp"):
+        platform.folder(name)
+    platform.owner("tensorramp.remote_admin", "register-store", "--store", platform.home / "store")
+    compared, problems = recovery.verify(platform.owner_url())
+    say("files", f"{compared} registered files compared, {len(problems)} differ or are missing" + (f" ({found['left_out']} were left out of the backup)" if found["left_out"] else ""))
+    say("sign-in", f"{found['sessions_ended']} sessions ended. Accounts have the passwords, roles and locks of {found['backup_of']}; repeat later changes")
+    if not options.keep_remote_workers:
+        say("workers", f"{found['worker_identities_revoked']} remote workers need a new invitation")
+    saved = source / "settings/worker.json"
+    if options.take_over and saved.exists():
+        settings = json.loads(saved.read_text())
+        here = run("docker", "info", "--format", "{{.ID}}").stdout.strip()
+        if found["daemons"] and here not in found["daemons"]:
+            say("worker", "this is another machine: offer its capacity with the command worker. Jobs that were running on the old one stay held, because their end cannot be proven")
+        else:
+            busy = [name for name in found["held_containers"] if run("docker", "inspect", "-f", "{{.State.Running}}", name, check=False).stdout.strip() == "true"]
+            if busy:
+                raise Problem(f"{len(busy)} containers of the original platform still run. The data is restored, but without a worker. Stop the original for good, then use the command worker.")
+            private(platform.home / "worker.json", json.dumps(settings, indent=1) + "\n")
+            say("worker", f"\"{settings['name']}\" continues here, with {len(found['held_containers'])} interrupted executions to clear up")
+    elif saved.exists():
+        say("worker", "not taken over; this platform is for looking at the data. The original keeps its jobs")
+    say("seconds", ", ".join(f"{name} {value}" for name, value in found["seconds"].items()))
+    if problems and not found["left_out"]:
+        raise Problem("Restored, but these registered files are not as recorded: " + ", ".join(problems[:10]))
+    print(f"\nNext: sh scripts/tensorramp.sh{'' if platform.name == 'development' else ' --environment ' + platform.name} start")
+
+
+def restore_secrets(platform, options):
+    import platform_recovery as recovery
+    recovery.check(options.backup.resolve(), options.manifest)
+    if options.to.exists():
+        raise Problem("The folder exists already")
+    names = recovery.restore_secrets(options.backup.resolve(), passphrase(options, False), options.to.resolve())
+    say("secrets", f"{len(names)} files in {options.to}: {', '.join(names)}")
+
+
+def alerts(platform, options):
+    from tensorramp import alert_receiver
+    alert_receiver.show(platform.home / "alerts")
 
 
 def administrator(platform, options):
@@ -493,7 +712,30 @@ def main(argv=None):
     begin.add_argument("--without-worker", action="store_true")
     commands.add_parser("stop").add_argument("--keep-database", action="store_true", help="leave the database and the monitoring running")
     commands.add_parser("status").add_argument("--json", action="store_true")
-    commands.add_parser("backup")
+    secure = commands.add_parser("https")
+    secure.add_argument("--name", default="localhost", help="the name or private address people type into the browser")
+    secure.add_argument("--port", type=int, default=3443)
+    secure.add_argument("--address", default="127.0.0.1", help="where it listens; another machine reaches it only with a private address and --private-network")
+    secure.add_argument("--private-network", action="store_true")
+    secure.add_argument("--certificate", type=Path, help="your own certificate, chain and key in one PEM file")
+    secure.add_argument("--off", action="store_true", help="back to http on this machine")
+    commands.add_parser("alerts")
+    save = commands.add_parser("backup")
+    save.add_argument("--output", type=Path, help="a new folder, for example on another disk")
+    save.add_argument("--database-only", action="store_true")
+    save.add_argument("--without-evidence", action="store_true", help="leave out the registered result files")
+    save.add_argument("--without-secrets", action="store_true", help="leave out passwords and keys")
+    save.add_argument("--secret-folder", type=Path, action="append", help="a further folder with keys, for example the authority of remote workers")
+    back = commands.add_parser("restore")
+    back.add_argument("--take-over", action="store_true", help="continue the jobs of the original, which must never run again")
+    back.add_argument("--keep-remote-workers", action="store_true", help="only if no worker was revoked since the backup")
+    unlock = commands.add_parser("restore-secrets")
+    unlock.add_argument("--to", type=Path, required=True)
+    for command in (back, unlock, commands.add_parser("check-backup")):
+        command.add_argument("backup", type=Path)
+        command.add_argument("--manifest", help="the SHA-256 that was printed with the backup")
+    for command in (save, unlock):
+        command.add_argument("--passphrase-stdin", action="store_true")
     for name in ("create-administrator", "reset-password"):
         person = commands.add_parser(name)
         person.add_argument("--username", required=True)
@@ -509,13 +751,12 @@ def main(argv=None):
     os.umask(0o077)
     platform = Platform(options.environment)
     try:
-        if options.command == "backup":
-            platform.start_database()
-            print(platform.backup().relative_to(ROOT))
-            return 0
-        action = {"setup": setup, "start": start, "stop": stop, "status": status, "worker": worker}.get(options.command, administrator)
+        action = {"setup": setup, "start": start, "stop": stop, "status": status, "worker": worker, "https": https, "alerts": alerts, "backup": backup,
+                  "check-backup": check_backup, "restore": restore, "restore-secrets": restore_secrets}.get(options.command, administrator)
         return action(platform, options) or 0
-    except Problem as problem:
+    except Exception as problem:
+        if not isinstance(problem, Problem) and type(problem).__name__ != "RecoveryError":
+            raise
         print(f"\n{problem}", file=sys.stderr)
         return 1
 

@@ -34,6 +34,8 @@ Migration 0030 adds the minimal pair row. Development is at 0030 without schema 
 
 **Completed locally (2026-12-28) — preparation of the first GPU session:** offline rehearsal, faults fixed, runbook, acceptance checklist, and the six GPU steps grouped into three sessions (`GPU_ROADMAP.md`).
 
+**Completed (2026-12-28) — free Kaggle check of the worker's FP16 job, run by the user:** passed, resumed run equal bit by bit. Not a managed run. See `CUDA_FIXTURE_EVIDENCE.md`.
+
 **Waiting for the GPU quota — first AWS GPU validation:** one session, one T4, at most 4 hours and $10. Commands: `AWS_GPU_RUNBOOK.md`; design: `AWS_GPU_VALIDATION_PLAN.md`. **Control plane rehearsed in AWS; the GPU part waits for the GPU quota.** Afterwards, each separately approved: pretrained LoRA on a managed GPU and one GPU node on Kubernetes (`KUBERNETES_PLAN.md`).
 
 *Before this, the milestone read:* CUDA worker preparation: native CUDA worker discovery, physical GPU isolation, GPU-aware execution and trustworthy device termination and reclamation. **Not approved, not started.** A real GPU test and any network exposure need their own approval. Later, in this order: authenticated remote GPU execution, native CUDA worker verification, Kubernetes, AWS deployment and the frontend. Managed CUDA remains disabled until encrypted communication, secure credential delivery, complete authorization, exclusive physical-device isolation and independent runtime termination/reclamation are verified. No scheduler simulation expansion is planned.

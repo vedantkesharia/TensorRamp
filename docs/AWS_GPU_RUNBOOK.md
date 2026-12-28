@@ -12,6 +12,7 @@
 | Paid account plan. The Free plan has no GPU machines | You | `preflight` no longer names it |
 | Budget alarms at $5 and $10; a phone alarm for 3 h | You | Set |
 | Approval of this session: machines, 4 h, $10, about 4 GB of packages on the worker, copying uncommitted source | You | Written in the chat that day |
+| Kaggle check of the same job | You | **Done on 2026-12-28: `passed`** (`CUDA_FIXTURE_EVIDENCE.md`). Repeat only if the job, packages or training code change |
 | Tests and offline rehearsal on the final source | Agent | Both pass, same day |
 
 ## Shortcuts
@@ -50,7 +51,7 @@ Times count from the first `create`. The rehearsal in AWS took 5 minutes for all
 | 2.2 | `$T push gpu`; `$T run gpu "$W inspect"` | Tesla T4, **CUDA 12.8 or newer**, cgroup 2, over 40 GB free |
 | 2.3 | `$T run gpu "$W install"` | `installed` |
 | 2.4 | `$T run gpu "$V $GPUV host --output $E"` | `passed: true`. **Physical discovery.** Do this before the long build |
-| 2.5 | `$T run --timeout 2700 gpu "$W build"` in a second terminal | `sha256:…`, the image ID. Duration unknown; 15 to 30 minutes expected |
+| 2.5 | `$T run --timeout 2700 gpu "$W build"` in a second terminal | `sha256:…`, the image ID. 10 to 20 minutes expected: the packages alone took 152 s on Kaggle, Docker also downloads the base image and writes the layers |
 | 2.6 | Meanwhile step 3 | |
 | 2.7 | `$T run gpu "$V $GPUV isolation --image-id $IMAGE --gpu $GPU --output $E"` | `passed: true`. **UUID, isolation, forced stop, release.** Otherwise stop |
 
@@ -94,6 +95,8 @@ $T run control "$C operate $GPUV submit --group-id $GROUP --tenant-id $TENANT"  
 $T run control "$C operate deploy/aws/control.py state"                            # repeat until the wanted state
 ```
 
+**The jobs are short.** Training takes a third of a second; only the 5 s pause after each checkpoint makes a job last about 70 s. From checkpoint 2 about 50 s remain for a drill, so **have its command ready before you submit**. If a drill comes too late, submit again.
+
 **After each one, save:** `$T run control "$C operate $GPUV evidence --job-id JOB --output $E"` and `… deploy/aws/control.py timeline --job JOB`.
 
 | | Drill | Command on the worker, after checkpoint 2 | Must show |
@@ -105,8 +108,8 @@ $T run control "$C operate deploy/aws/control.py state"                         
 | 4.5 | Foreign process | `docker run -d --name foreign --network none --gpus device=$GPU $IMAGE python -c "import torch,time;x=torch.ones(1,device='cuda');time.sleep(900)"`; after the job has ended: `docker rm -f foreign` | Result accepted, GPU `quarantined` until the foreign container is gone, then released. The agent never touched it |
 | 4.6 | Second job | Submit two at once | One waits. This shows the one slot of the group, not more; exclusive use of the GPU is shown in 2.7 |
 | 4.7 | Old token | `control.py authority --job JOB` of 4.2, then on the worker `probe.py stale --server https://$A:9443 --authority 'JSON'` | Every operation refused |
-| 4.8 | Comparison | `control.py compare --job REFERENCE --other JOB` for 4.2 to 4.4 | Same data order; loss and adapter compared. **Equal bits are not promised on a GPU**; record what is seen |
-| 4.9 | Monitoring | On the control plane as root: `cd /opt/tensorramp/src; PYTHONPATH=backend:ml /opt/tensorramp/venv/bin/python deploy/aws/control.py observe --private /srv/tensorramp > $E/observe.json`, once during a job and once at the end | GPU metrics in Prometheus and through Grafana, runs in MLflow |
+| 4.8 | Comparison | `control.py compare --job REFERENCE --other JOB` for 4.2 to 4.4 | Same data order. **On a Kaggle T4 this job was equal bit by bit**, also after a kill. Expect the same here. A difference does not stop the session, but it must be explained |
+| 4.9 | Monitoring | On the control plane as root: `cd /opt/tensorramp/src; PYTHONPATH=backend:ml /opt/tensorramp/venv/bin/python deploy/aws/control.py observe --private /srv/tensorramp > $E/observe.json`, once during a job and once at the end | GPU metrics in Prometheus and through Grafana, runs in MLflow. **Expect almost no GPU load and about 170 MB of memory**; the job is too small for more, that is no fault |
 
 **If time is short, this order counts:** 4.1, 4.2, 4.7, 4.9, 4.4, 4.5, 4.3, 4.8, 4.6.
 
@@ -156,7 +159,7 @@ $T run control "$C operate deploy/aws/control.py state"                         
 | Isolation fails, a GPU is released without a record, a result is accepted twice, an old token is accepted | **Stop everything.** Evidence, teardown |
 | `inspect` shows CUDA below 12.8, or `host` fails | Teardown. Do not replace the driver |
 | The build fails | Read the log. One second try only for a network error |
-| FP16 overflow | Record it; it is a result. Continue with nothing that needs a trained job; repair at home |
+| FP16 overflow | Not expected after the Kaggle run, so look for a difference in packages, driver or image first. Record it; repair at home |
 | GPU stays quarantined | Do not release it by hand. Evidence, teardown |
 | Systems Manager is not reachable | No SSH. Teardown |
 | `status` shows $5, or an unknown resource appears | Teardown, ask |
@@ -182,7 +185,20 @@ $T run control "$C operate deploy/aws/control.py state"                         
 |---|---|
 | GPU request and isolation check | Real Docker 29, container created and inspected, never started |
 | GPU claim, training, crash, resume, release, foreign process under the restricted scheduler role | Real server and agent, **simulated GPU**; 2 passed, no statement refused |
-| FP16 loss scaling of the exact job | **Simulated on the CPU:** largest gradient is a fifth of the limit |
+| The exact job in FP16 with the exact packages, killed and resumed | **Real T4 on Kaggle, by hand:** passed (`CUDA_FIXTURE_EVIDENCE.md`) |
 | Control plane checks | 18 of 19; the last asks for Python 3.12, the local image has 3.11 |
 
-**Still open until the session:** whether the 69 packages install on x86 Linux; how long the build takes; the driver's real output on this machine image; systemd with the new units; real FP16.
+## Remaining risks, largest first
+
+| Risk | Found at | If it happens |
+|---|---|---|
+| Quota or paid plan missing | 1.2 | Nothing has cost anything |
+| **The agent cannot see GPU processes or match them to the container.** Proof of release depends on it; tested only with invented process lists | 2.7 | Stop. About $0.70 spent by then |
+| NVIDIA runtime together with our limits: read-only, no network, no privileges, other user, 8 GiB of memory | 2.7 | Stop |
+| Docker build on x86: base image, image size, time | 2.5 | One second try for a network error |
+| `nvidia-smi` of driver 595 differs from what was seen (580) | 2.4 | Stop before the build; about $0.20 |
+| systemd units of worker and publisher never ran on a real machine | 1.6, 3 | Read the log; repair at home if it is not obvious |
+| First start of a container from a cold disk is slow | 4.1 | The agent waits 120 s for the first message, then 5 s between messages. Kaggle: at most 0.8 s |
+| First TLS connection between two machines | 3 | Check the security group with `$T status`; no SSH |
+
+**Step 2.7 decides.** If isolation passes, the rest is managed behaviour that was rehearsed with simulated GPUs.

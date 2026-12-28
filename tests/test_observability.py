@@ -763,7 +763,7 @@ def series_names():
 def check_expression(expression):
     known = series_names()
     used = METRIC.findall(expression)
-    assert used or "up{" in expression or "ALERTS" in expression or "tensorramp:" in expression, expression
+    assert used or "up{" in expression or "prometheus_notifications_errors_total" in expression or "ALERTS" in expression or "tensorramp:" in expression, expression
     assert set(used) <= set(known), expression
     for name, matchers in re.findall(r"\b(tensorramp_[a-z_]+)\{([^}]*)\}", expression):
         for label, how, wanted in re.findall(r'(\w+)(=~|!=|=)"([^"]*)"', matchers):
@@ -783,7 +783,7 @@ def check_expression(expression):
 
 def test_alert_rules_are_complete_and_use_existing_series():
     names = [rule.get("alert") or rule["record"] for group in RULES["groups"] for rule in group["rules"]]
-    assert len(names) == len(set(names)) and len(ALERTS) == 24
+    assert len(names) == len(set(names)) and len(ALERTS) == 26
     for name, rule in ALERTS.items():
         check_expression(rule["expr"])
         assert set(rule) <= {"alert", "expr", "for", "labels", "annotations"}
@@ -801,7 +801,9 @@ def test_conditions_only_claim_what_one_snapshot_can_show():
 
 def test_prometheus_is_local_and_collects_only_known_services():
     config = yaml.safe_load((ROOT / "observability/prometheus/prometheus.yml").read_text())
-    assert set(config) == {"global", "rule_files", "scrape_configs"}  # no remote_write, no alertmanager
+    assert set(config) == {"global", "rule_files", "scrape_configs", "alerting"}  # no remote_write
+    receiver, = config["alerting"]["alertmanagers"]
+    assert receiver == {"api_version": "v2", "static_configs": [{"targets": ["host.docker.internal:9095"]}]}  # this machine only
     targets = {target for job in config["scrape_configs"] for entry in job.get("static_configs", ()) for target in entry["targets"]}
     assert targets == {"exporter:9464", "localhost:9090", "host.docker.internal:8010"}
     listed, = [entry["files"] for job in config["scrape_configs"] for entry in job.get("file_sd_configs", ())]

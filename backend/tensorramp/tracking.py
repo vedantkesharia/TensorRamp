@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from time import perf_counter
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit, urlunsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from sqlalchemy import and_, func, or_, select
@@ -434,6 +434,15 @@ def validate_tracking_uri(uri):
     return urlunsplit((parsed.scheme, parsed.netloc, base_path, "", ""))
 
 
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+# The address was checked to be this machine. A proxy from the environment or a redirect would lead somewhere else.
+_opener = build_opener(ProxyHandler({}), _NoRedirect())
+
+
 class MLflowRESTClient:
     def __init__(self, tracking_uri, *, timeout=5):
         self.base = validate_tracking_uri(tracking_uri)
@@ -453,7 +462,7 @@ class MLflowRESTClient:
             headers={"Accept": "application/json", "Content-Type": "application/json"},
         )
         try:
-            with urlopen(request, timeout=self.timeout) as response:
+            with _opener.open(request, timeout=self.timeout) as response:
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
                 if len(raw) > MAX_RESPONSE_BYTES:
                     raise TrackingError("tracking-response-too-large", retryable=False)

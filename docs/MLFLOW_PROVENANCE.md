@@ -2,6 +2,12 @@
 
 The development MLflow (`.local/mlflow`) holds **29 runs from 19 delivery records**. PostgreSQL is the authority; MLflow holds copies of metrics and parameters, no files. 28 runs are results of manual experiments. **One is a test record, not a result** (experiment 1). "Finished" in MLflow means that the record is complete; whether the run was interrupted is in the result.
 
+**Counting rule.** Genuine: 28 runs, that is 18 training results and the 10 runs of one vLLM benchmark. **Never count the test record** in a benchmark, portfolio or summary.
+
+- **It names itself:** tags `tensorramp.execution_environment = local-test` and `tensorramp.dataset_revision = fixture-only`. No other run has them.
+- **It cannot enter our own numbers:** console, dashboards and evidence catalogue read the PostgreSQL registry, where it does not exist. Take numbers from there, not from MLflow.
+- A test fails if its ID appears in any other file of the repository.
+
 | MLflow experiment | Source | Results | Delivered |
 |---|---|---:|---|
 | 1 | Job `1bc0fae4` of the **test** database: a fixture with invented values, sent while tracking was being built. No delivery record in development | 1 run, 0 of the 19 records | 2026-12-24 |

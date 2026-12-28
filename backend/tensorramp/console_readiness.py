@@ -50,7 +50,7 @@ def _step(key, title, state, detail, *, required=True, command=None, href=None):
 
 def readiness(connection, services, restricted, environment="development"):
     """`services` is the answer of the service probe, `restricted` says whether every database connection has a limited role."""
-    guide = GUIDE + (" --environment acceptance" if environment == "acceptance" else "")
+    guide = GUIDE + (f" --environment {environment}" if environment in ("acceptance", "restored") else "")
     steps, up = [], {item["name"]: item["status"] == "up" for item in services["services"]}
     revision = one(connection, "SELECT version_num FROM alembic_version")
     steps.append(_step("schema", "Database schema", "done" if revision == SCHEMA else "needed",

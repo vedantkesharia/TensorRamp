@@ -1,5 +1,30 @@
 # Testing
 
+## Real GPU evidence of the worker's job (2026-12-28 UTC)
+
+| Run | Result |
+|---|---|
+| Offline validator on the user's Kaggle archive | **`passed`, 23 of 23 checks** (`CUDA_FIXTURE_EVIDENCE.md`) |
+| Second check with a separate script, without the validator | Same result |
+| Validator, notebook and ignore-rule tests, final run | 28 passed, 0 failed |
+
+**One run in between failed** (10 passed, 17 errors, one shared cause). Its message was not kept. Most likely cause, shown separately: macOS refuses a second signal to a process that was just killed; Linux accepts it, so the Kaggle run is not affected. The test now handles it, and a test covers it. 12 repetitions before the fix did not show the fault again.
+
+No application code changed, so no regression.
+
+## Kaggle check and repository audit (2026-12-28 UTC)
+
+Four separate runs. **No GPU.** No full regression: the only change to application code lets `cuda_worker.py` take the environment's name from outside, and the tests that run it passed.
+
+| Run | Result |
+|---|---|
+| New: Kaggle check, validator, ignore rules | 27 passed |
+| CUDA validation, NVIDIA parser, AWS tool, managed workloads | 120 passed |
+| Simulated GPU workers, throwaway database | 27 passed |
+| The older Kaggle packages | 108 passed |
+
+Also run by hand: the notebook's cells in a Linux container without network. The installation refused the ARM machine, and the export still worked.
+
 ## Preparation of the first GPU session (2026-12-28 UTC)
 
 Separate runs; the numbers must not be added. **No GPU and no AWS.** The regression was repeated because `database_roles.py` is application code.

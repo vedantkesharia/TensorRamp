@@ -2,6 +2,15 @@
 
 **Full list by strength of evidence:** `PROJECT_ACCEPTANCE.md`.
 
+## Kaggle check of the CUDA worker's job, repository audit (2026-12-28 UTC)
+
+| Capability | Status |
+|---|---|
+| The CUDA worker's FP16 training program with the image's packages: stable, killed, resumed, equal bit by bit | **GPU-verified by hand** on a Kaggle T4, 23 of 23 checks (`CUDA_FIXTURE_EVIDENCE.md`). **Not a managed run** |
+| The same job managed by TensorRamp: scheduling, isolation, remote recovery, giving the GPU back | **Pending**; simulated only |
+| Notebook, source package and offline validator (`KAGGLE_CUDA_FIXTURE_CHECK.md`) | Implemented and used |
+| Ignore rules for secrets, state, models, evidence and build output | **Locally verified** by a test, together with a scan of all files that Git could take |
+
 ## Preparation of the first managed GPU session (2026-12-28 UTC)
 
 **Offline only. No AWS, no GPU. No managed GPU job has ever run.**
@@ -100,7 +109,7 @@
 | Linux control plane, host-network monitoring, MLflow server | **Verified** on one AWS machine, 19 of 19 checks, TLS 1.3 |
 | Linux setup of the GPU worker | Implemented; only its enrollment stages were run, on the control plane |
 | Measurement and stale-token tools | Implemented; **locally verified** on a simulated GPU job |
-| Account preflight | Run; **failed**: GPU quota 0, organization policy denies EC2 in `us-east-1` but not in `us-east-2`, Free plan. Prices and credits confirmed |
+| Account preflight | Run; **failed**: GPU quota 0, `us-east-1` is not available to this account, `us-east-2` is; Free plan. Prices and credits confirmed |
 | Real machines, GPU, cross-host TLS, recovery, quarantine drill | **Pending** |
 
 ## Native CUDA worker (2026-12-27 UTC)

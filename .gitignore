@@ -1,20 +1,66 @@
 # Local credentials and per-machine configuration
 .env
 .env.*
+*.env
 !/.env.example
-/.envrc
-/.aws/
-/.kaggle/
-/.ssh/
+.envrc
+.direnv/
+.aws/
+.kaggle/
+.ssh/
 /credentials/
 /secrets/
+kaggle.json
+.netrc
+.pypirc
+.git-credentials
+*accessKeys*.csv
+*credentials*.csv
+*credentials*.json
+.claude/settings.local.json
 *.pem
 *.key
 *.p12
 *.pfx
+*.jks
+*.crt
+*.cer
+*.csr
+*.srl
 *.token
+*.jwt
 id_rsa
+id_ecdsa
 id_ed25519
+
+# Worker enrollment and identities, database role files, administrator passwords
+/invitation*
+/identity/
+/pki/
+/enroll*/
+*-url
+*-password
+*.password
+
+# Clusters and infrastructure
+.kube/
+kubeconfig*
+*.kubeconfig
+*.secret.yaml
+*.secret.yml
+*-secret.generated.yaml
+values-private*.yaml
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+!*.tfvars.example
+/aws-output*/
+/experiment.json
+/deploy/aws/out*/
+/deploy/aws/*.json
+/cdk.out/
 
 # Local Python environments, caches, test output and build products
 .venv/
@@ -26,6 +72,7 @@ env/
 .mypy_cache/
 .ruff_cache/
 .tox/
+.hypothesis/
 htmlcov/
 build/
 dist/
@@ -34,17 +81,34 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .coverage
+.coverage.*
 coverage.xml
+*.lcov
+.nyc_output/
 
 # Local databases, logs, runtime state and downloaded model/data artifacts
 *.db
+*.db-*
 *.sqlite
+*.sqlite-*
 *.sqlite3
+*.sqlite3-*
 *.dump
+*.pgdump
 *.backup
+*.bak
+*.sql.gz
+/backups/
+/pgdata/
+/postgres_data/
+/prometheus_data/
+/grafana_data/
 *.log
+*.log.*
 *.pid
 *.sock
+*.tmp
+*.prof
 *.whl
 *.bin
 *.model
@@ -52,24 +116,40 @@ coverage.xml
 *.ckpt
 *.pt
 *.pth
+*.h5
+*.npy
+*.npz
+*.pkl
+*.pickle
+*.joblib
+*.msgpack
 *.onnx
 *.gguf
 *.parquet
 *.arrow
+*.jsonl
 *.tar
-*.tar.gz
+*.tar.*
+*.tgz
 *.zip
+*.7z
 
 # TensorRamp-generated local run outputs (raw evidence is preserved locally)
 /artifacts/
-/output_*/
-/vllm output/
+/output*/
+/* output/
+/evidence/
+/models/
+/adapters/
+/checkpoints/
+/datasets/
 /wheelhouse/
-/mlruns/
+mlruns/
+mlartifacts/
 /wandb/
 
-# Notebook execution state; retain only reviewed, curated source notebooks.
-/notebooks/*.ipynb
+# Notebooks: a downloaded, executed copy holds output and session details. Only reviewed sources without output are kept.
+*.ipynb
 !/notebooks/phase3_colab_pilot.ipynb
 !/notebooks/phase3_kaggle_cpu_check.ipynb
 !/notebooks/phase3_kaggle_pilot.ipynb
@@ -77,21 +157,31 @@ coverage.xml
 !/notebooks/qlora_comparison_kaggle_v4.ipynb
 !/notebooks/vllm_lora_benchmark_kaggle_v1.ipynb
 !/notebooks/vllm_lora_benchmark_kaggle_v2.ipynb
+!/notebooks/cuda_fixture_check_kaggle_v1.ipynb
 **/.ipynb_checkpoints/
 
 # Private shared handoff and machine-specific/editor files
 /docs/PROJECT_HANDOFF.md
 .DS_Store
+._*
 Thumbs.db
+desktop.ini
+*~
 .idea/
 .vscode/
 *.swp
 *.swo
 
-# Generated frontend dependencies, if any are added locally
+# Generated frontend dependencies, builds and browser-test output (traces, videos, screenshots)
 node_modules/
-/frontend/.next/
-/frontend/next-env.d.ts
-/frontend/*.tsbuildinfo
-/frontend/test-results/
-/frontend/playwright-report/
+.next/
+/frontend/out/
+/frontend/coverage/
+next-env.d.ts
+*.tsbuildinfo
+test-results/
+playwright-report/
+blob-report/
+/screenshots/
+/frontend/screenshots/
+.playwright/

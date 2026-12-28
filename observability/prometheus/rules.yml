@@ -1,5 +1,7 @@
 # Every threshold is provisional: chosen from code timeouts and small local fixtures, not from production traffic.
 # They are not SLOs. "threshold_basis" says where each one comes from.
+# "telemetry" names the source behind an alert. If that source is not being read, the end of the alert means nothing:
+# backend/tensorramp/alert_receiver.py then records it as unknown instead of resolved.
 groups:
   - name: tensorramp-recording
     rules:
@@ -11,81 +13,96 @@ groups:
       - alert: TensorRampExporterDown
         expr: up{job="tensorramp"} == 0
         for: 1m
-        labels: {severity: critical}
+        labels: {severity: critical, telemetry: exporter-scrape}
         annotations:
           summary: The exporter cannot be scraped. Jobs are not affected, but nothing below is being observed.
           threshold_basis: 4 missed scrapes at 15 s
       - alert: TensorRampCollectionFailing
         expr: tensorramp_exporter_collection_success == 0
         for: 1m
-        labels: {severity: critical}
+        labels: {severity: critical, telemetry: exporter-scrape}
         annotations:
           summary: The exporter runs but cannot read PostgreSQL. Control-plane metrics are absent, not zero.
           threshold_basis: 4 failed collections at 15 s
       - alert: TensorRampSnapshotStale
         expr: time() - tensorramp_exporter_last_success_timestamp_seconds > 120
-        labels: {severity: warning}
+        labels: {severity: warning, telemetry: exporter}
         annotations:
           summary: The last successful collection is more than 2 minutes old.
           threshold_basis: 8 scrape intervals
+
+      - alert: TensorRampAlertDelivery
+        expr: sum by (alertmanager) (increase(prometheus_notifications_errors_total[5m])) > 0
+        for: 2m
+        labels: {severity: warning, telemetry: prometheus}
+        annotations:
+          summary: Prometheus cannot deliver alerts to the local receiver. They are visible only in Prometheus and Grafana.
+          threshold_basis: a restart of the receiver takes seconds; Prometheus sends again every minute
 
   - name: tensorramp-recovery
     rules:
       - alert: TensorRampLeaseNotRecovered
         expr: sum by (environment, lease) (tensorramp_running_jobs{lease=~"overdue|missing"}) > 0
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: warning, telemetry: exporter}
         annotations:
           summary: A running job has no live lease and no reconciler has handled it.
           threshold_basis: reconcilers poll at most every few seconds; one normal expiry clears long before 2 minutes
       - alert: TensorRampExpiredLeaseHoldsReservation
         expr: sum by (environment, class) (tensorramp_reservations{occupancy="overdue"}) > 0
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: warning, telemetry: exporter}
         annotations:
           summary: An expired lease or launch still holds reserved capacity.
           threshold_basis: as above; container removal took seconds in local tests
       - alert: TensorRampPhysicalCapacityStuck
         expr: sum by (environment, occupancy) (tensorramp_reservations{class="physical",occupancy=~"stale|orphaned|quarantined|reclaiming"}) > 0
         for: 5m
-        labels: {severity: critical}
+        labels: {severity: critical, telemetry: exporter}
         annotations:
           summary: Physical capacity is held without a live lease, or a container's removal could not be confirmed.
           threshold_basis: local reclamation finished within seconds; old simulated reservations are excluded on purpose
       - alert: TensorRampHeartbeatMissing
         expr: tensorramp_active_heartbeat_age_seconds > 60
         for: 1m
-        labels: {severity: warning}
+        labels: {severity: warning, telemetry: exporter}
         annotations:
           summary: A worker with a live lease has not sent a heartbeat for over a minute.
           threshold_basis: heartbeats every 1 s by default. With leases of 60 s or less TensorRampLeaseNotRecovered applies instead.
       - alert: TensorRampRepeatedExpiry
         expr: sum by (environment) (increase(tensorramp_attempts_finished_total{outcome="expired"}[30m])) > 5
-        labels: {severity: warning}
+        labels: {severity: warning, telemetry: exporter}
         annotations:
           summary: More than 5 attempts expired within 30 minutes.
           threshold_basis: guess for a single development machine
       - alert: TensorRampCheckpointOld
         expr: tensorramp_active_checkpoint_age_seconds{class="physical"} > 900
         for: 5m
-        labels: {severity: warning}
+        labels: {severity: warning, telemetry: exporter}
         annotations:
           summary: A running job has not published a checkpoint for 15 minutes.
           threshold_basis: guess; fixture jobs checkpoint every few seconds
       - alert: TensorRampPreemptionOverdue
         expr: tensorramp_preemptions_overdue > 0
         for: 1m
-        labels: {severity: warning}
+        labels: {severity: warning, telemetry: exporter}
         annotations:
           summary: A preemption request passed its 15 s deadline without confirmed termination.
           threshold_basis: 4 times REQUEST_SECONDS
+
+      - alert: TensorRampJobsFailed
+        expr: sum by (environment) (increase(tensorramp_attempts_finished_total{outcome="failed"}[15m])) > 0
+        labels: {severity: warning, telemetry: exporter}
+        annotations:
+          summary: An execution ended with an error in the last 15 minutes. The job page shows its reason and whether it will be tried again.
+          threshold_basis: a workload error needs a look; expired and preempted attempts are not counted
 
   - name: tensorramp-queue
     rules:
       - alert: TensorRampJobWaitingLong
         expr: tensorramp_queue_oldest_ready_seconds > 1800
         for: 10m
-        labels: {severity: warning}
+        labels: {severity: warning, telemetry: exporter}
         annotations:
           summary: An enrolled job has been ready for over 30 minutes. Check that a supervisor is running and its capacity.
           threshold_basis: guess for a single development machine
@@ -93,14 +110,14 @@ groups:
       - alert: TensorRampNoScheduler
         expr: sum by (environment) (tensorramp_queue_jobs{status="ready"}) > 0 unless on (environment) sum by (environment) (tensorramp_scheduler_polling_groups) > 0
         for: 5m
-        labels: {severity: warning}
+        labels: {severity: warning, telemetry: exporter}
         annotations:
           summary: Jobs are ready, but no scheduler asks for work. Start the worker service.
           threshold_basis: a scheduler polls several times per second; a restart takes seconds
       - alert: TensorRampQuotaBlocksJobs
         expr: sum by (environment, reason) (tensorramp_queue_blocked_jobs{reason=~"quota_jobs|quota_cpu_millicores|quota_ram_bytes|quota_gpus|quota_vram_bytes|estimated_budget"}) > 0
         for: 30m
-        labels: {severity: warning}
+        labels: {severity: warning, telemetry: exporter}
         annotations:
           summary: A tenant's quota or budget has kept jobs waiting for over 30 minutes. This is the configured limit, not a fault.
           threshold_basis: guess for a single development machine
@@ -110,26 +127,26 @@ groups:
       - alert: TensorRampConsoleDown
         expr: up{job="console"} == 0
         for: 5m
-        labels: {severity: warning}
+        labels: {severity: warning, telemetry: console}
         annotations:
           summary: The console API cannot be scraped. Nobody can sign in; running jobs are not affected.
           threshold_basis: 20 missed scrapes at 15 s; a planned restart takes seconds
       - alert: TensorRampConsoleDatabase
         expr: min by (environment, connection) (tensorramp_console_database_up) == 0
         for: 1m
-        labels: {severity: critical}
+        labels: {severity: critical, telemetry: console}
         annotations:
           summary: The console runs, but one of its three database accounts cannot connect.
           threshold_basis: 4 missed scrapes at 15 s
       - alert: TensorRampLoginFailures
         expr: sum by (environment) (increase(tensorramp_console_refusals_total{kind="authentication"}[10m])) > 20
-        labels: {severity: warning}
+        labels: {severity: warning, telemetry: exporter}
         annotations:
           summary: More than 20 failed logins within 10 minutes. The audit trail names the accounts; repeated failures are slowed down.
           threshold_basis: guess; a person mistypes a few times, not twenty
       - alert: TensorRampAccessRefused
         expr: sum by (environment) (increase(tensorramp_console_refusals_total{kind="authorization"}[10m])) > 20
-        labels: {severity: warning}
+        labels: {severity: warning, telemetry: exporter}
         annotations:
           summary: More than 20 changes were refused within 10 minutes because an account lacked the right.
           threshold_basis: guess; the pages do not offer actions a role cannot do
@@ -139,20 +156,20 @@ groups:
       - alert: TensorRampOutboxGrowing
         expr: tensorramp:outbox_undelivered:sum > 10 and deriv(tensorramp:outbox_undelivered:sum[15m]) > 0
         for: 15m
-        labels: {severity: warning}
+        labels: {severity: warning, telemetry: exporter}
         annotations:
           summary: Undelivered tracking events keep increasing.
           threshold_basis: guess; results stay safe in PostgreSQL
       - alert: TensorRampOutboxOld
         expr: tensorramp_outbox_oldest_undelivered_seconds > 3600
         for: 5m
-        labels: {severity: warning}
+        labels: {severity: warning, telemetry: exporter}
         annotations:
           summary: A tracking event is undelivered for over an hour. Check MLflow and the publisher with sh scripts/tensorramp.sh status.
           threshold_basis: longer than the largest retry delay of 15 minutes
       - alert: TensorRampOutboxDead
         expr: sum by (environment, kind) (tensorramp_outbox_events{state="dead"}) > 0
-        labels: {severity: critical}
+        labels: {severity: critical, telemetry: exporter}
         annotations:
           summary: A tracking event was given up. It needs an explicit requeue.
           threshold_basis: any dead event needs a person
@@ -162,28 +179,28 @@ groups:
       - alert: TensorRampWorkerServerDown
         expr: up{job="worker-server"} == 0
         for: 1m
-        labels: {severity: critical}
+        labels: {severity: critical, telemetry: worker-server}
         annotations:
           summary: The worker server cannot be scraped. Remote workers may be losing their leases.
           threshold_basis: 4 missed scrapes at 15 s
       - alert: TensorRampRemoteAgentSilent
         expr: tensorramp_worker_server_agents{status="silent"} > 0 and on (environment) sum by (environment) (tensorramp_worker_server_reservations) > 0
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: warning, telemetry: worker-server}
         annotations:
           summary: An agent is silent while remote capacity is occupied. Its reservations stay held until it proves them free.
           threshold_basis: 12 times the 10 s heartbeat limit
       - alert: TensorRampGpuQuarantined
         expr: max by (environment, device) (tensorramp_worker_server_gpu_quarantine_seconds{source="nvidia-smi"}) > 0
         for: 1m
-        labels: {severity: critical}
+        labels: {severity: critical, telemetry: worker-server}
         annotations:
           summary: A physical GPU is quarantined. The end of its workload or the state of the device is not proven.
           threshold_basis: the agent retries for a minute before a quarantine lasts
       - alert: TensorRampGpuUnusable
         expr: max by (environment, device, status) (tensorramp_worker_server_gpu_status{source="nvidia-smi",status=~"blocked|missing|stale"}) == 1
         for: 5m
-        labels: {severity: warning}
+        labels: {severity: warning, telemetry: worker-server}
         annotations:
           summary: An approved physical GPU has been blocked, missing or unobserved for 5 minutes.
           threshold_basis: 15 observation intervals of 20 s

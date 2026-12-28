@@ -1,4 +1,4 @@
-import { changePath, FORWARDED, loopback, upstreamPath } from "@/lib/gateway";
+import { changePath, FORWARDED, loopback, readBody, upstreamPath } from "@/lib/gateway";
 
 export const dynamic = "force-dynamic";
 const MAX_BODY = 32 * 1024;
@@ -36,8 +36,8 @@ export async function GET(request: Request, context: Context) {
 export async function POST(request: Request, context: Context) {
   const path = changePath((await context.params).path);
   if (!path) return problem(404, "not_found", "Unknown console route");
-  if (Number(request.headers.get("content-length") ?? NaN) > MAX_BODY) return problem(413, "too_large", "The request is too large");
-  const body = await request.text();
-  if (body.length > MAX_BODY) return problem(413, "too_large", "The request is too large");
+  const body = await readBody(request, MAX_BODY);
+  if (body === 411) return problem(411, "length_required", "The request must state its length");
+  if (body === 413) return problem(413, "too_large", "The request is too large");
   return forward(request, path, body);
 }

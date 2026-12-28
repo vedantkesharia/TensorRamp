@@ -50,14 +50,16 @@ These questions need no new GPU session. The runs were manual, so they say nothi
 | Discovery, exact UUID per container, isolation, reservation, release with proof (A) | **AWS** (or any Linux machine of your own with an NVIDIA GPU and root) |
 | Recovery of managed jobs; managed LoRA, QLoRA and serving (A, B, C, E) | **AWS** |
 | GPU on Kubernetes, final deployment check (D, F) | **AWS** |
-| Does the small validation job overflow in real FP16? | Kaggle or Colab, minutes. **The one useful test before session 1** |
-| Does our parser read the output of a real `nvidia-smi`? | Same notebook. The driver differs from the one in AWS |
-| Checkpoint written and restored on a GPU | Same notebook |
-| Do the 69 locked packages install on x86 Linux with Python 3.12? | **No GPU needed:** any such machine, about 4 GB of download |
+| Does the small validation job overflow in real FP16? | **Answered: no**, with a fivefold margin |
+| Does our parser read the output of a real `nvidia-smi`? | **Answered: yes** for driver 580 on an idle GPU. AWS has 595 |
+| Checkpoint written and restored on a GPU | **Answered: yes**, equal bit by bit |
+| Do the 69 locked packages install on x86 Linux with Python 3.12? | **Answered: yes**, in 152 s |
 | Pretrained LoRA and QLoRA: memory and speed | Answered on Kaggle; again only if the model or the packages change |
 | Memory for a larger QLoRA model (C) | Kaggle, before paying for it |
 
-**Recommended: one short free Kaggle run of the validation job, before session 1.** It would remove the most likely failure, FP16, from the paid session. It is optional: the CPU simulation found a fivefold margin. It needs a small notebook that does not exist yet, and your approval; you start it by hand. Prefer Kaggle, because the earlier runs used it. For Colab Pro, check first that the university's terms allow it.
+**Budget:** about $10 to 15 for all remaining sessions, each approved separately. The three sessions cost about $8 to 10 together, which leaves room to repeat one.
+
+**Done on 2026-12-28: the free Kaggle run of the validation job passed** (`CUDA_FIXTURE_EVIDENCE.md`). It gave the four answers above. No further notebook run is needed before session 1. For Colab Pro, check first that the university's terms allow it.
 
 ## A. First managed CUDA worker
 
@@ -69,7 +71,7 @@ Details: `AWS_GPU_VALIDATION_PLAN.md`. The control plane part was rehearsed in A
 | Prerequisites | GPU quota of 4 vCPU in `us-east-2`; a paid account plan; sign-in by you; about 4 GB of packages on the worker |
 | Hardware | One `g4dn.xlarge` (T4, 16 GB), one `m7i-flex.large` |
 | Accepted when | One approved GPU is found by UUID and visible to one container only. The small job finishes in FP16. After a killed agent, a killed container and a lost connection the job continues on the same GPU with a new fencing token. No GPU is released without proof. A stale token is refused. Both machines are gone at the end |
-| Main risks | Quota refused; the loss scaler overflows with the tiny random model; the image build fails on Linux |
+| Main risks | Quota refused; the agent does not see or match GPU processes on the real host; the Docker build fails. FP16 is no longer one of them |
 
 ## B. Managed pretrained LoRA
 

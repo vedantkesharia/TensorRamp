@@ -28,7 +28,7 @@ def check_device(manifest, gpu):
 
 def main():
     request = json.loads(sys.stdin.readline())
-    os.environ["TENSORRAMP_EXECUTION_ENVIRONMENT"] = "managed-container"
+    os.environ.setdefault("TENSORRAMP_EXECUTION_ENVIRONMENT", "managed-container")  # a manual check on Kaggle names itself
     stop, seconds = threading.Event(), request["heartbeat_seconds"]
 
     def heartbeat():

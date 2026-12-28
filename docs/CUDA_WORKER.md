@@ -19,7 +19,7 @@ How a Linux machine with an NVIDIA GPU runs managed TensorRamp training, and how
 | GPU preemption | Disabled | Refusal tested | Pending |
 | CUDA image | Package exists | Never built | Pending |
 
-The earlier Kaggle runs were manual. They do not verify any row above.
+The Kaggle runs were manual. They do not verify any row above. The training program of the generated job alone passed on a real T4 (`CUDA_FIXTURE_EVIDENCE.md`).
 
 ## Runtime classes
 
@@ -111,7 +111,7 @@ Four different claims, never to be mixed:
 | Results are equal within a tolerance | Tested on CPU; on a GPU pending |
 | Results are identical bit for bit | Seen on CPU; **not promised on a GPU** |
 
-**Open question for the first GPU run:** the FP16 loss scaler starts high. With this tiny random model it could overflow, which stops the run on purpose.
+**Answered on 2026-12-28:** the FP16 loss scaler starts high, which could have overflowed with this tiny random model. On a real T4 it did not; the largest gradient was a fifth of the limit.
 
 ## What has to be fetched for a GPU host
 

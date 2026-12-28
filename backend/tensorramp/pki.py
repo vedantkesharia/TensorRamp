@@ -111,20 +111,22 @@ class Authority:
         self.certificate, self._key = certificate, key
 
     @classmethod
-    def create(cls, directory):
-        """Create a new authority. Refuses to overwrite: every issued certificate would stop working."""
+    def create(cls, directory, *, common_name="TensorRamp local worker CA", only=None):
+        """Create a new authority. Refuses to overwrite: every issued certificate would stop working. `only` limits the names it may sign."""
         directory = private_directory(directory, create=True)
         if (directory / "ca.key").exists() or (directory / "ca.pem").exists():
             raise FileExistsError("A certificate authority already exists here")
         key, now = new_key(), datetime.now(timezone.utc)
-        name = _name("TensorRamp local worker CA")
-        certificate = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        name = _name(common_name)
+        builder = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
                        .serial_number(x509.random_serial_number()).not_valid_before(now - SKEW)
                        .not_valid_after(now + timedelta(days=CA_DAYS))
                        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
                        .add_extension(_usage(key_cert_sign=True, crl_sign=True), critical=True)
-                       .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
-                       .sign(key, hashes.SHA256()))
+                       .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False))
+        if only is not None:
+            builder = builder.add_extension(x509.NameConstraints(permitted_subtrees=only, excluded_subtrees=None), critical=True)
+        certificate = builder.sign(key, hashes.SHA256())
         write_private(directory / "ca.key", key_pem(key))
         write_private(directory / "ca.pem", pem(certificate))
         return cls(certificate, key)

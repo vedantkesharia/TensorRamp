@@ -27,7 +27,7 @@ State on 2026-12-28 UTC. Each line appears once, under the strongest claim that 
 ## 3. Simulated only
 
 - [x] GPU discovery, reservation, exclusive use, quarantine and proof of release: invented devices, real database rules
-- [x] FP16 training of the validation job: CPU stand-in
+- [x] The *managed* FP16 job, from admission to release: CPU stand-in. Its training program alone ran on a real GPU, see section 4
 - [x] Recovery of a GPU job after an agent crash; foreign process on the GPU
 - [x] Scheduling over many GPUs
 - [x] GPU alerts: fired with invented numbers
@@ -39,6 +39,8 @@ State on 2026-12-28 UTC. Each line appears once, under the strongest claim that 
 - [x] vLLM benchmark, 18 of 18 cells (`VLLM_KAGGLE_EVIDENCE.md`)
 
 These prove the training and serving code, **not** scheduling, isolation, managed recovery or release of a GPU.
+
+- [x] **The CUDA worker's own FP16 job** with the image's 69 packages, killed and resumed, equal bit by bit: 23 of 23 checks (`CUDA_FIXTURE_EVIDENCE.md`)
 
 ## 5. Managed GPU, awaiting verification
 
@@ -64,6 +66,6 @@ These prove the training and serving code, **not** scheduling, isolation, manage
 - [ ] Alerts that reach a person
 - [ ] Installation by the written guide on an empty Linux machine
 - [ ] Independent security review
-- [ ] The work committed and reviewed
+- [ ] The work reviewed by a second person. Committed until 2026-12-27
 
 **The project is finished** when 1, 5 (without the optional line) and 6 are checked. **A smaller, honest finish** is session 1 plus the lines of section 1 that it covers: a managed platform proven on one real GPU, with everything else named as open.

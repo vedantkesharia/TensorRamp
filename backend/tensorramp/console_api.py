@@ -35,7 +35,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import (console_auth as auth, console_commands as commands, console_management as management, console_queries as q, console_readiness,
-               console_schemas as s, database_roles, inference_registry, oplog)
+               console_schemas as s, console_tls, database_roles, inference_registry, oplog)
 from .config import Settings
 from .models import ConsoleAccount
 
@@ -50,6 +50,7 @@ DASHBOARDS = Path(__file__).resolve().parents[2] / "observability/grafana/dashbo
 ENVIRONMENTS = {
     "development": "Development registry on this Mac. It holds manual experiments and no continuous workload.",
     "acceptance": "Isolated trial installation on this Mac. It is removed after the acceptance run.",
+    "restored": "Restored from a backup, next to the original platform. Its data ends at the time of the backup.",
     "test-fixtures": "Test database. Its jobs, workers and tenants were created by automated tests. Nothing here is a real workload.",
 }
 SERVICES = {"prometheus": "http://127.0.0.1:9090", "grafana": "http://127.0.0.1:3000", "mlflow": "http://127.0.0.1:5105"}
@@ -134,10 +135,14 @@ def failure(status, code, message, headers=None):
 
 
 def web_origin(value):
-    """The one address the frontend is opened with. Another machine is not offered, with or without TLS."""
+    """The one address the frontend is opened with. Without TLS only this machine; with TLS also a name or a private address."""
     parts = urlsplit(value)
-    if parts.scheme not in ("http", "https") or parts.hostname not in ("127.0.0.1", "localhost") or parts.port is None or value != f"{parts.scheme}://{parts.netloc}" or parts.username:
-        raise ValueError("The console origin must look like http://127.0.0.1:3100")
+    local = parts.hostname in ("127.0.0.1", "localhost")
+    if (parts.scheme not in ("http", "https") or parts.hostname is None or value != f"{parts.scheme}://{parts.netloc}" or "@" in parts.netloc or value != value.lower()
+            or parts.scheme == "http" and (not local or parts.port is None)):
+        raise ValueError("The console origin must look like http://127.0.0.1:3100 or https://NAME:PORT")
+    if not local:
+        console_tls.host_name(parts.hostname)
     return parts
 
 
@@ -220,10 +225,12 @@ def create_console(database_url=None, *, environment=None, engine=None, origin=N
         raise ValueError(f"Unknown environment; use one of {', '.join(ENVIRONMENTS)}")
 
     web = web_origin(origin or os.getenv("TENSORRAMP_CONSOLE_ORIGIN", "http://127.0.0.1:3100"))
-    origins = {f"{web.scheme}://{host}:{web.port}" for host in ("127.0.0.1", "localhost")}
     secure = web.scheme == "https"
-    # Cookies ignore ports, so two consoles on one machine need different names.
-    cookie = f"{'__Secure-' if secure else ''}tensorramp_session_{web.port}"
+    origins = {web.geturl()} if secure else {f"http://{host}:{web.port}" for host in ("127.0.0.1", "localhost")}
+    # Cookies ignore ports, so two consoles on one machine need different names. With HTTPS the browser itself accepts a __Host- cookie
+    # only from this very host, over TLS and for the whole host, so no neighbour under the same domain can plant one.
+    cookie = f"{'__Host-' if secure else ''}tensorramp_session_{web.port or 443}"
+    cookie_path = "/" if secure else "/api/console"
 
     @asynccontextmanager
     async def lifespan(app):
@@ -385,8 +392,8 @@ def create_console(database_url=None, *, environment=None, engine=None, origin=N
                     "must_change_password": identity.must_change_password}}
 
     def with_cookie(response, token):
-        # Sent only to the console's own API path, never readable by scripts, never sent along by another site.
-        response.set_cookie(cookie, token, max_age=int(auth.LIFETIME.total_seconds()), path="/api/console", httponly=True, samesite="strict", secure=secure)
+        # Never readable by scripts, never sent along by another site.
+        response.set_cookie(cookie, token, max_age=int(auth.LIFETIME.total_seconds()), path=cookie_path, httponly=True, samesite="strict", secure=secure)
 
     @app.get("/v1/session", response_model=s.SessionState)
     def session_state(response: Response):
@@ -409,7 +416,7 @@ def create_console(database_url=None, *, environment=None, engine=None, origin=N
         with Session(app.state.accounts) as session, session.begin():
             auth.end_sessions(session, identity.account_id, "signed_out", only=None if body.everywhere else identity.session_id)
             auth.audit(session, identity.account_id, "logout_everywhere" if body.everywhere else "logout")
-        response.delete_cookie(cookie, path="/api/console", httponly=True, samesite="strict", secure=secure)
+        response.delete_cookie(cookie, path=cookie_path, httponly=True, samesite="strict", secure=secure)
         return state(None, None)
 
     @app.post("/v1/session/password", response_model=s.SessionState)

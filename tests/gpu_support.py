@@ -22,13 +22,15 @@ SMI = '''import json, os, sys
 from pathlib import Path
 root = Path({root!r}); state = json.loads((root / "state.json").read_text())
 if state.get("broken"): sys.exit(9)
-visible = os.environ.get("SIMULATED_VISIBLE_GPU")
+visible = sys.argv[sys.argv.index("-i") + 1] if "-i" in sys.argv else os.environ.get("SIMULATED_VISIBLE_GPU")
 gpus = [g for g in state["gpus"] if visible in (None, g["uuid"])]
 if "-x" not in sys.argv:
     names = next(a for a in sys.argv if a.startswith("--query-gpu=")).split("=")[1].split(",")
     values = lambda g: {{"uuid": g["uuid"], "name": g["model"], "compute_cap": g["cap"], "driver_version": state["driver"],
+                        "index": str(state["gpus"].index(g)), "memory.used": f"{{g['used']}} MiB",
                         "memory.total": f"{{g['total']}} MiB", "memory.free": f"{{g['total'] - g['used']}} MiB"}}
-    print("\\n".join(", ".join(values(g)[n] for n in names) for g in gpus)); sys.exit()
+    text = "\\n".join(", ".join(values(g)[n] for n in names) for g in gpus)
+    print(text.replace(" MiB", "") if "nounits" in " ".join(sys.argv) else text); sys.exit()
 running = [json.loads(p.read_text()) for p in (root / "containers").glob("*.json")]
 def one(g):
     pids = g["pids"] + [c["pid"] for c in running if c["status"] == "running" and g["uuid"] in c["computes_on"]]
