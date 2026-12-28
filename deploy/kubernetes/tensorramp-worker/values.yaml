@@ -1,0 +1,21 @@
+# One release belongs to one node and one enrolled identity, because an operator approves each worker's capacity.
+namespace: tensorramp-workers
+node: ""                 # required: the value of the label kubernetes.io/hostname
+controlNamespace: tensorramp-control
+image: "tensorramp-control:local"
+imagePullPolicy: IfNotPresent
+invitationSecret: ""     # one-time; needed for the first start only, delete it afterwards
+
+training:
+  imageId: ""            # required: immutable ID (sha256:...) as approved in the pool
+  imageReference: docker.io/library/tensorramp-cpu-worker:managed-llm-fixture-v3
+# What this agent reports to TensorRamp. The approved pool may not be larger. Kubernetes counts it only once a pod exists.
+capacity: {cpuMillicores: 2000, ramBytes: 2147483648}
+heartbeatSeconds: 0.5
+checkpointPauseSeconds: 0  # tests only: holds a workload after each checkpoint
+
+storageClassName: ""
+storage: {identity: 64Mi, staging: 5Gi}
+
+# Profile for a node with one NVIDIA GPU: values-gpu.yaml. DISABLED, and not verified on any GPU.
+gpu: {enabled: false, runtimeClassName: nvidia, tolerations: [], imageId: ""}

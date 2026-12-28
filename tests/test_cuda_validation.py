@@ -92,6 +92,19 @@ def test_image_package_is_pinned_and_downloads_nothing_by_itself(capsys, monkeyp
             build_cuda_worker.main(["--approve-download"])
 
 
+def test_another_user_can_read_the_image_sources(tmp_path):
+    """worker.sh runs with umask 077; the training user is not the one who builds."""
+    before = os.umask(0o077)
+    try:
+        build_cuda_worker.fill(tmp_path)
+        assert os.umask(0o077) == 0o077
+    finally:
+        os.umask(before)
+    assert all(path.stat().st_mode & 0o004 and (path.is_file() or path.stat().st_mode & 0o001) for path in tmp_path.rglob("*"))
+    text = (tmp_path / "Dockerfile").read_text()
+    assert text.index("USER 65532:65532") < text.index("import tensorramp_ml.cuda_worker")
+
+
 def test_image_sources_are_complete(tmp_path):
     """The entry point imports from the copied files alone."""
     import shutil

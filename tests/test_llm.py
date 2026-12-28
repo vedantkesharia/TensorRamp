@@ -471,7 +471,9 @@ def test_managed_llm_process_recovery_uses_new_fence_and_complete_checkpoint(
         final_checkpoint = session.get(ManagedCheckpoint, latest.checkpoint_id)
         intermediate = session.get(ManagedCheckpoint, checkpoint_id)
         result = session.scalar(select(ManagedResult).where(ManagedResult.job_id == context["job_id"]))
-        assert [attempt.state for attempt in attempts] == ["expired", "succeeded"]
+        assert [attempt.state for attempt in attempts] == ["expired", "succeeded"], "\n".join(   # the fixture deletes the logs
+            path.name + ": " + path.read_text(errors="replace")[-3000:] for path in sorted(context["root"].rglob("*"))
+            if path.suffix in (".jsonl", ".stderr") and path.is_file())
         assert [attempt.fencing_token for attempt in attempts] == [1, 2]
         assert intermediate.step == 2 and final_checkpoint.step == 3
         assert final_checkpoint.parent_id == intermediate.id

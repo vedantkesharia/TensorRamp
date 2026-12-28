@@ -21,3 +21,5 @@ Resumed history includes pre-interruption metrics; duration measures this segmen
 Raw manifests, all checkpoints and result histories are in ignored local directory `artifacts/phase2-20261220-004110/` (360 KiB observed). Imported all three results into development job `da01440b-0081-46d1-a4ff-e13388d00a92` with 17 artifact rows. The job stays queued because manual offline result import does not claim orchestration. The result table and artifact metadata persist validated descriptors and hashes, not copies of checkpoint bytes. Keep the local files at their registered paths. No secrets included.
 
 Reproduce with the commands in LOCAL_DEVELOPMENT.md. The results cannot be generalized to CUDA, MPS or a different PyTorch build.
+
+**In MLflow since 2026-12-28:** runs, dates and the check of repeated delivery are in `MLFLOW_PROVENANCE.md`.

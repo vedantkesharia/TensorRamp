@@ -1,0 +1,416 @@
+{
+ "scopes": {
+  "manual_gpu": "Real GPU, run by hand in a Kaggle notebook. TensorRamp validated and registered the files; it did not schedule the run.",
+  "local_cpu": "Real training processes and containers on one Mac. CPU only.",
+  "kubernetes_cpu": "Real pods in a local Kubernetes cluster of three node containers on one Mac. CPU only.",
+  "simulated_gpu": "Real scheduler and database, invented GPUs. No GPU was used.",
+  "aws_rehearsal": "The control plane on one real AWS machine for about five minutes. No training and no GPU."
+ },
+ "records": [
+  {
+   "id": "kubernetes-recovery",
+   "title": "Recovery on another node",
+   "scope": "kubernetes_cpu",
+   "date": "2026-12-27",
+   "summary": "A training pod was deleted after its second checkpoint. The job continued on the other node and ended with the same adapter as an uninterrupted run.",
+   "facts": [
+    {
+     "label": "Pod deleted to result",
+     "value": "6.3 s",
+     "note": "one sample; the workload pauses 2 to 2.5 s after each checkpoint",
+     "number": null
+    },
+    {
+     "label": "Pod deleted to capacity released",
+     "value": "2.4 s",
+     "note": "same drill",
+     "number": null
+    },
+    {
+     "label": "Largest loss difference",
+     "value": "0",
+     "note": "against the uninterrupted run",
+     "number": null
+    },
+    {
+     "label": "Adapter",
+     "value": "identical",
+     "note": "file by file, every checkpoint",
+     "number": null
+    }
+   ],
+   "limitations": [
+    "Two node containers on one Mac, not two machines",
+    "Small generated LoRA workload with three steps"
+   ],
+   "source": "docs/BENCHMARKING.md",
+   "timeline": {
+    "title": "Pod deleted during training, resumed on the other node",
+    "events": [
+     {
+      "kind": "job_enrolled",
+      "seconds": 0.016
+     },
+     {
+      "kind": "resource_admitted",
+      "seconds": 0.17
+     },
+     {
+      "kind": "policy_selected",
+      "seconds": 0.17
+     },
+     {
+      "kind": "attempt_claimed",
+      "seconds": 0.561
+     },
+     {
+      "kind": "container_created",
+      "seconds": 0.577
+     },
+     {
+      "kind": "worker_ready",
+      "seconds": 3.379
+     },
+     {
+      "kind": "attempt_failed",
+      "seconds": 6.058
+     },
+     {
+      "kind": "reclaim_required",
+      "seconds": 6.059
+     },
+     {
+      "kind": "container_removed",
+      "seconds": 6.078
+     },
+     {
+      "kind": "resource_released",
+      "seconds": 6.079
+     },
+     {
+      "kind": "admission_rejected",
+      "seconds": 6.225
+     },
+     {
+      "kind": "job_reassigned",
+      "seconds": 6.449
+     },
+     {
+      "kind": "resource_admitted",
+      "seconds": 6.737
+     },
+     {
+      "kind": "policy_selected",
+      "seconds": 6.737
+     },
+     {
+      "kind": "attempt_claimed",
+      "seconds": 6.897
+     },
+     {
+      "kind": "container_created",
+      "seconds": 6.926
+     },
+     {
+      "kind": "worker_ready",
+      "seconds": 8.962
+     },
+     {
+      "kind": "attempt_completed",
+      "seconds": 9.991
+     },
+     {
+      "kind": "reclaim_required",
+      "seconds": 9.992
+     },
+     {
+      "kind": "container_removed",
+      "seconds": 10.377
+     },
+     {
+      "kind": "resource_released",
+      "seconds": 10.377
+     }
+    ],
+    "steps": 3,
+    "attempts": [
+     {
+      "fencing_token": 1,
+      "place": "node one",
+      "outcome": "pod deleted",
+      "start_seconds": 0.561,
+      "ready_seconds": 3.379,
+      "end_seconds": 6.058,
+      "restored_step": null,
+      "checkpoint_steps": [
+       2
+      ]
+     },
+     {
+      "fencing_token": 2,
+      "place": "node two",
+      "outcome": "succeeded",
+      "start_seconds": 6.897,
+      "ready_seconds": 8.962,
+      "end_seconds": 9.991,
+      "restored_step": 2,
+      "checkpoint_steps": [
+       3
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "kubernetes-lost-node",
+   "title": "Lost node",
+   "scope": "kubernetes_cpu",
+   "date": "2026-12-27",
+   "summary": "A node was frozen. Its authority ended with the lease, its capacity was quarantined and became free only after the node proved that the container had ended.",
+   "facts": [
+    {
+     "label": "Authority ended",
+     "value": "8.6 s",
+     "note": "with a 10 s lease; the default is 30 s",
+     "number": null
+    },
+    {
+     "label": "Capacity quarantined",
+     "value": "16.9 s",
+     "note": "with an 8 s limit; the default is 120 s",
+     "number": null
+    },
+    {
+     "label": "Node back to released",
+     "value": "2.4 s",
+     "note": null,
+     "number": null
+    }
+   ],
+   "limitations": [
+    "A frozen node container, not a failed machine",
+    "One sample"
+   ],
+   "source": "docs/KUBERNETES_RUNBOOK.md"
+  },
+  {
+   "id": "kubernetes-preemption",
+   "title": "Preemption at a checkpoint",
+   "scope": "kubernetes_cpu",
+   "date": "2026-12-27",
+   "summary": "A more important job took the capacity. The running job stopped at a checkpoint and later resumed from it.",
+   "facts": [
+    {
+     "label": "Request to confirmed end",
+     "value": "3.6 s",
+     "note": "includes waiting for the next checkpoint",
+     "number": null
+    },
+    {
+     "label": "Resumed from step",
+     "value": "12",
+     "note": null,
+     "number": null
+    }
+   ],
+   "limitations": [
+    "CPU jobs only; GPU preemption is not enabled",
+    "One sample"
+   ],
+   "source": "docs/BENCHMARKING.md"
+  },
+  {
+   "id": "kubernetes-timings",
+   "title": "Dispatch and start",
+   "scope": "kubernetes_cpu",
+   "date": "2026-12-27",
+   "summary": "Eight short jobs, four per node.",
+   "facts": [
+    {
+     "label": "Reserved to dispatched",
+     "value": "0.30 s",
+     "note": "median of 8",
+     "number": null
+    },
+    {
+     "label": "Pod created to training ready",
+     "value": "1.60 s",
+     "note": "median of 8",
+     "number": null
+    },
+    {
+     "label": "Result to capacity free",
+     "value": "0.33 s",
+     "note": "median of 8",
+     "number": null
+    }
+   ],
+   "limitations": [
+    "Too few samples for percentiles",
+    "Images were already on the nodes"
+   ],
+   "source": "docs/BENCHMARKING.md"
+  },
+  {
+   "id": "vllm-lora",
+   "title": "Cost of serving a LoRA adapter",
+   "scope": "manual_gpu",
+   "date": "2026-12-26",
+   "summary": "vLLM 0.23.0 served the base model and our adapter from one server on one Tesla T4.",
+   "facts": [
+    {
+     "label": "Output at concurrency 16, base",
+     "value": "1,082 tokens/s",
+     "note": "median of 3 repeats",
+     "number": 1082.0002053463948
+    },
+    {
+     "label": "Output at concurrency 16, adapter",
+     "value": "416 tokens/s",
+     "note": "median of 3 repeats",
+     "number": 416.2570025679779
+    },
+    {
+     "label": "Latency p95 at concurrency 16, base",
+     "value": "1.88 s",
+     "note": null,
+     "number": 1.8753453219999998
+    },
+    {
+     "label": "Latency p95 at concurrency 16, adapter",
+     "value": "4.85 s",
+     "note": null,
+     "number": 4.8508185919999995
+    },
+    {
+     "label": "Matrix",
+     "value": "18 of 18 cells, 3 of 3 references",
+     "note": null,
+     "number": null
+    },
+    {
+     "label": "Measured requests",
+     "value": "2,640 of 2,640 succeeded",
+     "note": null,
+     "number": null
+    }
+   ],
+   "limitations": [
+    "One GPU, one model, one adapter, one session",
+    "Closed-loop load; it does not find the maximum capacity of the GPU",
+    "Self-reported by the notebook, checked for consistency"
+   ],
+   "source": "docs/VLLM_KAGGLE_EVIDENCE.md"
+  },
+  {
+   "id": "lora-qlora",
+   "title": "LoRA against QLoRA",
+   "scope": "manual_gpu",
+   "date": "2026-12-25",
+   "summary": "The same eight optimizer steps on Qwen2.5-0.5B, once in FP16 and once with a 4-bit base model.",
+   "facts": [
+    {
+     "label": "Training speed, LoRA",
+     "value": "3,200 input tokens/s",
+     "note": null,
+     "number": 3199.577843530363
+    },
+    {
+     "label": "Training speed, QLoRA",
+     "value": "2,362 input tokens/s",
+     "note": null,
+     "number": 2362.4512529076974
+    },
+    {
+     "label": "Peak allocated memory, LoRA",
+     "value": "2.66 GiB",
+     "note": null,
+     "number": 2.659677028656006
+    },
+    {
+     "label": "Peak allocated memory, QLoRA",
+     "value": "2.71 GiB",
+     "note": null,
+     "number": 2.7060813903808594
+    },
+    {
+     "label": "Trainable parameters",
+     "value": "540,672",
+     "note": "of 494,573,440 in the LoRA run",
+     "number": null
+    },
+    {
+     "label": "Checkpoint restore, LoRA",
+     "value": "0.42 s",
+     "note": "verified: adapter, optimizer, scheduler, scaler, rng, sampler",
+     "number": null
+    }
+   ],
+   "limitations": [
+    "Single seed",
+    "Small held-out splits",
+    "One selected T4 visible and used",
+    "One or two assigned T4s recorded; account quota debit not inferred",
+    "Not a quality-significance test"
+   ],
+   "source": "docs/QLORA_COMPARISON_EVIDENCE.md"
+  },
+  {
+   "id": "gpu-scheduling",
+   "title": "Exclusive GPU scheduling",
+   "scope": "simulated_gpu",
+   "date": "2026-12-27",
+   "summary": "Admission by exact GPU identity, exclusive use, and release only with proof, against stand-ins for nvidia-smi and the NVIDIA runtime.",
+   "facts": [
+    {
+     "label": "GPU used",
+     "value": "none",
+     "note": null,
+     "number": null
+    },
+    {
+     "label": "Physical status",
+     "value": "waiting for an AWS GPU quota",
+     "note": null,
+     "number": null
+    }
+   ],
+   "limitations": [
+    "Says nothing about a real GPU, driver or CUDA container"
+   ],
+   "source": "docs/CUDA_WORKER.md"
+  },
+  {
+   "id": "aws-control-plane",
+   "title": "Control plane on AWS",
+   "scope": "aws_rehearsal",
+   "date": "2026-12-27",
+   "summary": "Installation, migrations, monitoring, encrypted enrollment and automatic shutdown on one m7i-flex.large. Everything was removed afterwards.",
+   "facts": [
+    {
+     "label": "Checks",
+     "value": "19 of 19 passed",
+     "note": null,
+     "number": null
+    },
+    {
+     "label": "Transport",
+     "value": "TLS 1.3",
+     "note": null,
+     "number": null
+    },
+    {
+     "label": "Estimated cost",
+     "value": "about $0.01",
+     "note": "the bill was not checked",
+     "number": null
+    }
+   ],
+   "limitations": [
+    "Worker tools and control plane ran on the same machine",
+    "No training, no GPU"
+   ],
+   "source": "docs/AWS_GPU_VALIDATION_PLAN.md"
+  }
+ ]
+}

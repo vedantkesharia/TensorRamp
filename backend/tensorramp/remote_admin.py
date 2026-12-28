@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from . import pki, remote_dispatch, worker_identity
 from .config import Settings
 from .models import LocalCPUPool, WorkerAgent, WorkerCertificate, WorkerIdentity
+from .snapshot_lifecycle import register_store
 
 
 def write_invitation(directory, ca_file, token):
@@ -29,6 +30,7 @@ def main(argv=None):
                        ("invite", "create a worker and its one-time invitation"),
                        ("invite-again", "revoke everything a worker has and invite it again"),
                        ("revoke", "end a worker's identity now"), ("list", "show identities without secrets"),
+                       ("register-store", "name the checkpoint store of a new deployment; safe to repeat"),
                        ("add-pool", "approve capacity for a worker"), ("reassign", "move a waiting job to another group")):
         command = commands.add_parser(name, help=text)
         if name in ("init-ca", "server-certificate", "invite", "invite-again"):
@@ -41,6 +43,8 @@ def main(argv=None):
             command.add_argument("--ttl-seconds", type=int, default=900)
         if name in ("invite-again", "revoke", "add-pool"):
             command.add_argument("--agent-id", required=True)
+        if name == "register-store":
+            command.add_argument("--store", type=Path, required=True)
         if name == "add-pool":
             command.add_argument("--cpu-millicores", type=int, required=True)
             command.add_argument("--ram-bytes", type=int, required=True)
@@ -63,6 +67,9 @@ def main(argv=None):
         return
     engine = create_engine(Settings.from_env().database_url)
     try:
+        if options.command == "register-store":
+            register_store(engine, options.store.resolve())
+            return
         if options.command == "add-pool":
             worker_id, group_id = remote_dispatch.enroll_pool(
                 engine, options.agent_id, cpu_millicores=options.cpu_millicores, ram_bytes=options.ram_bytes,

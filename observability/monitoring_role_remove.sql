@@ -4,6 +4,6 @@
 BEGIN;
 DROP OWNED BY :"role";
 DROP ROLE :"role";
-DROP VIEW IF EXISTS tensorramp_monitoring.scheduling_events, tensorramp_monitoring.worker_inventories;
+DROP VIEW IF EXISTS tensorramp_monitoring.scheduling_events, tensorramp_monitoring.worker_inventories, tensorramp_monitoring.console_events;
 DROP SCHEMA IF EXISTS tensorramp_monitoring;
 COMMIT;

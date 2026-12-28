@@ -1,0 +1,18 @@
+# Local test cluster: one Kubernetes control node and two worker nodes. Nothing is published on the host except the API
+# server on 127.0.0.1. All TensorRamp services run on the node "control"; the other node holds only a worker agent, so it
+# can be lost without losing the control plane.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: tensorramp-k8s
+networking:
+  apiServerAddress: 127.0.0.1
+# A pod cannot set this itself. Docker workloads have the same kind of limit.
+kubeadmConfigPatches:
+  - |
+    kind: KubeletConfiguration
+    podPidsLimit: 256
+nodes:
+  - role: control-plane
+  - role: worker
+    labels: {tensorramp.org/role: control}
+  - role: worker

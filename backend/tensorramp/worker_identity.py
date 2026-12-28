@@ -10,6 +10,7 @@ from datetime import timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
+from sqlalchemy.orm import defer
 
 from . import pki, worker_auth
 from .models import WorkerAgent, WorkerCertificate, WorkerCredential, WorkerIdentity
@@ -60,7 +61,8 @@ def _locked(session, agent_id):
     # Same order as authentication: agent first, then its dependent rows.
     if session.get(WorkerAgent, agent_id, with_for_update=True, populate_existing=True) is None:
         return None
-    return session.get(WorkerIdentity, agent_id, with_for_update=True, populate_existing=True)
+    # The hash of the invitation is loaded only where it is compared: the console may revoke a worker but not read it.
+    return session.get(WorkerIdentity, agent_id, with_for_update=True, populate_existing=True, options=[defer(WorkerIdentity.invitation_hash)])
 
 
 def _revoke_certificates(session, agent_id, *, keep=()):
@@ -80,7 +82,7 @@ def revoke(session, agent_id):
         raise ValueError("Unknown remote worker")
     identity.revoked_at = identity.revoked_at or _now(session)
     _revoke_certificates(session, agent_id)
-    if session.get(WorkerCredential, agent_id) is not None:
+    if session.scalar(select(WorkerCredential.worker_id).where(WorkerCredential.worker_id == agent_id)) is not None:
         worker_auth.revoke(session, agent_id)
     session.flush()
     return identity

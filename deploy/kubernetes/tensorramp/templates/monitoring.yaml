@@ -1,0 +1,117 @@
+{{- if .Values.monitoring.enabled }}
+{{- $n := .Values.namespaces.monitoring }}
+{{- $root := . }}
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: prometheus, namespace: {{ $n }}}
+data:
+  prometheus.yml: |
+    global: {scrape_interval: 15s, evaluation_interval: 15s}
+    rule_files: [/etc/prometheus/rules.yml]
+    scrape_configs:
+      - job_name: tensorramp
+        scrape_timeout: 12s
+        static_configs:
+          - {targets: ["exporter:9464"], labels: {environment: {{ .Values.monitoring.environment }}}}
+      - job_name: worker-server
+        static_configs:
+          - {targets: ["worker-server.{{ .Values.namespaces.control }}:9465"], labels: {environment: {{ .Values.monitoring.environment }}}}
+      - job_name: prometheus
+        static_configs: [{targets: ["127.0.0.1:9090"]}]
+  rules.yml: |
+{{ required "rules.yml is missing" (.Files.Get "files/rules.yml") | indent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: grafana-provisioning, namespace: {{ $n }}}
+data:
+  datasource.yml: |
+    apiVersion: 1
+    datasources:
+      - {name: TensorRamp Prometheus, uid: tensorramp-prometheus, type: prometheus, access: proxy, url: "http://prometheus:9090",
+         isDefault: true, editable: false, jsonData: {timeInterval: 15s, httpMethod: POST}}
+  dashboards.yml: |
+{{ .Files.Get "files/dashboard-provider.yml" | indent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: grafana-dashboards, namespace: {{ $n }}}
+data:
+{{- range $path, $_ := .Files.Glob "files/dashboards/*.json" }}
+  {{ base $path }}: |
+{{ $root.Files.Get $path | indent 4 }}
+{{- end }}
+---
+{{- $services := list
+  (dict "name" "exporter" "uid" 65532 "port" 9464 "health" "/healthz" "ready" "/healthz" "grace" 5 "image" .Values.images.exporter
+        "memory" "128Mi")
+  (dict "name" "prometheus" "uid" 65534 "port" 9090 "health" "/-/healthy" "ready" "/-/ready" "grace" 30 "image" .Values.images.prometheus
+        "memory" "512Mi" "args" (list "--config.file=/etc/prometheus/prometheus.yml" "--storage.tsdb.path=/prometheus" "--storage.tsdb.retention.time=7d" "--storage.tsdb.retention.size=512MB"))
+  (dict "name" "grafana" "uid" 472 "port" 3000 "health" "/api/health" "ready" "/api/health" "grace" 15 "image" .Values.images.grafana "memory" "512Mi") }}
+{{- range $services }}
+apiVersion: v1
+kind: Service
+metadata: {name: {{ .name }}, namespace: {{ $n }}}
+spec:
+  selector: {app.kubernetes.io/component: {{ .name }}}
+  ports: [{port: {{ .port }}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .name }}
+  namespace: {{ $n }}
+  labels: {{- include "tr.labels" (dict "root" $root "component" .name) | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app.kubernetes.io/component: {{ .name }}}}
+  template:
+    metadata:
+      labels: {{- include "tr.labels" (dict "root" $root "component" .name) | nindent 8 }}
+    spec:
+      {{- include "tr.pod" (dict "root" $root "component" .name "uid" .uid) | nindent 6 }}
+      terminationGracePeriodSeconds: {{ .grace }}
+      containers:
+        - name: {{ .name }}
+          image: {{ include "tr.image" .image }}
+          {{- include "tr.container" $root | nindent 10 }}
+          {{- with .args }}
+          args: {{ toJson . }}
+          {{- end }}
+          ports: [{name: http, containerPort: {{ .port }}}]
+          startupProbe: {httpGet: {path: {{ .health }}, port: http}, periodSeconds: 2, failureThreshold: 60}
+          readinessProbe: {httpGet: {path: {{ .ready }}, port: http}, periodSeconds: 10, timeoutSeconds: 5}
+          livenessProbe: {httpGet: {path: {{ .health }}, port: http}, periodSeconds: 30, timeoutSeconds: 5, failureThreshold: 5}
+          resources: {requests: {cpu: 50m, memory: {{ .memory }}}, limits: {cpu: "1", memory: {{ .memory }}}}
+          {{- if eq .name "exporter" }}
+          env: [{name: TENSORRAMP_EXPORTER_DATABASE_URL_FILE, value: /secrets/url}]
+          volumeMounts: [{name: url, mountPath: /secrets, readOnly: true}]
+      volumes: [{name: url, secret: {secretName: {{ $root.Values.secrets.monitoring }}, defaultMode: 0440}}]
+          {{- else if eq .name "prometheus" }}
+          volumeMounts: [{name: config, mountPath: /etc/prometheus}, {name: data, mountPath: /prometheus}]
+      volumes: [{name: config, configMap: {name: prometheus}}, {name: data, persistentVolumeClaim: {claimName: prometheus}}]
+          {{- else }}
+          env:
+            - {name: GF_SECURITY_ADMIN_USER, value: admin}
+            - {name: GF_SECURITY_ADMIN_PASSWORD__FILE, value: /secrets/admin-password}
+            {{- range $name, $value := dict "GF_AUTH_ANONYMOUS_ENABLED" "false" "GF_USERS_ALLOW_SIGN_UP" "false" "GF_ANALYTICS_REPORTING_ENABLED" "false" "GF_ANALYTICS_CHECK_FOR_UPDATES" "false" "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES" "false" "GF_PLUGINS_PREINSTALL_DISABLED" "true" "GF_NEWS_NEWS_FEED_ENABLED" "false" }}
+            - {name: {{ $name }}, value: {{ $value | quote }}}
+            {{- end }}
+          volumeMounts:
+            - {name: password, mountPath: /secrets, readOnly: true}
+            - {name: provisioning, mountPath: /etc/grafana/provisioning/datasources/tensorramp.yml, subPath: datasource.yml}
+            - {name: provisioning, mountPath: /etc/grafana/provisioning/dashboards/tensorramp.yml, subPath: dashboards.yml}
+            - {name: dashboards, mountPath: /var/lib/grafana/dashboards}
+            - {name: data, mountPath: /var/lib/grafana}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: password, secret: {secretName: {{ $root.Values.secrets.grafana }}, defaultMode: 0440}}
+        - {name: provisioning, configMap: {name: grafana-provisioning}}
+        - {name: dashboards, configMap: {name: grafana-dashboards}}
+        - {name: data, persistentVolumeClaim: {claimName: grafana}}
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+          {{- end }}
+---
+{{- end }}
+{{- end }}

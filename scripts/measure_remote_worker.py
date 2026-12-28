@@ -105,7 +105,7 @@ def transport(url, root):
         return {}
 
     results = {}
-    with TestClient(create_app(url)) as client:
+    with TestClient(create_app(url, trusted=True)) as client:
         (root / "local").mkdir()
         context = local._transfer_context(fixtures.checkpoint_context.__pytest_wrapped__.obj(client, root / "local"))
         for state in ("created", "running"):  # both sides then pass the same runtime check
@@ -199,7 +199,7 @@ def lifecycle(url, root):
             "completion_to_confirmed_release", "silent_agent_to_expired_lease")
     samples = {key: [] for key in keys}
     seconds = lambda later, earlier: (later - earlier).total_seconds()
-    with TestClient(create_app(url)) as client:
+    with TestClient(create_app(url, trusted=True)) as client:
         site = Site(client.app.state.engine, root, lease_seconds=6)
         try:
             now = lambda: _now(site.engine)

@@ -1,5 +1,108 @@
 # Implementation status
 
+**Full list by strength of evidence:** `PROJECT_ACCEPTANCE.md`.
+
+## Preparation of the first managed GPU session (2026-12-28 UTC)
+
+**Offline only. No AWS, no GPU. No managed GPU job has ever run.**
+
+| Capability | Status |
+|---|---|
+| Runbook with commands, clock, cost, stop rules, teardown (`AWS_GPU_RUNBOOK.md`) | Written; shell syntax checked with a stand-in for the AWS tool |
+| Control plane setup with restricted roles: `start`, checks, invitation, enrollment, operator commands | **Simulated**: real scripts in Linux containers, with stand-ins for systemd, sudo and Docker |
+| CUDA image readable for the training user | Implemented; fault and fix shown with a small image. **The real image was never built** |
+| Database roles on a new PostgreSQL server | Implemented; **locally verified** |
+| Simulated GPU job with crash and foreign process, server under the scheduler role | **Simulated**; no statement refused |
+| Repeated MLflow delivery | **Locally verified** on a copy: 19 records again, no change (`MLFLOW_PROVENANCE.md`) |
+| The GPU session itself | **Pending**: GPU quota, paid account plan, approval |
+
+## Operational hardening and daily use (2026-12-27; migration 0035)
+
+**Local only. CPU only.**
+
+| Capability | Status |
+|---|---|
+| Six restricted database roles; services no longer use the superuser | Implemented; **locally verified**: allowed and forbidden statements against PostgreSQL. Limits damage, does not separate tenants |
+| One command for setup, start, stop, status, worker, administrator, backup | Implemented; **locally verified** on development and on an empty platform |
+| Tenants, quotas, scheduling policy, approval of targets, revoking remote workers in the console | Implemented; **locally verified**. Memberships stay part of the account |
+| Inviting remote workers, offering capacity, GPU approval | Command line only, on purpose |
+| Readiness checklist, reasons for waiting, quota next to capacity | Implemented; **locally verified** from real state |
+| Metrics, six new alerts and a dashboard for console, access and quotas | Implemented; **locally verified**: collected, and rules evaluated, by the running Prometheus. The new alerts were not seen firing with real causes |
+| Acceptance run from an empty platform, 13 steps with real CPU containers | **Locally verified** |
+| Helm charts and AWS scripts with restricted roles | **Partially completed**: rendered and tested offline; not installed on a cluster, not run on Linux or AWS |
+| TLS, identity provider, second factor | **Pending** |
+| Managed GPU work, steps A to F in `GPU_ROADMAP.md` | **Pending**: the AWS GPU quota is 0 |
+
+- **Guides:** `LOCAL_DEVELOPMENT.md`, `CONSOLE_SECURITY.md`. **Decision:** 0039.
+
+## Authenticated console and job management (2026-12-28 UTC)
+
+**Local only. CPU only.**
+
+| Capability | Status |
+|---|---|
+| Accounts, Argon2id, sessions, CSRF, login limits, roles, audit trail (migration 0034) | Implemented; **locally verified** |
+| Tenant limits as database views below every console query | Implemented; **locally verified**, with a test that finds tables without a view |
+| Submit, cancel, submit again; form with server check and confirmation | Implemented; **locally verified** in Chrome with real CPU containers, checkpoints and MLflow |
+| Recovery after a killed container, seen from the browser | **Locally verified** on one Mac |
+| Old job API closed by default | Implemented; **locally verified** |
+| Changed Helm chart (`jobApi.trusted`) and AWS files (revision 0034) | Implemented; rendered and unit-tested only, not installed again |
+| Physical GPU, pretrained LoRA, QLoRA from the console | **Not enabled**, on purpose |
+| Pause and resume by a person | Not supported by the scheduler; pauses by the scheduler are shown |
+| `SELECT`-only database role | Done in the next milestone, see above |
+| TLS, identity provider, second factor | **Pending** |
+| First AWS GPU validation | **Pending**: GPU quota and account eligibility are not confirmed |
+
+- **Guide:** `CONSOLE_SECURITY.md`. **Decision:** 0038, accepted with changes.
+
+## Frontend and read-only console API (2026-12-27 local, 2026-12-28 UTC)
+
+**Read-only at that time; login and changes followed on 2026-12-28, see above.**
+
+| Capability | Status |
+|---|---|
+| Console API: 27 `GET` routes, typed, bounded pages, read-only sessions, loopback only | Implemented; **locally verified** on disposable databases, the test registry and the development registry |
+| Landing page with recorded evidence and its scope | Implemented; **locally verified** in Chrome |
+| Overview, jobs, workers, scheduler, recovery | Implemented; **locally verified**. Busy states were checked with the test registry, because development has no managed jobs or workers |
+| Training comparison and vLLM analytics | Implemented; **locally verified** against the registered Kaggle evidence |
+| Light and dark, desktop to phone, keyboard, accessibility rules | **Locally verified** with Chrome and axe-core only |
+| Live physical GPU data | **Pending**: no GPU worker exists |
+| Database role with `SELECT` only for the console | **Pending** |
+| Login, roles, submitting and cancelling jobs | Done in the next milestone, see above |
+
+- **Guide:** `FRONTEND.md`. **Decisions:** 0037 (accepted), 0038 (accepted later). No migration.
+
+## Local Kubernetes and Helm (2026-12-27 UTC)
+
+**CPU only. Nothing here is GPU-verified.**
+
+| Capability | Status |
+|---|---|
+| Two Helm charts, namespaces, probes, limits, secrets by name, volumes | Implemented; **locally verified** on Kubernetes 1.36.4, installed twice from zero |
+| Network policies, agent rights, admission policy | **Locally verified** from inside the cluster; 14 forbidden pods refused |
+| Agent that runs training as pods | Implemented; **locally verified** with real CPU pods |
+| Checkpoints, recovery on another node, equality with the uninterrupted run | **Locally verified** for the small generated LoRA workload |
+| Preemption, killed agent, restarts of server and database, graceful stop | **Locally verified** |
+| Lost node: end of authority, quarantine, proof after return | **Locally verified** with a frozen node container |
+| Uninstall and install again with all data | **Locally verified** |
+| MLflow delivery, Prometheus, Grafana | **Locally verified** in the cluster |
+| GPU profile | **Partially completed**: renders; the agent refuses it |
+| GPU pod, separate machines, cloud volumes, real network | **Pending** |
+
+- **Not specific to Kubernetes, found here:** a healthy workload was ended when the control plane was away for more than 5 s, or when it needed more than 5 s to start (both fixed); there was no command to register the checkpoint store, which would also have stopped the AWS experiment at its first checkpoint (fixed in both).
+- **Runbook:** `KUBERNETES_RUNBOOK.md`. **Decision:** 0036. No migration.
+
+## AWS GPU validation (2026-12-27 UTC, in progress)
+
+| Part | Status |
+|---|---|
+| Provisioning, limits, teardown, automatic shutdown | Implemented; **verified in AWS** for the control plane; GPU machine **simulated** only |
+| Linux control plane, host-network monitoring, MLflow server | **Verified** on one AWS machine, 19 of 19 checks, TLS 1.3 |
+| Linux setup of the GPU worker | Implemented; only its enrollment stages were run, on the control plane |
+| Measurement and stale-token tools | Implemented; **locally verified** on a simulated GPU job |
+| Account preflight | Run; **failed**: GPU quota 0, organization policy denies EC2 in `us-east-1` but not in `us-east-2`, Free plan. Prices and credits confirmed |
+| Real machines, GPU, cross-host TLS, recovery, quarantine drill | **Pending** |
+
 ## Native CUDA worker (2026-12-27 UTC)
 
 **No GPU was used. Nothing in this table is GPU-verified.**
@@ -19,7 +122,7 @@
 | Validation script for a real host | Implemented; its logic tested with simulated tools |
 | Dashboard 5, four alerts | Queries **locally verified** with invented numbers; no real GPU data |
 | Private network option of the worker server | Implemented; refusal tests only |
-| AWS and Kubernetes | **Plans only** |
+| AWS and Kubernetes | Plans only at that time; see the newer entries above |
 
 - **Tests:** 654 passed, 0 failed, 4 skipped. Both databases at 0033 without drift.
 - **Runbook:** `CUDA_WORKER.md`. **Decision:** 0035.

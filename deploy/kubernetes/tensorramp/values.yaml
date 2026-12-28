@@ -1,0 +1,46 @@
+# Secrets are never values: this chart only names them. docs/KUBERNETES_RUNBOOK.md creates them.
+namespaces: {control: tensorramp-control, workers: tensorramp-workers, monitoring: tensorramp-monitoring}
+
+# digest pins an image that comes from a registry. Images loaded into a node by hand have only a tag.
+images:
+  control: {name: "tensorramp-control:local", digest: ""}
+  mlflow: {name: "tensorramp-mlflow:local", digest: ""}
+  exporter: {name: "tensorramp-exporter:local", digest: ""}
+  postgres: {name: "postgres:17", digest: "sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a"}
+  prometheus: {name: "prom/prometheus:v3.17.0", digest: "sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c"}
+  grafana: {name: "grafana/grafana:13.4.1", digest: "sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7"}
+imagePullPolicy: IfNotPresent
+
+secrets:
+  database: tensorramp-database          # password, url of the owner: PostgreSQL and init containers only
+  databaseRoles: tensorramp-database-roles  # scheduler-url, tracking-url: what the services use
+  authority: tensorramp-ca-key           # ca.key: only the worker server mounts it
+  serverCertificate: tensorramp-worker-server  # ca.pem, server.pem
+  monitoring: tensorramp-monitoring-url  # url of the read-only role
+  grafana: tensorramp-grafana            # admin-password
+
+nodeSelector: {}      # where the control plane, tracking and monitoring run
+storageClassName: ""  # empty: the cluster's default
+storage: {database: 2Gi, checkpoints: 5Gi, tracking: 1Gi, metrics: 1Gi, grafana: 1Gi}
+
+workerServer:
+  enrollment: true     # the enrollment port; switch it off after the last worker has joined
+  leaseSeconds: 30
+  quarantineSeconds: 120
+  # Physical GPU jobs keep waiting unless this is true. Not verified on Kubernetes: leave it off.
+  enablePhysicalGpu: false
+
+# The job API has no login. While this is false it answers only health checks.
+jobApi: {trusted: false}
+
+tracking: {enabled: true, intervalSeconds: 10}
+monitoring: {enabled: true, environment: kubernetes}
+
+workers:
+  # The only images an agent may start, as named in the pods.
+  trainingImages: ["docker.io/library/tensorramp-cpu-worker:managed-llm-fixture-v3"]
+  # Upper bound for everything in the worker namespace. Keep it at the sum of the approved pools plus the agents:
+  # TensorRamp decides what runs; this only limits damage.
+  quota: {cpu: "5", memory: 6Gi, pods: "8", gpus: "0"}
+  # How agents reach the Kubernetes API, for the network policy. Addresses and port behind the `kubernetes` service.
+  apiServer: {cidrs: [], port: 6443}

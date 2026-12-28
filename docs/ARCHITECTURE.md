@@ -1,5 +1,47 @@
 # Architecture
 
+## Operation on one machine (migration 0035, 2026-12-27; local)
+
+```
+scripts/tensorramp.sh ─ setup: owner account ─ migrations, roles, store
+                      └ start
+   console API ── console_read / console_auth / console_changes ─┐
+   scheduler and supervisor ── scheduler ────────────────────────┼─ PostgreSQL
+   publisher ── tracking ── MLflow                               │
+   exporter ── tensorramp_monitor ── Prometheus ── Grafana ──────┘
+   worker containers: no network, no database account
+```
+
+Each service has its own database role with the rights it needs; PostgreSQL refuses the rest. Tenants (name, limits, version) and approvals of targets are managed in the console. Quota, approved capacity and detected capacity are three separate numbers. Details: `CONSOLE_SECURITY.md`, decision 0039.
+
+## Authenticated console (2026-12-28; local)
+
+```
+person ─ browser ─ gateway (3100, fixed routes) ─ console API (8010)
+                                                    ├─ session, role, CSRF ─ console_accounts, console_sessions
+                                                    ├─ read:   read-only transaction ─ tenant views ─ job tables
+                                                    └─ change: one transaction ─ enroll / cancel ─ audit
+                       scheduler ─ reservation ─ dispatch ─ lease ─ container ─ checkpoint ─ result ─ MLflow   (unchanged)
+```
+
+The console adds no way to execute anything. A submission creates the same rows as the command line and waits for the same scheduler; cancelling uses the same fencing and proof of termination. Views in the schema `tensorramp_console` replace the job tables for everybody but administrators, so a query cannot forget the tenant. The job API without login is closed by default. Browser sessions and worker certificates share nothing. Details: `CONSOLE_SECURITY.md`, decision 0038.
+
+## Frontend and reading (2026-12-27; login added 2026-12-28, see above)
+
+The browser talks only to the Next.js server on `127.0.0.1:3100`. Its gateway forwards `GET` for a fixed list of sections to `tensorramp.console_api` on `127.0.0.1:8010`, without cookies or headers. That process has only `GET` routes and read-only PostgreSQL sessions. It checks Prometheus, Grafana and MLflow on loopback and never passes on a login. The job API with `POST /jobs` is a different process and cannot be reached through the frontend. The landing page is built from `evidence_catalogue.json` and needs no database. See `FRONTEND.md` and decision 0037.
+
+## Kubernetes deployment (2026-12-27; local, CPU only)
+
+Two Helm charts. `tensorramp` holds PostgreSQL, API, worker server, checkpoint volume, MLflow, Prometheus and Grafana in two namespaces, plus the rules of a third namespace for workers. `tensorramp-worker` holds one agent for one node.
+
+| Question | Answered by |
+|---|---|
+| Which job runs, where, with how much capacity, under which fencing token | **TensorRamp**, in PostgreSQL |
+| Is there room on the node; start and stop the one ordered pod; keep services running | **Kubernetes** |
+| Did the container end | The node's own report, read by the agent, kept by a finalizer |
+
+`kubernetes_runtime.py` offers the agent the same operations as its Docker runtime. A pod is created with a scheduling gate, its identity is committed, then the gate is removed. Agent and workload share a volume and talk through named pipes. Kubernetes never retries a training pod. A resource quota and an admission policy limit what an agent could do if it were compromised; they never choose work. No schema change. See decision 0036, `KUBERNETES_RUNBOOK.md` and `KUBERNETES_PLAN.md`.
+
 ## Native CUDA workers (migration 0033, 2026-12-27; simulated only)
 
 A GPU worker is a remote pool that owns approved devices. The agent on its host observes them with `nvidia-smi` and reports to the control plane, which stores the latest observation per device in `gpu_observations`. A GPU job is admitted only onto an approved, healthy, unused and recently observed device; the reservation names its UUID. The agent creates a container with exactly that device, checks what Docker recorded, and confirms from the host that the container runs on it. Ending a reservation needs a matching row in `gpu_releases`: container gone, no process left, device clear, same runtime generation. A trigger enforces this. Modules: `nvidia.py` (host facts), `gpu_pools.py` (rules and evidence), `cuda_worker.py` (container entry point), `llm_contract.py` (accepted CUDA workload). See `CUDA_WORKER.md` and decision 0035.
@@ -72,7 +114,7 @@ Phase 3 extends the same manifest and registry with LLM result version two. The 
 
 Phase 4 uses PostgreSQL row locks, monotonic job-scoped fencing tokens, a deferred commit-time check, immutable managed-checkpoint metadata and an authoritative pointer. An experimental broker runs the real CPU workload in separate isolated processes, relays heartbeats and fenced checkpoint operations, and supports a caller-managed expired-lease reconciliation loop with durable bounded attempts. The broker retains database access. At the original Phase 4 scope, worker resource metadata was simulated. The macOS sandbox enforces specific tested store/network restrictions, but is same-user, macOS-specific and not a production or independently audited untrusted-worker boundary. See decisions/0006-fenced-checkpoints.md and 0007-local-worker-recovery.md for trust, orphans and limitations. No authenticated worker API, automatically installed daemon or remote execution exists.
 
-The worker launch interface selects either the existing macOS sandbox or a restricted local ARM64 Linux CPU container from an explicitly identified local image. NVIDIA and Kubernetes runtimes still fail closed before claiming. The container has no network, authoritative-store mount, host credentials or Docker socket, runs non-root with a read-only root, dropped capabilities and bounded resources; specific denial tests passed on Docker Desktop Apple Silicon, not native Linux or a comprehensive hostile-code audit. The job-scoped supervisor reports structured events, handles termination and retries transient DB failures a bounded number of times. Real worker/container death, naturally elapsed DB lease expiry, broker SIGKILL and new reconciler/broker processes were tested with exact CPU recovery. Fencing remains essential if an orphan cannot exit promptly. See decisions/0008-worker-runtime-and-supervision.md. No system service is installed, and checkpoint storage is not transactionally coupled to PostgreSQL.
+The worker launch interface selects either the existing macOS sandbox or a restricted local ARM64 Linux CPU container from an explicitly identified local image. NVIDIA and Kubernetes runtimes (*for this local launcher; remote agents have both since 2026-12-27*) still fail closed before claiming. The container has no network, authoritative-store mount, host credentials or Docker socket, runs non-root with a read-only root, dropped capabilities and bounded resources; specific denial tests passed on Docker Desktop Apple Silicon, not native Linux or a comprehensive hostile-code audit. The job-scoped supervisor reports structured events, handles termination and retries transient DB failures a bounded number of times. Real worker/container death, naturally elapsed DB lease expiry, broker SIGKILL and new reconciler/broker processes were tested with exact CPU recovery. Fencing remains essential if an orphan cannot exit promptly. See decisions/0008-worker-runtime-and-supervision.md. No system service is installed, and checkpoint storage is not transactionally coupled to PostgreSQL.
 
 CPU workers publish an immutable managed result and complete the job/attempt in one transaction, with current-lease checks, database triggers and a deferred commit-time expiry guard. An additional API validates completed LLM bundles, persists their metadata and selection, and checks their final adapter/checkpoint hashes against the authoritative snapshot using the same ledger and guards. Identical committed retries are idempotent; stale/conflicting publications fail, and a newer attempt can finish from a prior final checkpoint. This does not yet execute LLMs under a managed worker, retain the input bundle, or prove honest evaluation. Manual imports remain separate; see decisions/0009-managed-results.md.
 

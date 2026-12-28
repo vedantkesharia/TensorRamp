@@ -1,5 +1,7 @@
 # Native CUDA worker
 
+**For the AWS session use `AWS_GPU_RUNBOOK.md`.** It has the exact commands; operator commands go through `control-plane.sh operate`.
+
 How a Linux machine with an NVIDIA GPU runs managed TensorRamp training, and how its GPU is given back safely.
 
 **Status (2026-12-27): no GPU has run this code.** Everything below was tested with a simulated NVIDIA host.
@@ -175,7 +177,7 @@ Start each job with `cuda_validation.py --physical-gpu-approved submit --group-i
 | Normal run | Nothing | `succeeded`, one release record |
 | Agent crash | `kill -9` the agent after a checkpoint, start it again | Old container removed, GPU proven free, second attempt with a higher token resumes |
 | Container crash | `docker kill` this job's container | Same, without waiting for the lease |
-| Lost connection | Block the worker port in the security group for two minutes | Workload stops before its lease ends; GPU held until the agent reports |
+| Lost connection | `deploy/aws/worker.sh block 150 ADDRESS`: drops the packets on the worker itself and restores them on its own. Changing the security group does **not** work: AWS lets open connections continue | Workload stops before its lease ends; GPU held until the agent reports |
 | Foreign process | Start a second, own CUDA container while a job runs | Release waits; after you stop that container, the GPU is released |
 | Second job | Submit two jobs together | The second waits; both never run at once |
 

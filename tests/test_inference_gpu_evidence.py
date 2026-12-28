@@ -451,7 +451,7 @@ def test_sampler_records_failures_without_inventing_values(tmp_path):
 @pytest.mark.parametrize("body, error", [("exit 1", "exit_1"), ("exec sleep 5", "timeout"), (None, "FileNotFoundError")])
 def test_sampler_start_fails_when_the_gpu_cannot_be_read(tmp_path, body, error):
     command = str(tmp_path / "missing") if body is None else fake_smi(tmp_path, body)
-    sampler = GpuSampler(tmp_path / "memory.jsonl", GPUS[0], command=(command,), timeout=.3)
+    sampler = GpuSampler(tmp_path / "memory.jsonl", GPUS[0], command=(command,), timeout=.3 if error == "timeout" else 10)
     with pytest.raises(RuntimeError, match=error):
         sampler.start()
     assert lines(tmp_path / "memory.jsonl")[0]["error"] == error

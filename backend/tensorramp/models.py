@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, JSON, DateTime, ForeignKey, ForeignKeyConstraint, func, Integer, Boolean, BigInteger, CheckConstraint, UniqueConstraint, Index, Text
+from sqlalchemy import Column, String, JSON, DateTime, ForeignKey, ForeignKeyConstraint, func, Integer, Boolean, BigInteger, CheckConstraint, UniqueConstraint, Index, Text, Identity, text
 from sqlalchemy.orm import declarative_base
 
 Base = declarative_base()
@@ -517,7 +517,9 @@ class SchedulingPoolMember(Base):
 class TenantQuota(Base):
     __tablename__ = "tenant_quotas"
     __table_args__ = (CheckConstraint("max_jobs > 0 AND max_cpu_millicores >= 0 AND max_ram_bytes >= 0 AND max_gpus >= 0 AND max_vram_bytes >= 0 AND budget_microusd >= 0", name="tenant_quota_limits"),
-                      CheckConstraint("weight BETWEEN 1 AND 100", name="tenant_weight_range"),)
+                      CheckConstraint("weight BETWEEN 1 AND 100", name="tenant_weight_range"),
+                      CheckConstraint("version >= 1", name="tenant_quota_version"),
+                      Index("uq_tenant_quotas_name", "name", unique=True))
     id = Column(String(36), primary_key=True)
     max_jobs = Column(Integer, nullable=False)
     max_cpu_millicores = Column(BigInteger, nullable=False)
@@ -526,6 +528,8 @@ class TenantQuota(Base):
     max_vram_bytes = Column(BigInteger, nullable=False)
     budget_microusd = Column(BigInteger, nullable=False)
     weight = Column(Integer, nullable=False, server_default="1")
+    name = Column(String(64))
+    version = Column(Integer, nullable=False, server_default="1")  # grows with every change made in the console
 
 
 class LocalCPUPool(Base):
@@ -690,3 +694,106 @@ Index("ix_reservation_worker_time", ResourceReservation.worker_id, ResourceReser
 
 Index("one_active_pool_preemption", PreemptionRequest.worker_id, unique=True,
       postgresql_where=PreemptionRequest.state.in_(("requested", "stopping", "termination_confirmed")))
+
+
+class ConsoleAccount(Base):
+    """A person who may use the console. Never related to worker identities."""
+    __tablename__ = "console_accounts"
+    __table_args__ = (
+        CheckConstraint("role IN ('administrator','operator','viewer')", name="console_account_role"),
+        CheckConstraint("username ~ '^[a-z][a-z0-9._-]{2,63}$'", name="console_account_username"),
+        CheckConstraint("password_hash LIKE '$argon2id$%'", name="console_account_hash"),
+    )
+    id = Column(String(36), primary_key=True)
+    username = Column(String(64), nullable=False, unique=True)
+    password_hash = Column(String(256), nullable=False)
+    role = Column(String(16), nullable=False)
+    must_change_password = Column(Boolean, nullable=False)
+    password_changed_at = Column(DateTime(timezone=True), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.clock_timestamp(), nullable=False)
+    disabled_at = Column(DateTime(timezone=True))
+
+
+class ConsoleAccountTenant(Base):
+    __tablename__ = "console_account_tenants"
+    account_id = Column(String(36), ForeignKey("console_accounts.id"), primary_key=True)
+    tenant_id = Column(String(36), ForeignKey("tenant_quotas.id"), primary_key=True)
+
+
+class ConsoleSession(Base):
+    """Holds the hash of the cookie, never the cookie."""
+    __tablename__ = "console_sessions"
+    __table_args__ = (
+        CheckConstraint("length(token_hash) = 64 AND expires_at > created_at", name="console_session_values"),
+        CheckConstraint("(ended_at IS NULL) = (end_reason IS NULL)", name="console_session_end"),
+        Index("ix_console_sessions_account", "account_id", "ended_at"),
+    )
+    id = Column(String(36), primary_key=True)
+    account_id = Column(String(36), ForeignKey("console_accounts.id"), nullable=False)
+    token_hash = Column(String(64), nullable=False, unique=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.clock_timestamp(), nullable=False)
+    last_active_at = Column(DateTime(timezone=True), server_default=func.clock_timestamp(), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    ended_at = Column(DateTime(timezone=True))
+    end_reason = Column(String(32))
+
+
+class ConsoleLoginLimit(Base):
+    """Failed logins per name. The key is a hash, because people type passwords into the name field."""
+    __tablename__ = "console_login_limits"
+    __table_args__ = (CheckConstraint("failures >= 0 AND length(key) = 64", name="console_login_limit_values"),)
+    key = Column(String(64), primary_key=True)
+    failures = Column(Integer, nullable=False)
+    window_started_at = Column(DateTime(timezone=True), nullable=False)
+    blocked_until = Column(DateTime(timezone=True))
+
+
+class ConsoleAuditEvent(Base):
+    """Append-only; a trigger refuses changes."""
+    __tablename__ = "console_audit_events"
+    __table_args__ = (
+        CheckConstraint("origin IN ('browser','command_line') AND outcome IN ('done','refused')", name="console_audit_values"),
+        Index("ix_console_audit_target", "target_id"),
+    )
+    id = Column(BigInteger, Identity(), primary_key=True)
+    occurred_at = Column(DateTime(timezone=True), server_default=func.clock_timestamp(), nullable=False)
+    account_id = Column(String(36), ForeignKey("console_accounts.id"))
+    origin = Column(String(16), nullable=False)
+    action = Column(String(48), nullable=False)
+    outcome = Column(String(16), nullable=False)
+    reason = Column(String(64))
+    target_id = Column(String(36))
+    tenant_id = Column(String(36))
+
+
+class SubmissionTarget(Base):
+    """A supervisor group for jobs from the console, with the dataset fingerprints its image computed.
+
+    checked: its image was tried on this machine. approved: an administrator allows new jobs. withdrawn: no longer.
+    """
+    __tablename__ = "submission_targets"
+    __table_args__ = (Index("uq_submission_targets_active_name", "name", unique=True, postgresql_where=text("withdrawn_at IS NULL")),
+                      CheckConstraint("withdrawn_at IS NULL OR approved_at IS NOT NULL", name="submission_target_withdrawal"))
+    group_id = Column(String(36), ForeignKey("supervisor_groups.id"), primary_key=True)
+    name = Column(String(64), nullable=False)
+    image_id = Column(String(71), nullable=False)
+    workloads = Column(JSON, nullable=False)
+    checked_at = Column(DateTime(timezone=True), server_default=func.clock_timestamp(), nullable=False)
+    approved_at = Column(DateTime(timezone=True))
+    withdrawn_at = Column(DateTime(timezone=True))
+
+
+class JobSubmission(Base):
+    __tablename__ = "job_submissions"
+    __table_args__ = (
+        CheckConstraint("length(request_hash) = 64 AND retry_of <> job_id", name="job_submission_values"),
+        Index("ix_job_submissions_retry", "retry_of"),
+    )
+    job_id = Column(String(36), ForeignKey("training_jobs.id"), primary_key=True)
+    account_id = Column(String(36), ForeignKey("console_accounts.id"), nullable=False)
+    tenant_id = Column(String(36), ForeignKey("tenant_quotas.id"), nullable=False)
+    group_id = Column(String(36), ForeignKey("submission_targets.group_id"), nullable=False)
+    workload = Column(String(32), nullable=False)
+    request_hash = Column(String(64), nullable=False)
+    retry_of = Column(String(36), ForeignKey("training_jobs.id"))
+    submitted_at = Column(DateTime(timezone=True), server_default=func.clock_timestamp(), nullable=False)

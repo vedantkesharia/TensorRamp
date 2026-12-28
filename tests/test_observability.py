@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from observability_support import ROOT, condition, disposable_postgres, exporter_process, parse, value
 from tensorramp import exporter, leases, oplog, resources, worker_metrics
 from tensorramp.admission import configure_tenant
+from tensorramp.console_api import METRICS as CONSOLE
 from tensorramp.exporter import METRICS, SELF, Collector, Samples, database_url, render
 from tensorramp.local_supervision import configure_simulated_group, enroll, reserve_next_simulated
 from tensorramp.models import (ExecutionAttempt, Job, LatestCheckpoint, ManagedCheckpoint, ResourceReservation,
@@ -281,6 +282,29 @@ def test_series_do_not_grow_with_data_and_never_carry_identities(database):
     ids = {item for launched in launches for item in launched if isinstance(item, str)}
     page = database.collector().collect()
     assert not any(item in page for item in ids) and not re.search(r"[0-9a-f]{8}-[0-9a-f]{4}", page)
+
+
+def test_people_quotas_and_targets_are_counted_without_names(database):
+    from tensorramp.models import ConsoleAccount, ConsoleAuditEvent, SubmissionTarget
+    simulated_worker(database.engine)
+    group, _, _, _ = launch(database.engine)
+    person, secret_name = str(uuid.uuid4()), "somebody-private"
+    with Session(database.engine) as session, session.begin():
+        session.add(ConsoleAccount(id=person, username=secret_name, password_hash="$argon2id$" + "x" * 80, role="operator", must_change_password=False, password_changed_at=datetime.now(timezone.utc)))
+        session.flush()
+        for action, outcome, reason in (("job_submitted", "done", None), ("job_cancelled", "done", None), ("job_retried", "done", None), ("policy_changed", "done", "ordering"),
+                                        ("something_new", "done", None), ("login", "refused", "invalid_credentials"), ("login", "refused", "invalid_credentials"),
+                                        ("jobs", "refused", "not_allowed")):
+            session.add(ConsoleAuditEvent(account_id=person, origin="browser", action=action, outcome=outcome, reason=reason))
+        job = add_job(session)
+        session.add(SupervisedJob(job_id=job.id, group_id=group, retry_base_seconds=1, last_admission_reason="quota_jobs"))
+        session.add(SubmissionTarget(group_id=group, name=secret_name, image_id="sha256:" + "0" * 64, workloads={}, approved_at=None))
+    values = database.read()
+    seen = lambda name, **labels: values[(name, frozenset(labels.items()))]
+    assert [seen("tensorramp_console_actions_total", action=name) for name in ("job_submitted", "job_cancelled", "job_retried", "policy_changed", "other")] == [1] * 5
+    assert seen("tensorramp_console_refusals_total", kind="authentication") == 2 and seen("tensorramp_console_refusals_total", kind="authorization") == 1
+    assert seen("tensorramp_queue_blocked_jobs", reason="quota_jobs") == 1 and seen("tensorramp_execution_targets", state="awaiting_approval") == 1
+    assert secret_name not in database.collector().collect() and person not in database.collector().collect()
 
 
 def test_counters_only_increase(database):
@@ -718,7 +742,7 @@ METRIC = re.compile(r"\btensorramp_[a-z_]+\b")
 
 def series_names():
     names = {}
-    for name, (kind, _, labels) in {**METRICS, **SELF}.items():
+    for name, (kind, _, labels) in {**METRICS, **SELF, **CONSOLE}.items():
         for suffix in ("_sum", "_count") if kind == "summary" else ("",):
             names[name + suffix] = labels
     worker = worker_metrics.P
@@ -754,12 +778,12 @@ def check_expression(expression):
             assert re.search("_(total|bucket|sum|count)$", name), f"rate of a gauge: {name}"
             continue
         base = re.sub("_(sum|count)$", "", name)
-        assert {**METRICS, **SELF}.get(name, {**METRICS, **SELF}.get(base))[0] in ("counter", "summary"), f"rate of a gauge: {name}"
+        assert {**METRICS, **SELF, **CONSOLE}.get(name, {**METRICS, **SELF}.get(base))[0] in ("counter", "summary"), f"rate of a gauge: {name}"
 
 
 def test_alert_rules_are_complete_and_use_existing_series():
     names = [rule.get("alert") or rule["record"] for group in RULES["groups"] for rule in group["rules"]]
-    assert len(names) == len(set(names)) and len(ALERTS) == 18
+    assert len(names) == len(set(names)) and len(ALERTS) == 24
     for name, rule in ALERTS.items():
         check_expression(rule["expr"])
         assert set(rule) <= {"alert", "expr", "for", "labels", "annotations"}
@@ -775,11 +799,11 @@ def test_conditions_only_claim_what_one_snapshot_can_show():
     assert condition(ALERTS["TensorRampRepeatedExpiry"]["expr"], healthy) is None
 
 
-def test_prometheus_is_local_and_collects_only_the_exporter():
+def test_prometheus_is_local_and_collects_only_known_services():
     config = yaml.safe_load((ROOT / "observability/prometheus/prometheus.yml").read_text())
     assert set(config) == {"global", "rule_files", "scrape_configs"}  # no remote_write, no alertmanager
     targets = {target for job in config["scrape_configs"] for entry in job.get("static_configs", ()) for target in entry["targets"]}
-    assert targets == {"exporter:9464", "localhost:9090"}
+    assert targets == {"exporter:9464", "localhost:9090", "host.docker.internal:8010"}
     listed, = [entry["files"] for job in config["scrape_configs"] for entry in job.get("file_sd_configs", ())]
     assert listed == ["/etc/prometheus/targets/worker-server.json"]
     assert json.loads((ROOT / "observability/prometheus/targets/worker-server.json").read_text()) == []  # nothing by default
@@ -791,7 +815,7 @@ def test_dashboards_use_existing_series_and_the_provisioned_datasource():
     compose = yaml.safe_load((ROOT / "compose.observability.yaml").read_text())
     assert f"./observability/grafana/dashboards:{provider['options']['path']}:ro" in compose["services"]["grafana"]["volumes"]
     assert set(DASHBOARDS) == {"tensorramp-control-plane", "tensorramp-reliability", "tensorramp-tracking", "tensorramp-evidence",
-                               "tensorramp-workers"}
+                               "tensorramp-workers", "tensorramp-console"}
     recorded = {rule["record"] for group in RULES["groups"] for rule in group["rules"] if "record" in rule}
     for name, board in DASHBOARDS.items():
         assert board["uid"] == name and board["title"]

@@ -360,12 +360,16 @@ class _CertificateProtocol(H11Protocol):
         self.app = identified
 
 
+def check_exposure(host, private_network):
+    address = ipaddress.ip_address(host)
+    if not address.is_loopback and not (private_network and address.is_private and not address.is_unspecified
+                                        and not address.is_link_local):
+        raise ValueError("Exposure beyond this machine is not approved; only loopback addresses are accepted")
+
+
 class TlsServer(uvicorn.Server):
     def __init__(self, app, context, host, port, *, private_network=False):
-        address = ipaddress.ip_address(host)
-        if not address.is_loopback and not (private_network and address.is_private and not address.is_unspecified
-                                            and not address.is_link_local):
-            raise ValueError("Exposure beyond this machine is not approved; only loopback addresses are accepted")
+        check_exposure(host, private_network)
         context.sni_callback = lambda *_: worker_metrics.handshakes.add()
         config = uvicorn.Config(app, host=host, port=port, http=_CertificateProtocol, ws="none", lifespan="on",
                                 proxy_headers=False, server_header=False, access_log=False, log_config=None,
@@ -442,11 +446,24 @@ def _gpu_metrics(rows):
                       [(n, r.quarantined or 0) for n, r in named])
 
 
-def metrics_server(engine, port):
+def metrics_server(engine, port, host="127.0.0.1"):
+    """Counters at /metrics, and /healthz and /ready for probes. Plain HTTP: counters only, no identifiers but GPU UUIDs."""
     class Handler(BaseHTTPRequestHandler):
         timeout = 5
 
         def do_GET(self):
+            if self.path in ("/healthz", "/ready"):
+                status = 200
+                if self.path == "/ready":
+                    try:
+                        with engine.connect() as connection:
+                            connection.execute(text("SELECT 1"))
+                    except SQLAlchemyError:
+                        status = 503
+                self.send_response(status)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if self.path != "/metrics":
                 self.send_error(404)
                 return
@@ -462,7 +479,7 @@ def metrics_server(engine, port):
 
         def log_message(self, *_):
             pass
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = ThreadingHTTPServer((host, port), Handler)
     server.daemon_threads = True
     return server
 
@@ -491,6 +508,7 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=9443)
     parser.add_argument("--enrollment-port", type=int, help="open the enrollment listener")
     parser.add_argument("--metrics-port", type=int)
+    parser.add_argument("--metrics-host", default="127.0.0.1", help="another address than loopback needs --private-network")
     parser.add_argument("--lease-seconds", type=int, default=30)
     parser.add_argument("--startup-seconds", type=int, default=30)
     parser.add_argument("--quarantine-seconds", type=int, default=remote_dispatch.QUARANTINE_SECONDS)
@@ -498,6 +516,7 @@ def main(argv=None):
     parser.add_argument("--certificate-seconds", type=int, default=worker_identity.CERTIFICATE_SECONDS)
     parser.add_argument("--credential-seconds", type=int, default=worker_identity.CREDENTIAL_SECONDS)
     options = parser.parse_args(argv)
+    check_exposure(options.metrics_host, options.private_network)
     oplog.configure("worker_server")
     url = Settings.from_env().database_url
     authority = pki.Authority.load(options.pki)
@@ -518,7 +537,7 @@ def main(argv=None):
                                             quarantine_seconds=options.quarantine_seconds,
                                             enable_gpu=options.enable_physical_gpu))]
     threads += [threading.Thread(target=other.run, daemon=True) for other in others]
-    metrics = metrics_server(engine, options.metrics_port) if options.metrics_port is not None else None
+    metrics = metrics_server(engine, options.metrics_port, options.metrics_host) if options.metrics_port is not None else None
     if metrics:
         threading.Thread(target=metrics.serve_forever, daemon=True).start()
     for thread in threads:

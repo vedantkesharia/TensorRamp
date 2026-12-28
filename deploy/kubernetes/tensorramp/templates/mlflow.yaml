@@ -1,0 +1,51 @@
+{{- if .Values.tracking.enabled }}
+{{- $n := .Values.namespaces.control }}
+# MLflow has no authentication. It listens on the pod's loopback only, where its one client, the publisher, runs beside it.
+# Operators use `kubectl port-forward`. It is a copy: PostgreSQL stays the source of truth.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mlflow
+  namespace: {{ $n }}
+  labels: {{- include "tr.labels" (dict "root" . "component" "mlflow") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app.kubernetes.io/component: mlflow}}
+  template:
+    metadata:
+      labels: {{- include "tr.labels" (dict "root" . "component" "mlflow") | nindent 8 }}
+    spec:
+      {{- include "tr.pod" (dict "root" . "component" "mlflow" "uid" 65532) | nindent 6 }}
+      terminationGracePeriodSeconds: 20
+      initContainers:
+        - name: wait-for-schema
+          image: {{ include "tr.image" .Values.images.control }}
+          {{- include "tr.container" . | nindent 10 }}
+          command: [python, /config/wait-for-schema.py]
+          env: {{- include "tr.databaseRole" (dict "root" . "role" "tracking") | nindent 12 }}
+          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: "1", memory: 384Mi}}
+          volumeMounts: [{name: config, mountPath: /config}]
+      containers:
+        - name: mlflow
+          image: {{ include "tr.image" .Values.images.mlflow }}
+          {{- include "tr.container" . | nindent 10 }}
+          command: [mlflow, server, --host, 127.0.0.1, --port, "5105", --workers, "1", --backend-store-uri, "sqlite:////data/mlflow.db", --default-artifact-root, /data/artifacts, --no-serve-artifacts]
+          startupProbe: &probe {exec: {command: [python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:5105/health', timeout=3)"]}, periodSeconds: 2, timeoutSeconds: 5, failureThreshold: 60}
+          readinessProbe: {<<: *probe, periodSeconds: 15, failureThreshold: 3}
+          livenessProbe: {<<: *probe, periodSeconds: 30, failureThreshold: 4}
+          resources: {requests: {cpu: 100m, memory: 384Mi}, limits: {cpu: "2", memory: 1Gi}}
+          volumeMounts: [{name: data, mountPath: /data}, {name: tmp, mountPath: /tmp}]
+        - name: publisher
+          image: {{ include "tr.image" .Values.images.control }}
+          {{- include "tr.container" . | nindent 10 }}
+          command: [python, -m, tensorramp.tracking_cli, watch, --interval-seconds, {{ .Values.tracking.intervalSeconds | quote }}]
+          env:
+            {{- include "tr.databaseRole" (dict "root" . "role" "tracking") | nindent 12 }}
+            - {name: TENSORRAMP_MLFLOW_TRACKING_URI, value: "http://127.0.0.1:5105"}
+          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: "1", memory: 384Mi}}
+      volumes:
+        - {name: data, persistentVolumeClaim: {claimName: mlflow}}
+        - {name: tmp, emptyDir: {sizeLimit: 256Mi}}
+        - {name: config, configMap: {name: control-plane}}
+{{- end }}

@@ -40,7 +40,7 @@ OUTCOMES = {
     "container_removed": "termination_confirmed", "resource_quarantined": "quarantined",
     "preemption_requested": "requested", "preemption_checkpoint_accepted": "stopping",
     "preemption_termination_confirmed": "termination_confirmed", "preemption_completed": "completed",
-    "preemption_aborted": "aborted", "job_reassigned": "accepted",
+    "preemption_aborted": "aborted", "job_reassigned": "accepted", "job_cancelled": "cancelled",
 }
 WARNINGS = frozenset({"attempt_expired", "attempt_failed", "worker_authentication_failed", "resource_quarantined", "preemption_aborted", "job_failed",
                       "worker_failed", "outbox_delivery_failed"})

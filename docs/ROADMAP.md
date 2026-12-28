@@ -22,7 +22,19 @@ Migration 0030 adds the minimal pair row. Development is at 0030 without schema 
 
 **Completed locally (2026-12-27) — native CUDA worker preparation:** GPU discovery, exclusive reservation, container isolation, GPU-aware managed training for the small generated model, proof of release, validation package, dashboard and alerts. **Simulated only; no GPU has run it.** See `CUDA_WORKER.md` and decision 0035.
 
-**Next bounded milestone — first AWS GPU validation:** one session, one T4, at most 4 hours and $10. Plan: `AWS_GPU_VALIDATION_PLAN.md`. **Not approved, not started.** Afterwards, each separately approved: pretrained LoRA on a managed GPU, a local Kubernetes chart (`KUBERNETES_PLAN.md`), then the frontend.
+**Completed locally (2026-12-27) — Kubernetes and Helm:** two charts, an agent that runs training as pods, isolation, recovery, preemption, lost node and reinstall verified on a local CPU cluster. The GPU profile is only for review. See `KUBERNETES_RUNBOOK.md` and decision 0036.
+
+**Completed locally (2026-12-27) — frontend and read-only console:** landing page, nine console areas and 27 read-only routes on loopback. See `FRONTEND.md` and decision 0037.
+
+**Authenticated job management in the console:** **completed locally (2026-12-28):** login, roles, tenant limits, audit trail, and submitting, cancelling and repeating CPU jobs, verified in the browser with real containers. See `CONSOLE_SECURITY.md` and decision 0038.
+
+**Operational hardening for daily use:** **completed locally (2026-12-27):** restricted database roles, one command for the platform, quotas and targets in the console, readiness checklist, more metrics and alerts, and an acceptance run from an empty platform. See `LOCAL_DEVELOPMENT.md` and decision 0039.
+
+**Remaining GPU work, not approved:** six steps with requirements, cost and acceptance criteria in `GPU_ROADMAP.md`. TLS and an identity provider come before any use on a network.
+
+**Completed locally (2026-12-28) — preparation of the first GPU session:** offline rehearsal, faults fixed, runbook, acceptance checklist, and the six GPU steps grouped into three sessions (`GPU_ROADMAP.md`).
+
+**Waiting for the GPU quota — first AWS GPU validation:** one session, one T4, at most 4 hours and $10. Commands: `AWS_GPU_RUNBOOK.md`; design: `AWS_GPU_VALIDATION_PLAN.md`. **Control plane rehearsed in AWS; the GPU part waits for the GPU quota.** Afterwards, each separately approved: pretrained LoRA on a managed GPU and one GPU node on Kubernetes (`KUBERNETES_PLAN.md`).
 
 *Before this, the milestone read:* CUDA worker preparation: native CUDA worker discovery, physical GPU isolation, GPU-aware execution and trustworthy device termination and reclamation. **Not approved, not started.** A real GPU test and any network exposure need their own approval. Later, in this order: authenticated remote GPU execution, native CUDA worker verification, Kubernetes, AWS deployment and the frontend. Managed CUDA remains disabled until encrypted communication, secure credential delivery, complete authorization, exclusive physical-device isolation and independent runtime termination/reclamation are verified. No scheduler simulation expansion is planned.
 

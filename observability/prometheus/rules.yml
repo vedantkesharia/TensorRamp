@@ -90,6 +90,50 @@ groups:
           summary: An enrolled job has been ready for over 30 minutes. Check that a supervisor is running and its capacity.
           threshold_basis: guess for a single development machine
 
+      - alert: TensorRampNoScheduler
+        expr: sum by (environment) (tensorramp_queue_jobs{status="ready"}) > 0 unless on (environment) sum by (environment) (tensorramp_scheduler_polling_groups) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: Jobs are ready, but no scheduler asks for work. Start the worker service.
+          threshold_basis: a scheduler polls several times per second; a restart takes seconds
+      - alert: TensorRampQuotaBlocksJobs
+        expr: sum by (environment, reason) (tensorramp_queue_blocked_jobs{reason=~"quota_jobs|quota_cpu_millicores|quota_ram_bytes|quota_gpus|quota_vram_bytes|estimated_budget"}) > 0
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: A tenant's quota or budget has kept jobs waiting for over 30 minutes. This is the configured limit, not a fault.
+          threshold_basis: guess for a single development machine
+
+  - name: tensorramp-console
+    rules:
+      - alert: TensorRampConsoleDown
+        expr: up{job="console"} == 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: The console API cannot be scraped. Nobody can sign in; running jobs are not affected.
+          threshold_basis: 20 missed scrapes at 15 s; a planned restart takes seconds
+      - alert: TensorRampConsoleDatabase
+        expr: min by (environment, connection) (tensorramp_console_database_up) == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: The console runs, but one of its three database accounts cannot connect.
+          threshold_basis: 4 missed scrapes at 15 s
+      - alert: TensorRampLoginFailures
+        expr: sum by (environment) (increase(tensorramp_console_refusals_total{kind="authentication"}[10m])) > 20
+        labels: {severity: warning}
+        annotations:
+          summary: More than 20 failed logins within 10 minutes. The audit trail names the accounts; repeated failures are slowed down.
+          threshold_basis: guess; a person mistypes a few times, not twenty
+      - alert: TensorRampAccessRefused
+        expr: sum by (environment) (increase(tensorramp_console_refusals_total{kind="authorization"}[10m])) > 20
+        labels: {severity: warning}
+        annotations:
+          summary: More than 20 changes were refused within 10 minutes because an account lacked the right.
+          threshold_basis: guess; the pages do not offer actions a role cannot do
+
   - name: tensorramp-outbox
     rules:
       - alert: TensorRampOutboxGrowing
@@ -104,7 +148,7 @@ groups:
         for: 5m
         labels: {severity: warning}
         annotations:
-          summary: A tracking event is undelivered for over an hour. Delivery is started by hand; check MLflow, then drain.
+          summary: A tracking event is undelivered for over an hour. Check MLflow and the publisher with sh scripts/tensorramp.sh status.
           threshold_basis: longer than the largest retry delay of 15 minutes
       - alert: TensorRampOutboxDead
         expr: sum by (environment, kind) (tensorramp_outbox_events{state="dead"}) > 0

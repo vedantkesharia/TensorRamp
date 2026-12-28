@@ -1,0 +1,35 @@
+{{- $n := .Values.namespaces }}
+{{- $accounts := list (list "postgres" $n.control) (list "api" $n.control) (list "worker-server" $n.control) (list "mlflow" $n.control)
+      (list "exporter" $n.monitoring) (list "prometheus" $n.monitoring) (list "grafana" $n.monitoring) (list "tensorramp-training" $n.workers) }}
+{{- range $accounts }}
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: {{ index . 0 }}, namespace: {{ index . 1 }}{{ if eq (index . 1) $n.workers }}, annotations: {helm.sh/resource-policy: keep}{{ end }}}
+automountServiceAccountToken: false
+---
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: tensorramp-agent, namespace: {{ $n.workers }}, annotations: {helm.sh/resource-policy: keep}}
+automountServiceAccountToken: false  # only the agent's own pod asks for it
+---
+# Everything in the worker namespace stays when the chart is uninstalled: agents and workloads may still run there, and a new
+# account of the same name would not accept their tokens.
+# Everything an agent may do. No list or watch, no exec, attach or logs, no secrets, nothing in another namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: tensorramp-agent, namespace: {{ $n.workers }}, annotations: {helm.sh/resource-policy: keep}}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, get, patch, delete]
+  - apiGroups: [""]
+    resources: [namespaces]  # its own only: the namespace's UID is part of the agent's identity
+    resourceNames: [{{ $n.workers }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: tensorramp-agent, namespace: {{ $n.workers }}, annotations: {helm.sh/resource-policy: keep}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: tensorramp-agent}
+subjects: [{kind: ServiceAccount, name: tensorramp-agent, namespace: {{ $n.workers }}}]

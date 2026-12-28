@@ -1,0 +1,188 @@
+# First managed GPU session: runbook
+
+**Status (2026-12-28 UTC): prepared, NOT approved, not run.** Reasons and design: `AWS_GPU_VALIDATION_PLAN.md`. A command marked `$` starts or continues billing.
+
+**Limits:** 4 hours from the first machine, $10 in total, stop and ask at $5. **Expected: about 3¼ hours and $2.10**; the full 4 hours cost $2.60. Running both machines costs $0.65 per hour. Before tax; check prices on the day.
+
+## Before the day
+
+| | Who | Done when |
+|---|---|---|
+| GPU quota "Running On-Demand G and VT instances", `us-east-2`: 4 vCPU | You | `preflight` shows it. It was 0 on 2026-12-27 |
+| Paid account plan. The Free plan has no GPU machines | You | `preflight` no longer names it |
+| Budget alarms at $5 and $10; a phone alarm for 3 h | You | Set |
+| Approval of this session: machines, 4 h, $10, about 4 GB of packages on the worker, copying uncommitted source | You | Written in the chat that day |
+| Tests and offline rehearsal on the final source | Agent | Both pass, same day |
+
+## Shortcuts
+
+In the project folder. `T` runs a command on a machine through Systems Manager. AWS keeps the text of commands for 30 days: **no secret in a command**.
+
+```sh
+T=".venv/bin/python scripts/aws_gpu_experiment.py"
+C="bash /opt/tensorramp/src/deploy/aws/control-plane.sh"; W="bash /opt/tensorramp/src/deploy/aws/worker.sh"
+E=/srv/tensorramp/evidence
+V="cd /opt/tensorramp/src; sudo -u tensorramp env PYTHONPATH=backend:ml /opt/tensorramp/venv/bin/python"     # on the worker
+GPUV="scripts/cuda_validation.py --physical-gpu-approved"
+```
+
+With zsh, run `setopt shwordsplit` first.
+
+## 1. Control plane, about 15 minutes, $0.04
+
+Times count from the first `create`. The rehearsal in AWS took 5 minutes for all of this.
+
+| | Command | Must show |
+|---|---|---|
+| 1.1 | `aws login`, by you | - |
+| 1.2 | `$T preflight` | `"problems": []`. **Otherwise stop: nothing has cost anything** |
+| 1.3 `$` | `caffeinate -i $T create control --approved` | `encrypted: true`, reachable |
+| 1.4 | `$T push control` | `verified_on_machine: true` |
+| 1.5 | `$T run control "$C install"` | `installed` |
+| 1.6 | `A=$(.venv/bin/python -c 'import json;print(json.load(open(".local/aws/experiment.json"))["instances"]["control"]["address"])')`, then `$T run control "$C start $A"` | `All roles have exactly the intended rights`, `started` |
+| 1.7 | `$T verify` | `passed: true`. The tool refuses a GPU machine without it |
+
+## 2. Worker, about 45 minutes
+
+| | Command | Must show |
+|---|---|---|
+| 2.1 `$` | `$T create gpu --approved` | Reachable. No capacity: once more with `--zone OTHER`, then stop |
+| 2.2 | `$T push gpu`; `$T run gpu "$W inspect"` | Tesla T4, **CUDA 12.8 or newer**, cgroup 2, over 40 GB free |
+| 2.3 | `$T run gpu "$W install"` | `installed` |
+| 2.4 | `$T run gpu "$V $GPUV host --output $E"` | `passed: true`. **Physical discovery.** Do this before the long build |
+| 2.5 | `$T run --timeout 2700 gpu "$W build"` in a second terminal | `sha256:…`, the image ID. Duration unknown; 15 to 30 minutes expected |
+| 2.6 | Meanwhile step 3 | |
+| 2.7 | `$T run gpu "$V $GPUV isolation --image-id $IMAGE --gpu $GPU --output $E"` | `passed: true`. **UUID, isolation, forced stop, release.** Otherwise stop |
+
+## 3. Enrollment and approval, during the build
+
+```sh
+$T run gpu "$W key" > .local/aws/cert.pem
+$T run control "cat > /root/cert.pem <<'X'
+$(cat .local/aws/cert.pem)
+X
+$C invite /root/cert.pem" > .local/aws/invite.txt                 # encrypted; the first line names the agent
+AGENT=$(sed -n 's/^agent //p' .local/aws/invite.txt)
+$T run gpu "cat > /root/invite.pem <<'X'
+$(grep -v '^agent' .local/aws/invite.txt)
+X
+$W enroll $A /root/invite.pem"                                    # within 15 minutes
+$T run gpu "$V -m tensorramp.worker_agent gpus" > .local/aws/gpus.json
+GPU=$(.venv/bin/python -c 'import json;print(json.load(open(".local/aws/gpus.json"))["devices"][0]["uuid"])')
+```
+
+After 2.5 and 2.7, with `IMAGE` from the build. **Look at `gpus.json` before approving it: exactly one T4.** The pool comes before the agent; the server refuses the agent until it exists.
+
+```sh
+$T run control "install -o tensorramp -m 600 /dev/stdin $E/approved.json <<'X'
+$(cat .local/aws/gpus.json)
+X
+$C operate -m tensorramp.remote_admin add-pool --agent-id $AGENT --cpu-millicores 2000 --ram-bytes 8589934592 --image-id $IMAGE --store /srv/tensorramp/store --gpus $E/approved.json"
+GROUP=...                                                         # printed as "group"
+$T run control "$C operate deploy/aws/control.py tenant"          # TENANT
+$T run control "$C close-enrollment $A"; $T close-enrollment      # restarts the server, so before the agent
+$T run gpu "$V deploy/aws/probe.py network --server https://$A:9443"
+$T run gpu "$W agent $A $IMAGE 5"                                 # active; waits 5 s after each checkpoint, so that there is time to interrupt
+```
+
+## 4. Jobs and drills, about 75 minutes
+
+One at a time. Submit and look:
+
+```sh
+$T run control "$C operate $GPUV submit --group-id $GROUP --tenant-id $TENANT"     # the last line is the job ID
+$T run control "$C operate deploy/aws/control.py state"                            # repeat until the wanted state
+```
+
+**After each one, save:** `$T run control "$C operate $GPUV evidence --job-id JOB --output $E"` and `… deploy/aws/control.py timeline --job JOB`.
+
+| | Drill | Command on the worker, after checkpoint 2 | Must show |
+|---|---|---|---|
+| 4.1 | Reference run, FP16 | `… probe.py sample --seconds 60` while it runs | `succeeded`; 12 checkpoints; `hardware_evidence: true`; result delivered to MLflow |
+| 4.2 | Agent killed | `systemctl kill --kill-whom=main -s KILL tensorramp-agent; sleep 5; systemctl start tensorramp-agent` | Attempt 2, higher token, continues from a checkpoint; a release record for attempt 1 |
+| 4.3 | Container killed | `docker kill $(docker ps -q --filter label=org.tensorramp.agent)` | The same |
+| 4.4 | Connection lost | `$W block 150 $A` | The container is gone before the lease ends (30 s); **the GPU stays held** until the agent reports; then the job continues |
+| 4.5 | Foreign process | `docker run -d --name foreign --network none --gpus device=$GPU $IMAGE python -c "import torch,time;x=torch.ones(1,device='cuda');time.sleep(900)"`; after the job has ended: `docker rm -f foreign` | Result accepted, GPU `quarantined` until the foreign container is gone, then released. The agent never touched it |
+| 4.6 | Second job | Submit two at once | One waits. This shows the one slot of the group, not more; exclusive use of the GPU is shown in 2.7 |
+| 4.7 | Old token | `control.py authority --job JOB` of 4.2, then on the worker `probe.py stale --server https://$A:9443 --authority 'JSON'` | Every operation refused |
+| 4.8 | Comparison | `control.py compare --job REFERENCE --other JOB` for 4.2 to 4.4 | Same data order; loss and adapter compared. **Equal bits are not promised on a GPU**; record what is seen |
+| 4.9 | Monitoring | On the control plane as root: `cd /opt/tensorramp/src; PYTHONPATH=backend:ml /opt/tensorramp/venv/bin/python deploy/aws/control.py observe --private /srv/tensorramp > $E/observe.json`, once during a job and once at the end | GPU metrics in Prometheus and through Grafana, runs in MLflow |
+
+**If time is short, this order counts:** 4.1, 4.2, 4.7, 4.9, 4.4, 4.5, 4.3, 4.8, 4.6.
+
+## 5. Finish, about 25 minutes
+
+1. Worker: `systemctl stop tensorramp-agent; docker ps -a --filter label=org.tensorramp.agent -q; nvidia-smi` shows no container and no process.
+2. Control: `control.py state` shows no reservation other than `released`.
+3. `$T run control "$C operate -m tensorramp.remote_admin revoke --agent-id $AGENT"`. A `network` probe on the worker then answers 401.
+4. Pack the evidence on both machines, without identity, keys, secrets or roles: `docker exec tensorramp-postgres pg_dump -U tensorramp --exclude-table-data=worker_credentials --exclude-table-data=worker_identities tensorramp_gpu > /root/db.dump` and `tar -czf /root/evidence.tgz -C /srv/tensorramp evidence`. Fetch with `$T pull ROLE /root/FILE .local/aws/FILE`; it checks the hash. About 5 MB per minute: do not fetch the Prometheus store.
+5. **`$T teardown`**, `passed: true`, then **`$T audit`**, every list empty.
+6. Look at the bill after 24 and 48 hours. Move `.local/aws/experiment.json` into a folder of its own.
+
+## What the session covers
+
+| Capability | Step | Evidence |
+|---|---|---|
+| Physical GPU discovery | 2.4 | `host` report, source `nvidia-smi` |
+| Exact GPU UUID | 2.7, 4.1 | The same UUID in approval, reservation, container and result |
+| NVIDIA container isolation | 2.7 | `isolation` report: one device visible, no network, not root |
+| Resource reservation | 4.1, 4.6 | Reservations in the job evidence |
+| Real FP16 LoRA | 4.1 | `hardware_evidence: true`. **Small generated model**, not Qwen |
+| Checkpoints published and restored | 4.2 to 4.4 | Accepted hashes; attempt 2 starts from one |
+| Recovery | 4.2 to 4.4, 4.7 | Attempts, tokens, refused old token |
+| Proven stop, GPU given back | 2.7, 4.2 to 4.5 | One release record per reservation; quarantine |
+| MLflow | 4.1, 4.9 | Delivered event, run in `observe` |
+| Prometheus and Grafana | 4.9 | `observe` during and after a job |
+
+**Not covered:** several GPUs, a machine that dies completely, pretrained models, QLoRA, preemption on a GPU.
+
+## Clock
+
+| After the first `create` | Then |
+|---:|---|
+| 0:15 | Control plane verified. At 0:30 without success: teardown |
+| 1:15 | Isolation passed. At 1:45 without an image: teardown |
+| 1:25 | First job submitted |
+| 2:45 | Start no new drill |
+| 3:15 | Evidence is on the Mac, teardown runs |
+| 3:30 | The GPU machine removes itself |
+| 3:45 | The control plane removes itself |
+| 4:00 | Nothing may exist |
+
+## Stop
+
+| If | Then |
+|---|---|
+| Isolation fails, a GPU is released without a record, a result is accepted twice, an old token is accepted | **Stop everything.** Evidence, teardown |
+| `inspect` shows CUDA below 12.8, or `host` fails | Teardown. Do not replace the driver |
+| The build fails | Read the log. One second try only for a network error |
+| FP16 overflow | Record it; it is a result. Continue with nothing that needs a trained job; repair at home |
+| GPU stays quarantined | Do not release it by hand. Evidence, teardown |
+| Systems Manager is not reachable | No SSH. Teardown |
+| `status` shows $5, or an unknown resource appears | Teardown, ask |
+| The Mac or the network fails | The machines end by themselves. Then `teardown` and `audit` |
+
+**Teardown always works from the record in `.local/aws/experiment.json` and the experiment's tag.** It touches nothing else in the account.
+
+## Checked offline on 2026-12-28
+
+`.local/aws/offline/rehearse.py` runs the packaged source with the real `start`, `verify`, `invite`, `enroll`, `operate` and `close-enrollment` on Linux containers of the Mac. Systemd, sudo and Docker are stand-ins there.
+
+| Would have failed on the paid machine | Now |
+|---|---|
+| **CUDA image unreadable for the training user**, because it was built with `umask 077`. The build would have reported success after 4 GB; every job would have failed | Modes set; the check in the image runs as that user. Fault reproduced with a small image |
+| **`start` stopped on every new PostgreSQL server**: the check of the roles found the standard right to enter all databases | `apply` removes it. The same fault was in Helm and in a first local setup |
+| `add-pool`, `submit`, `evidence`: no documented way to the database since the restricted roles | `control-plane.sh operate` |
+| The mark "control plane verified" had to be typed into a file | `verify` sets it, only on success |
+| Free plan noticed only when the GPU machine was refused, with the control plane already running | Part of `preflight` |
+| No second zone possible | `create gpu --zone` |
+| System updates could restart Docker or change the driver during a drill | Turned off at `install` |
+
+| Checked without finding a fault | How |
+|---|---|
+| GPU request and isolation check | Real Docker 29, container created and inspected, never started |
+| GPU claim, training, crash, resume, release, foreign process under the restricted scheduler role | Real server and agent, **simulated GPU**; 2 passed, no statement refused |
+| FP16 loss scaling of the exact job | **Simulated on the CPU:** largest gradient is a fifth of the limit |
+| Control plane checks | 18 of 19; the last asks for Python 3.12, the local image has 3.11 |
+
+**Still open until the session:** whether the 69 packages install on x86 Linux; how long the build takes; the driver's real output on this machine image; systemd with the new units; real FP16.

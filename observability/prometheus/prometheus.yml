@@ -13,6 +13,12 @@ scrape_configs:
       - targets: ["exporter:9464"]
         labels:
           environment: development
+  # The console API listens on loopback of this computer, not in a container. sh scripts/tensorramp.sh starts it.
+  - job_name: console
+    static_configs:
+      - targets: ["host.docker.internal:8010"]
+        labels:
+          environment: development
   # The worker server listens on loopback of its host. Entries are added by an operator while one runs: docs/OBSERVABILITY.md.
   - job_name: worker-server
     file_sd_configs:

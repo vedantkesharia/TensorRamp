@@ -4,6 +4,7 @@ Refuses to build anywhere but on 64-bit x86 Linux: building it elsewhere would d
 """
 import argparse
 import json
+import os
 import platform
 import re
 import shutil
@@ -26,6 +27,19 @@ def plan():
             "platform": downloads["platform"], "cuda": "12.8", "minimum_free_bytes": FREE_BYTES}
 
 
+def fill(context):
+    """The build context. The image keeps these modes, and training runs as another user, who must be able to read the files."""
+    before = os.umask(0o022)  # worker.sh sets 077
+    try:
+        for name in ("Dockerfile", "requirements.lock"):
+            shutil.copyfile(PACKAGE / name, context / name)
+        for name in SOURCES:
+            (context / "source" / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, context / "source" / name)
+    finally:
+        os.umask(before)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", default="tensorramp-cuda-worker:local")
@@ -41,12 +55,7 @@ def main(argv=None):
     if shutil.disk_usage(ROOT).free < FREE_BYTES:
         raise SystemExit("Not enough free disk space")
     with tempfile.TemporaryDirectory(prefix="tensorramp-cuda-") as directory:
-        context = Path(directory)
-        for name in ("Dockerfile", "requirements.lock"):
-            shutil.copyfile(PACKAGE / name, context / name)
-        for name in SOURCES:
-            (context / "source" / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / name, context / "source" / name)
+        fill(Path(directory))
         subprocess.run(["docker", "build", "--platform", "linux/amd64", "--tag", options.tag, directory], check=True)
     print(subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", options.tag],
                          capture_output=True, text=True, check=True).stdout.strip())

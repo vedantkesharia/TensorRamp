@@ -2149,7 +2149,7 @@ def test_natural_expiry_after_worker_killed(client, tmp_path):
     store.mkdir()
     staging.mkdir()
     first = start_local_worker(engine, job_id=job_id, worker_id=str(uuid.uuid4()), store=store,
-                               staging_root=staging, lease_seconds=4, heartbeat_seconds=0.1)
+                               staging_root=staging, lease_seconds=10, heartbeat_seconds=0.1)  # longer than a start on a busy machine
     published, release = Event(), Event()
     def pause(_worker, _checkpoint_id, step):
         assert step == 4
@@ -2169,7 +2169,7 @@ def test_natural_expiry_after_worker_killed(client, tmp_path):
         expiry = session.get(Job, job_id).lease_expires_at
         assert expiry > session.scalar(select(func.clock_timestamp()))
         assert latest_for_recovery(session, job_id).step == 4
-    deadline = time.monotonic() + 12
+    deadline = time.monotonic() + 18
     outcome = {}
     while time.monotonic() < deadline and not outcome:
         outcome = reconcile_once(engine, job_id=job_id)

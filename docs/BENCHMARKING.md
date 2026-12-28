@@ -35,6 +35,46 @@ No timing from the simulated GPU host is reported anywhere, because it would say
 | Container proven gone; GPU free again | `gpu_termination_seconds`, `reclamation_seconds`; exact times in `gpu_releases` |
 | Quarantined memory and duration | `gpu_reserved_bytes{state="quarantined"}`, `gpu_quarantine_seconds` |
 
+### Local Kubernetes deployment (2026-12-27)
+
+Second of two complete runs on new clusters, `.local/k8s/evidence/`; the first is in `earlier/`. kind 0.33.0, Kubernetes 1.36.4, three node containers in Docker on one arm64 Mac (10 CPUs, 7.7 GiB for Docker). **Real pods, CPU only. No GPU, real or simulated. Nodes are not separate machines, so this says nothing about a real network or cluster.**
+
+**Deployment**, one sample each, in seconds:
+
+| Step | Run 1 | Run 2 |
+|---|---:|---:|
+| Create the cluster | 25.2 | 26.5 |
+| Copy seven images into the nodes | 39.6 | 42.6 |
+| Install until every service is ready, empty database | 19.7 | 19.2 |
+| Invite, approve, enroll and start one agent (two agents) | 6.9, 7.9 | 6.9, 7.0 |
+| Install again after an uninstall, with existing data | 8.3 | 8.0 |
+
+**Eight short jobs**, four per node, 8 steps, no pauses, run 2. Too few for p95. Seconds:
+
+| Step | Median | Range |
+|---|---:|---:|
+| Reserved to dispatch acknowledged | 0.30 | 0.03–0.56 |
+| Pod created to workload ready | 1.60 | 1.40–1.88 |
+| Workload ready to result registered | 0.91 | 0.47–1.38 |
+| Result to capacity free | 0.33 | 0.04–0.69 |
+
+The agent asks for work every 0.5 s, which explains most of the first and last row. Loading a checkpoint took at most 0.008 s (6 samples).
+
+**Failures**, one sample per run, seconds. Workloads pause 2 to 2.5 s after each checkpoint in these drills, so that a failure can be placed; this is part of the numbers:
+
+| Event | Run 1 | Run 2 |
+|---|---:|---:|
+| Training pod deleted to capacity released | 2.4 | 2.4 |
+| Training pod deleted to result, resumed on the other node | 7.3 | 6.3 |
+| Preemption requested to confirmed end | 4.2 | 3.6 |
+| Worker server restarted, until ready | 7.4 | 7.7 |
+| PostgreSQL restarted, until ready | 3.0 | 3.0 |
+| Node frozen to end of authority, 10 s lease | 8.7 | 8.6 |
+| Node frozen to quarantine, 8 s limit | 16.8 | 16.9 |
+| Node back to proven release | 2.4 | 2.4 |
+
+The defaults are a 30 s lease and a 120 s quarantine limit. Memory after the drills: about 3.1 GiB for the three nodes.
+
 ### Remote worker transport and recovery (2026-12-27)
 
 `scripts/measure_remote_worker.py`, 79 seconds, one run, nothing else active. arm64 Mac with 10 CPUs, Python 3.9.6, LibreSSL 2.8.3, TLS 1.2 (ECDHE-ECDSA-AES256-GCM-SHA384), throwaway PostgreSQL 17, loopback only. Raw data: `.local/remote-worker/measure.json`. **This says nothing about a real network.**

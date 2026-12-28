@@ -45,7 +45,7 @@ def main():
         raise ValueError('Benchmark requires the dedicated local test database')
     manifest = make_manifest(TrainingConfig(steps=4), checkpoint=CheckpointConfig(every_steps=4)).model_dump(mode='json')
     samples = []
-    with TestClient(create_app(raw)) as client:
+    with TestClient(create_app(raw, trusted=True)) as client:
         engine = client.app.state.engine
         with Session(engine) as session:
             pools = session.scalars(select(LocalCPUPool.worker_id)).all()

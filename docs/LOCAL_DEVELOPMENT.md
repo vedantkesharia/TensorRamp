@@ -1,5 +1,45 @@
 # Local development
 
+## Daily use: one command
+
+Everything listens on `127.0.0.1` only. Nothing is downloaded, deleted or replaced, and no GPU is used. Run in the project folder:
+
+| Task | Command |
+|---|---|
+| First setup, and after every update | `sh scripts/tensorramp.sh setup` |
+| Start everything | `sh scripts/tensorramp.sh start` |
+| First administrator | `sh scripts/tensorramp.sh create-administrator --username NAME` (asks for the password) |
+| Offer a part of this machine for jobs | `sh scripts/tensorramp.sh worker --name "Local CPU" --cpu 2 --memory-gib 2` |
+| Check | `sh scripts/tensorramp.sh status` (exit code 1 if something is down) |
+| Stop | `sh scripts/tensorramp.sh stop` (`--keep-database` leaves PostgreSQL and monitoring running) |
+| Private copy of the database | `sh scripts/tensorramp.sh backup` |
+
+**From nothing to a job:**
+
+1. Have Docker Desktop running, the Python environment and `frontend/node_modules` installed, and the images present (sections below). These are the only downloads, and `setup` names what is missing.
+2. `setup`, `create-administrator`, `start`. Open <http://127.0.0.1:3100/console> and sign in. The page shows what is still missing.
+3. *Tenants and targets*: create a tenant with a quota.
+4. Run the `worker` command. It offers the capacity, starts the scheduler and worker, and checks the image.
+5. *Tenants and targets, Execution targets*: approve it. The overview now says "Ready to run jobs".
+6. *Accounts and audit*: create an operator for the tenant, or submit a job yourself.
+
+| Service | Address | Data |
+|---|---|---|
+| Console | 3100, its API 8010 | PostgreSQL |
+| PostgreSQL | 55439 | Docker volume `tensorramp-postgres-data` |
+| MLflow and publisher | 5105 | `.local/mlflow` |
+| Scheduler and worker | no port | `.local/platform/development/{store,staging,worker-logs}` |
+| Prometheus, Grafana, exporter | 9090, 3000 | Docker volumes |
+
+- **Setup** makes a backup in `.local/backups` before it changes the schema. It creates `.env` with a random password only if neither `.env` nor the database volume exists.
+- **Stop** ends a running job's container. After the next start the job continues from its last checkpoint, up to a minute later, when its old lease has ended.
+- **Sleep** of the Mac has the same effect. Use `caffeinate -i` for long jobs.
+- **Another image or concurrency** makes a new target, which needs its own approval. Withdraw the old one.
+- **Logs:** `.local/platform/development/logs`. **Passwords of the services:** `.local/platform/development/credentials`.
+- **Test of the whole path** on a separate, empty platform: `caffeinate -i .venv/bin/python scripts/acceptance.py` (about 3 minutes; it removes what it created).
+
+The rest of this page describes installation and the parts one by one.
+
 Use Docker Engine or Docker Desktop with Compose for the dedicated PostgreSQL 17 instance. TensorRamp binds port 55439 by default and uses a separately named volume and network, and the `tensorramp_dev` and `tensorramp_test` databases. If another service owns that port or the named resources, do not stop or reuse it without verifying ownership; select an unused port for TensorRamp.
 
 ## Start Docker and check the port
@@ -95,7 +135,7 @@ mkdir "$run_dir"
 .venv/bin/python -m tensorramp_ml.runner validate "$run_dir/resumed"
 ```
 
-The trust option is for checkpoints produced by your own run only. It is required even when hashes match. Submit the same manifest through POST /jobs and use `.venv/bin/python -m tensorramp.import_cli JOB_ID "$run_dir/resumed"` after loading the local database configuration and applying revision 0002. Repeating the same result returns the existing record; conflicting IDs fail. The importer never loads model tensors or uploads files. Keep the bundle in its ignored local directory.
+The trust option is for checkpoints produced by your own run only. It is required even when hashes match. Submit the same manifest through POST /jobs (since 2026-12-28 this API is closed unless its process has `TENSORRAMP_TRUSTED_JOB_API=1`) and use `.venv/bin/python -m tensorramp.import_cli JOB_ID "$run_dir/resumed"` after loading the local database configuration and applying revision 0002. Repeating the same result returns the existing record; conflicting IDs fail. The importer never loads model tensors or uploads files. Keep the bundle in its ignored local directory.
 
 ## Phase 3 offline LLM tests and Colab handoff
 

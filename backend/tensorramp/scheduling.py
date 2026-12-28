@@ -17,12 +17,7 @@ from .scheduling_policy import (ORDERINGS, PLACEMENTS, QueueEntry, dominant_scor
 CANDIDATE_BATCH_SIZE = 64
 
 
-def configure_pool(engine, worker_id, *, ordering="fifo", placement="first_fit",
-                   aging_seconds=10, starvation_seconds=120, window_seconds=3600, preemption_enabled=False):
-    """Dedicate one enrolled inventory to a versioned shared scheduling policy."""
-    worker_id = str(UUID(worker_id))
-    settings = dict(ordering=ordering, placement=placement, aging_seconds=aging_seconds,
-                    starvation_seconds=starvation_seconds, window_seconds=window_seconds, preemption_enabled=preemption_enabled)
+def _policy(*, ordering="fifo", placement="first_fit", aging_seconds=10, starvation_seconds=120, window_seconds=3600, preemption_enabled=False):
     if type(preemption_enabled) is not bool or (preemption_enabled and ordering != "priority"):
         raise ValueError("Cooperative preemption requires strict priority ordering")
     if ordering not in ORDERINGS or placement not in PLACEMENTS:
@@ -30,6 +25,34 @@ def configure_pool(engine, worker_id, *, ordering="fifo", placement="first_fit",
     if (any(type(n) is not int for n in (aging_seconds, starvation_seconds, window_seconds))
             or not 1 <= aging_seconds <= starvation_seconds <= 86400 or not 1 <= window_seconds <= 86400):
         raise ValueError("Invalid scheduling policy interval")
+    return dict(ordering=ordering, placement=placement, aging_seconds=aging_seconds, starvation_seconds=starvation_seconds,
+                window_seconds=window_seconds, preemption_enabled=preemption_enabled)
+
+
+def change_policy(session, pool_id, expected_version, **values):
+    """Replace the policy of an existing pool if it is still the one the caller saw. Returns (new version, changed names), or None."""
+    pool = session.get(SchedulingPool, pool_id, with_for_update=True, populate_existing=True)
+    if pool is None:
+        raise ValueError("Unknown scheduling pool")
+    settings = _policy(**values)
+    if settings["preemption_enabled"] and session.get(LocalCPUPool, pool_id) is None:
+        raise ValueError("Preemption requires a physical local CPU pool")
+    if pool.version != expected_version:
+        return None
+    changed = {key: (getattr(pool, key), value) for key, value in settings.items() if getattr(pool, key) != value}
+    for key, (_, value) in changed.items():
+        setattr(pool, key, value)
+    if changed:
+        pool.version += 1
+    session.flush()
+    return pool.version, changed
+
+
+def configure_pool(engine, worker_id, **values):
+    """Dedicate one enrolled inventory to a versioned shared scheduling policy."""
+    worker_id = str(UUID(worker_id))
+    settings = _policy(**values)
+    preemption_enabled = settings["preemption_enabled"]
     with Session(engine) as session, session.begin():
         pool = session.get(SchedulingPool, worker_id, with_for_update=True)
         if pool is None:

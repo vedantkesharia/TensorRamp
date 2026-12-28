@@ -8,8 +8,9 @@ RUN python -m pip install --no-cache-dir --disable-pip-version-check --only-bina
 COPY source/backend/ /opt/tensorramp/backend/
 COPY source/ml/ /opt/tensorramp/ml/
 ENV PYTHONPATH="/opt/tensorramp/backend:/opt/tensorramp/ml" PYTHONDONTWRITEBYTECODE="1" HF_HUB_OFFLINE="1" HF_DATASETS_OFFLINE="1"
+# From here on as the user of the jobs, so that the check below also proves that this user can read everything.
+USER 65532:65532
 RUN python -c "import importlib.metadata as m; from tensorramp_ml.llm_dependencies import runtime_pins; assert all(m.version(k)==v for k,v in runtime_pins().items()); import torch; assert torch.version.cuda=='12.8'; import tensorramp_ml.cuda_worker, tensorramp_ml.managed_llm_worker"
 LABEL org.tensorramp.runtime="cuda-worker-v1" org.tensorramp.cuda="12.8"
 WORKDIR /work
-USER 65532:65532
 CMD ["python", "-m", "tensorramp_ml.cuda_worker"]

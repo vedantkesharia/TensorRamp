@@ -29,7 +29,7 @@ def _emit(event):
 def _local_engine():
     url = make_url(Settings.from_env().database_url)
     if (url.drivername != "postgresql+psycopg" or url.host not in ("localhost", "127.0.0.1", "::1")
-            or url.port != 55439 or url.database not in ("tensorramp_dev", "tensorramp_test") or url.query):
+            or url.port != 55439 or url.database not in ("tensorramp_dev", "tensorramp_test", "tensorramp_acceptance") or url.query):
         raise ValueError("Supervisor requires the dedicated local TensorRamp PostgreSQL database")
     return create_engine(url, pool_pre_ping=True, connect_args={"connect_timeout": 3})
 

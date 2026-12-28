@@ -1,0 +1,64 @@
+{{- $n := .Values.namespaces }}
+# Every namespace starts closed in both directions; each rule below opens one path. They only work with a network
+# plugin that enforces them. Training pods match no rule: no address, not even the DNS server, is reachable for them.
+{{- range $n }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: closed, namespace: {{ . }}, annotations: {helm.sh/resource-policy: keep}}
+spec: {podSelector: {}, policyTypes: [Ingress, Egress]}
+---
+{{- end }}
+{{- define "tr.from" }}
+- namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ index . 0 }}}}
+  podSelector: {matchLabels: {app.kubernetes.io/component: {{ index . 1 }}}}
+{{- end }}
+{{- define "tr.dns" }}
+- to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
+  ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+{{- end }}
+{{- $rules := list
+  (dict "ns" $n.control "name" "postgres"
+        "in" (list (dict "from" (list (list $n.control "api") (list $n.control "worker-server") (list $n.control "mlflow") (list $n.monitoring "exporter")) "ports" (list 5432))))
+  (dict "ns" $n.control "name" "worker-server"
+        "in" (list (dict "from" (list (list $n.workers "agent")) "ports" (ternary (list 9443 9444) (list 9443) .Values.workerServer.enrollment))
+                   (dict "from" (list (list $n.monitoring "prometheus")) "ports" (list 9465)))
+        "out" (list (dict "to" (list $n.control "postgres") "ports" (list 5432))))
+  (dict "ns" $n.control "name" "api" "out" (list (dict "to" (list $n.control "postgres") "ports" (list 5432))))
+  (dict "ns" $n.control "name" "mlflow" "out" (list (dict "to" (list $n.control "postgres") "ports" (list 5432))))
+  (dict "ns" $n.monitoring "name" "exporter" "in" (list (dict "from" (list (list $n.monitoring "prometheus")) "ports" (list 9464)))
+        "out" (list (dict "to" (list $n.control "postgres") "ports" (list 5432))))
+  (dict "ns" $n.monitoring "name" "prometheus" "in" (list (dict "from" (list (list $n.monitoring "grafana")) "ports" (list 9090)))
+        "out" (list (dict "to" (list $n.monitoring "exporter") "ports" (list 9464)) (dict "to" (list $n.control "worker-server") "ports" (list 9465))))
+  (dict "ns" $n.monitoring "name" "grafana" "out" (list (dict "to" (list $n.monitoring "prometheus") "ports" (list 9090))))
+  (dict "ns" $n.workers "name" "agent" "api" true
+        "out" (list (dict "to" (list $n.control "worker-server") "ports" (ternary (list 9443 9444) (list 9443) .Values.workerServer.enrollment)))) }}
+{{- $api := .Values.workers.apiServer }}
+{{- if not $api.cidrs }}{{ fail "workers.apiServer.cidrs is required: agents create their pods through the Kubernetes API" }}{{ end }}
+{{- range $rules }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: {{ .name }}, namespace: {{ .ns }}{{ if eq .ns $n.workers }}, annotations: {helm.sh/resource-policy: keep}{{ end }}}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/component: {{ .name }}}}
+  {{- with .in }}
+  ingress:
+    {{- range . }}
+    - from: {{- range .from }}{{ include "tr.from" . | nindent 8 }}{{ end }}
+      ports: [{{ range $i, $p := .ports }}{{ if $i }}, {{ end }}{port: {{ $p }}}{{ end }}]
+    {{- end }}
+  {{- end }}
+  {{- if .out }}
+  egress:
+    {{- include "tr.dns" . | nindent 4 }}
+    {{- range .out }}
+    - to: {{- include "tr.from" .to | nindent 8 }}
+      ports: [{{ range $i, $p := .ports }}{{ if $i }}, {{ end }}{port: {{ $p }}}{{ end }}]
+    {{- end }}
+    {{- if .api }}
+    - to: [{{ range $i, $c := $api.cidrs }}{{ if $i }}, {{ end }}{ipBlock: {cidr: {{ $c }}}}{{ end }}]
+      ports: [{port: {{ $api.port }}}]
+    {{- end }}
+  {{- end }}
+  policyTypes: [Ingress, Egress]
+---
+{{- end }}

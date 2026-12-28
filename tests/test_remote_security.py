@@ -300,7 +300,7 @@ def test_invitation_is_single_use_bound_and_expires(plane):
 
 
 def test_only_one_of_two_machines_can_use_an_invitation(plane, tmp_path):
-    _, _, invitation = plane.invite()
+    agent_id, _, invitation = plane.invite()
     gate = Barrier(2)
 
     def attempt(index):
@@ -311,7 +311,10 @@ def test_only_one_of_two_machines_can_use_an_invitation(plane, tmp_path):
             return error.status
     with ThreadPoolExecutor(2) as pool:
         results = list(pool.map(attempt, range(2)))
-    assert sorted(map(str, results))[0] == "401" and len({type(r) for r in results}) == 2
+    # Both winners would get the same agent ID, so count the refusals. Sorting them as text failed for IDs below "401".
+    assert results.count(401) == 1, results
+    with Session(plane.engine) as session:
+        assert session.scalar(select(func.count()).select_from(WorkerCertificate).where(WorkerCertificate.agent_id == agent_id)) == 1
 
 
 def test_certificate_and_credential_rotation(plane):
@@ -919,7 +922,7 @@ def test_migration_goes_down_only_without_identities():
                    f"VALUES ('{agent}', 1, repeat('0', 64), now())")
         refused = alembic("downgrade", "0031")
         assert refused.returncode != 0 and "refusing to drop remote worker identities" in refused.stderr
-        assert server.sql("SELECT version_num FROM alembic_version").strip().startswith(("0032", "0033"))
+        assert server.sql("SELECT version_num FROM alembic_version").strip().startswith(("0032", "0033", "0034", "0035"))
         assert alembic("upgrade", "head").returncode == 0
         worker = str(uuid4())
         server.sql(f"INSERT INTO workers (id, gpu_memory_mb, simulated, heartbeat_at) VALUES ('{worker}', 0, false, now());"

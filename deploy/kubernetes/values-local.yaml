@@ -1,0 +1,9 @@
+# For the local kind cluster: images are loaded by hand, and all services run on the node "control".
+images:
+  postgres: {digest: ""}
+  prometheus: {digest: ""}
+  grafana: {digest: ""}
+imagePullPolicy: Never
+nodeSelector: {tensorramp.org/role: control}
+jobApi: {trusted: true}  # the drills submit through a port forward of the operator
+monitoring: {environment: kubernetes-local}

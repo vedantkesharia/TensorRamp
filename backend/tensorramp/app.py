@@ -1,10 +1,11 @@
 import hashlib
 import json
 import logging
+import os
 import uuid
 from contextlib import asynccontextmanager
 from typing import Literal, Optional
-from fastapi import FastAPI, Header, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Response
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -15,7 +16,18 @@ from .models import Job, ExperimentSpecification
 
 log = logging.getLogger('tensorramp')
 
-def create_app(database_url=None):
+CLOSED = ("The job API has no login and is closed. Use the console, or set TENSORRAMP_TRUSTED_JOB_API=1 for a process that only trusted "
+          "operators of this machine can reach.")
+
+def create_app(database_url=None, *, trusted=None):
+    """Without a login, so every route with data stays closed unless the operator of the process opens it."""
+    if trusted is None:
+        trusted = os.getenv('TENSORRAMP_TRUSTED_JOB_API') == '1'
+
+    def only_trusted():
+        if not trusted:
+            raise HTTPException(403, CLOSED)
+
     @asynccontextmanager
     async def lifespan(app):
         oplog.configure('api')
@@ -38,21 +50,23 @@ def create_app(database_url=None):
             raise HTTPException(503, 'Database unavailable')
         return {'status': 'ready'}
 
+    data = APIRouter(dependencies=[Depends(only_trusted)])
+
     def serialize(job):
         return {'id': job.id, 'idempotency_key': job.idempotency_key, 'state': job.state, 'manifest': job.specification, 'created_at': job.created_at}
 
-    @app.post('/jobs', status_code=201)
+    @data.post('/jobs', status_code=201)
     def submit(manifest: Manifest, response: Response, idempotency_key: str = Header(default=None, min_length=1, max_length=128)):
         key = idempotency_key or str(uuid.uuid4())
-        data = manifest.model_dump(mode='json')
-        digest = hashlib.sha256(json.dumps(data, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+        specification = manifest.model_dump(mode='json')
+        digest = hashlib.sha256(json.dumps(specification, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
         with Session(app.state.engine) as session:
-            job = Job(id=str(uuid.uuid4()), idempotency_key=key, request_hash=digest, state='queued', specification=data)
+            job = Job(id=str(uuid.uuid4()), idempotency_key=key, request_hash=digest, state='queued', specification=specification)
             try:
                 session.add(job)
                 # Insert the parent first: no ORM relationship links these objects.
                 session.flush()
-                session.add(ExperimentSpecification(id=str(uuid.uuid4()), job_id=job.id, manifest=data))
+                session.add(ExperimentSpecification(id=str(uuid.uuid4()), job_id=job.id, manifest=specification))
                 oplog.stage(session, 'job_submitted', job_id=job.id, outcome='queued')
                 session.commit()
             except IntegrityError:
@@ -65,12 +79,12 @@ def create_app(database_url=None):
                 response.status_code = 200
             return serialize(job)
 
-    @app.get('/jobs')
+    @data.get('/jobs')
     def list_jobs():
         with Session(app.state.engine) as session:
             return [serialize(j) for j in session.scalars(select(Job).order_by(Job.created_at.desc()).limit(100))]
 
-    @app.get('/jobs/{job_id}')
+    @data.get('/jobs/{job_id}')
     def get_job(job_id: str):
         with Session(app.state.engine) as session:
             job = session.get(Job, job_id)
@@ -78,7 +92,7 @@ def create_app(database_url=None):
                 raise HTTPException(404, 'Job not found')
             return serialize(job)
 
-    @app.get('/jobs/{job_id}/manifest')
+    @data.get('/jobs/{job_id}/manifest')
     def export_manifest(job_id: str):
         return get_job(job_id)['manifest']
 
@@ -88,19 +102,19 @@ def create_app(database_url=None):
             raise HTTPException(404, 'Inference benchmark not found')
         return value
 
-    @app.get('/inference/benchmarks')
+    @data.get('/inference/benchmarks')
     def list_inference_benchmarks(completeness: Optional[Literal['complete', 'partial']] = None,
                                   evidence_class: Optional[Literal['manual_gpu']] = None,
                                   limit: int = Query(default=100, ge=1, le=100)):
         with Session(app.state.engine) as session:
             return inference_registry.history(session, completeness=completeness, evidence_class=evidence_class, limit=limit)
 
-    @app.get('/inference/benchmarks/{benchmark_id}')
+    @data.get('/inference/benchmarks/{benchmark_id}')
     def get_inference_benchmark(benchmark_id: str):
         with Session(app.state.engine) as session:
             return found(inference_registry.detail(session, benchmark_id))
 
-    @app.get('/inference/benchmarks/{benchmark_id}/cells')
+    @data.get('/inference/benchmarks/{benchmark_id}/cells')
     def get_inference_cells(benchmark_id: str, server: Optional[Literal['lora', 'base']] = None,
                             target: Optional[Literal['base', 'adapter']] = None,
                             concurrency: Optional[int] = Query(default=None, ge=1, le=1024)):
@@ -108,7 +122,7 @@ def create_app(database_url=None):
             found(inference_registry.detail(session, benchmark_id))
             return inference_registry.cells(session, benchmark_id, server=server, target=target, concurrency=concurrency)
 
-    @app.get('/inference/benchmarks/{benchmark_id}/comparison')
+    @data.get('/inference/benchmarks/{benchmark_id}/comparison')
     def compare_inference_targets(benchmark_id: str):
         with Session(app.state.engine) as session:
             try:
@@ -116,10 +130,11 @@ def create_app(database_url=None):
             except ValueError as exc:
                 raise HTTPException(409, str(exc))
 
-    @app.get('/inference/benchmarks/{benchmark_id}/artifacts')
+    @data.get('/inference/benchmarks/{benchmark_id}/artifacts')
     def get_inference_artifacts(benchmark_id: str):
         with Session(app.state.engine) as session:
             return found(inference_registry.artifact_references(session, benchmark_id))
+    app.include_router(data)
     return app
 
 app = create_app()

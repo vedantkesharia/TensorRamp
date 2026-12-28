@@ -1,0 +1,9 @@
+# PROFILE FOR REVIEW ONLY. Never run on a GPU. The agent refuses GPU work on Kubernetes, so a pod made from this does not
+# become ready. docs/KUBERNETES_PLAN.md lists what is missing.
+# The cluster operator must provide, outside this chart: NVIDIA driver 570 or later, the NVIDIA container runtime with a
+# RuntimeClass "nvidia", the device plugin without time slicing, MIG or MPS, and GPU feature discovery (node labels).
+gpu:
+  enabled: true
+  runtimeClassName: nvidia
+  tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
+  imageId: ""

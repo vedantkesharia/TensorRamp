@@ -1,5 +1,129 @@
 # Testing
 
+## Preparation of the first GPU session (2026-12-28 UTC)
+
+Separate runs; the numbers must not be added. **No GPU and no AWS.** The regression was repeated because `database_roles.py` is application code.
+
+| Run | Result |
+|---|---|
+| **Full regression**, one run, 16 parallel parts | **842 passed, 0 failed, 4 skipped** (live drill stack not running), 846 tests |
+| Acceptance run on an empty platform | 13 of 13 steps, 198 s |
+| Offline rehearsal of the AWS scripts in Linux containers, last run | 18 of 19 control plane checks; the last asks for Python 3.12, the local image has 3.11. Enrollment, approval, submission, revocation worked |
+| Simulated GPU drills with the server under the scheduler role | 2 passed, no statement refused by the database |
+| 19 MLflow records sent again to a copy | 19 existing runs found, 0 tables changed |
+
+**Two earlier rehearsal runs failed.** One was a fault of the test setup (file modes). The other found that `database_roles apply` failed on every new PostgreSQL server; the monitoring role, always created first in the tests, had hidden it. A test without that role now exists.
+
+## Operational hardening (2026-12-27)
+
+Separate runs; the numbers must not be added.
+
+| Suite | Result |
+|---|---|
+| **Full regression**, one run, 16 parallel parts | **839 passed, 0 failed, 4 skipped** (live drill stack not running), 843 tests, about 9 minutes |
+| Acceptance run, `scripts/acceptance.py`, empty platform, one run of 203 s on the final code | 13 of 13 steps passed |
+| Browser suite, `scripts/console_e2e.py`, one run | 96 passed, 0 failed |
+| `npm run unit`, `typecheck`, production build | 13 passed; clean |
+| `helm lint`, `docker compose config`, shell syntax | clean. Static checks only |
+
+**What the acceptance run does**, with the ordinary commands and a browser: setup, administrator, tenant and quota, worker, approval, operator account, a LoRA job with checkpoints and its result in MLflow, the same request sent twice, a quota that holds a job back, a killed container, cancelling, no worker, stop and start of the whole platform with a running job, a revoked person, metrics in Prometheus.
+
+| Measured in that run | |
+|---|---|
+| Setup and start of an empty platform | 2.4 s and 4.1 s, images and packages already installed |
+| Job interrupted by stopping the platform | Continued from step 10, the last one saved |
+
+**Found by these tests and fixed**
+
+- `stop` left a part of MLflow running.
+- The checklist said "ready" up to 35 s after the worker had stopped; now about 10 s.
+- The running Prometheus could not reach the console: outside names do not resolve in its network.
+- A changed Prometheus file had no effect until a restart; `start` now does it.
+- The publisher sent old, never tracked results without being asked.
+
+**Not tested:** Linux, a cluster, AWS, other browsers, several machines, a long time of operation, restoring a backup.
+
+## Authenticated console (2026-12-28 UTC)
+
+| Suite | Result |
+|---|---|
+| **Full regression**, one run, 16 parallel parts, 779 tests | **775 passed, 0 failed, 4 skipped** (live drill stack not running) |
+| `tests/test_console_security.py`: no session, sessions, guessing, CSRF, planted cookies, sizes, roles, tenants, races, repeats, GPU and budget limits, old API, secrets in logs, undoing the migration | 40 passed. The last one, for the migration, was written after the full run and passed in its own run |
+| Browser suite, `scripts/console_e2e.py`, one run of 31 s on the final build | 84 passed, 0 failed |
+| `npm run unit`, `typecheck`, production build, `npm audit` | 12 passed; clean; 0 known vulnerabilities |
+
+**Real run through the browser.** Real accounts, scheduler, containers and MLflow on this Mac; generated model and data. The supervisor waits 1.5 s after each checkpoint so that the tests can look and interrupt, so these are not performance numbers.
+
+| Seconds since submission | Admitted | Claimed | Training starts | Last checkpoint before the end | Ended | Capacity released | In MLflow |
+|---|---|---|---|---|---|---|---|
+| LoRA fixture, 6 steps, 3 checkpoints | 0.05 | 1.07 | 3.69 | 7.11 | 9.40 | 9.79 | 9.88 |
+| Classifier, container killed after its first checkpoint, 2 attempts | 0.33 | 1.28 | 3.21 | 15.17 | 17.07 | 17.36 | 17.23 |
+| Classifier, cancelled while running (waited 9.3 s for capacity) | 9.29 | 9.81 | 11.19 | 11.21 | 12.54 | 13.12 | – |
+
+**Found by the tests and by looking:** the name of a withdrawn target could not be used again; a failed start of the test script left its scheduling policy behind; evaluation results made the job page needlessly long; the tenant list stopped at 100. All fixed.
+
+**Not tested:** other browsers, use over a network, TLS, the changed chart on a cluster, long-running load on the login.
+
+## Frontend and console API (2026-12-28 UTC)
+
+| Suite | Result |
+|---|---|
+| `tests/test_console_api.py`: only reading, read-only session, host names, paging, filters, errors, classification, private values, evidence | 28 passed |
+| Focused run of five files, run in parallel parts: console API, exporter, inference registry, API start, Kubernetes | 127 passed, 0 failed |
+| `npm run unit` | 8 passed |
+| `npm run e2e`: every page at 1440 px light and 390 px dark, axe-core, filters, analytics against the registry, lost API, keyboard, refused writes | 59 passed |
+| `npm run typecheck`, production build, `npm audit` | clean; 0 known vulnerabilities |
+
+**No full regression was run for this milestone.** It adds new backend modules and changes no existing one; the last full run (708 passed, 4 skipped) is newer than every change to existing backend code.
+
+**Visual check.** The landing page and every console area were rendered in Chrome and looked at on desktop and phone, some also at tablet width. Most were seen in both themes. Screenshots: ignored `.local/frontend/screenshots`.
+
+Found by looking and by the tests, and fixed: QLoRA was described as saving memory although it used slightly more; both methods were compared with the base measurement of LoRA; the phone layout hid the resumed attempt; an old "in use" GPU report looked current; two quick filter changes lost the first one.
+
+## Local Kubernetes and Helm (2026-12-27 and 28 UTC)
+
+### On the cluster: real pods, CPU only
+
+`scripts/kubernetes_drills.py`, eight drills, each on the same new cluster. **Two complete runs, all passed.** Between them the worker chart got one more check (a node without the training image gets no agent). Evidence: `.local/k8s/evidence/`, first run in `earlier/`.
+
+| Drill | Shows |
+|---|---|
+| `bounds` | 14 forbidden pods refused; the agent has no exec, log, secret or list rights; a training pod reaches nothing; an agent reaches only DNS, API server and worker server |
+| `recovery` | Pod deleted after step 2, resumed on the other node; adapter, data order and loss equal to the uninterrupted run |
+| `restarts` | Killed agent, restarted worker server and database, graceful stop |
+| `preemption` | Pause at a checkpoint and resume |
+| `lost-node` | Frozen node: authority ends, a forced delete proves nothing, quarantine, release only after the node is back |
+| `timings` | Eight short jobs, see `BENCHMARKING.md` |
+| `reinstall` | Uninstall and install again; jobs, results and checkpoints are still there |
+| `outside` | Metrics targets, rules, dashboards, MLflow runs equal to results, no secret in the logs |
+
+- The second `outside` run saw one *pending* alert for stuck capacity, left from the frozen node. It never fired.
+- After these runs the first-message limit in `local_execution.py` changed (below). Kubernetes pods have their own limit of 90 s, so the change does not apply to them. The cluster was not built again.
+- Earlier runs during development had failures; their causes were fixed before the two complete runs.
+
+### Offline
+
+`tests/test_kubernetes.py`: 33 tests against a **simulated** API server, plus the rendered charts. The chart tests need the project-local Helm.
+
+### Full regression: four runs
+
+| Run | Result | Cause and action |
+|---|---|---|
+| `full-20261227T234942` | 2 failed | (1) A test gave a fake command 0.3 s to answer; only the timeout case has that limit now. (2) `test_managed_llm_process_recovery…`: one extra expired attempt. The fixture had deleted the worker logs, so the cause is **likely** the first-message limit, not proven. Logs are now shown on failure |
+| `full-20261228T000011` | 2 failed | (1) `test_natural_expiry…`: no message within 5 s, **proven** by the traceback; product fix below. (2) `test_only_one_of_two_machines…`: the test compared an agent ID with "401" as text, and fails when the ID starts with 0 to 3. Corrected; repeated 40 times, always one winner and one certificate |
+| `full-20261228T001053` | 1 failed | `test_natural_expiry…` again: this time the 4 s lease set by the test ended while the worker was still loading. Now 10 s; repeated 5 times under load, all passed |
+| `full-20261228T002006` | **708 passed, 0 failed, 4 skipped** | One complete run with the final code. The skipped tests need the live drill stack, which was not running and was not started for this milestone |
+
+**Product fix:** a worker that is still loading its libraries was ended after 5 s. Until its first message the limit is now the lease (30 s by default). A worker that exits is still noticed at once.
+
+**Mistake during the first run:** for 13 s a focused test used the normal test database together with the `main` partition. Both failures of that run were earlier. The script now refuses to start while another run is active.
+
+## AWS experiment tools (2026-12-27 UTC)
+
+No application code changed, so there was no full regression. Focused runs: `test_aws_experiment.py` 21 passed; `test_gpu_workers.py` 27 passed in three partitions. These are **simulated**; no cloud call. The control plane was also rehearsed on one real AWS machine; see `AWS_GPU_VALIDATION_PLAN.md`.
+
+**FP16 overflow, measured on the CPU:** the exact validation job completed 12 of 12 updates for four seeds. The largest FP16 gradient was 13,080 of 65,504, about 5 times below the limit. This is an emulation and does not show how the T4 behaves.
+
 ## Native CUDA worker session (2026-12-27 UTC)
 
 **Full offline regression: 654 passed, 0 failed, 4 skipped**, in one run of fifteen partitions. The skipped tests need the live drill stack and ran separately, see below. Logs: `.local/inference-benchmark/full-20261227T062413/`.

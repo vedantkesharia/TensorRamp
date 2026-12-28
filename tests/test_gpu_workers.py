@@ -492,6 +492,27 @@ def test_simulated_gpu_run_recovers_after_an_agent_crash_and_matches(site, clien
     evidence = job_evidence(URL, crashed)
     assert evidence["passed"] and evidence["hardware_evidence"] is False and evidence["observation_sources"] == ["simulated"]
     assert [r["lifecycle"] for r in evidence["reservations"]] == ["released"] * 2 and evidence["result"]["tracking_queued"]
+    from importlib import util
+    tools = {}
+    for name in ("control", "probe"):  # the measurement tools of the AWS experiment, on this simulated run
+        spec = util.spec_from_file_location("aws_" + name, WORKSPACE / f"deploy/aws/{name}.py")
+        tools[name] = util.module_from_spec(spec)
+        spec.loader.exec_module(tools[name])
+    control, probe = tools["control"], tools["probe"]
+    control.database = lambda: site.engine
+    times = control.timeline(crashed)
+    assert len(times["attempts"]) == 2 and all(value is not None and value >= 0 for item in times["attempts"] for value in item.values())
+    assert times["submission_to_result"] > times["attempts"][1]["reserved_to_ready"] > times["attempts"][1]["dispatch_to_acknowledged"]
+    same = control.compare(straight, crashed)
+    assert same["same_manifest"] and same["same_data_order"] and same["final_steps"] == [4, 4] and same["largest_loss_difference"] == 0
+    assert not same["same_hardware"] and same["resumed_from_step"] >= 1 and len(same["attempts"]) == 2
+    assert all(same["adapter_identical_by_step"].values()) and sorted(same["adapter_identical_by_step"]) == [1, 2, 3, 4]
+    assert {row["id"]: row["state"] for row in control.state()["jobs"]}[crashed] == "succeeded"
+    from tensorramp.worker_client import Identity
+    old, identity = json.loads(json.dumps(control.authority(crashed), default=str)), Identity(first.directory)
+    answer = probe.stale(identity, site.url, old)
+    assert answer["passed"] and set(answer["answers"]) == {"renew", "checkpoint", "result"} and old["fencing_token"] == rows[0].fencing_token
+    assert probe.network(identity, site.url, 3)["authenticated_request_open_connection"]["samples"] == 12
     metrics = site.metrics()
     assert 'readiness_seconds_count{resource="gpu"} 3' in metrics and 'initialization_seconds_count{resource="gpu"} 3' in metrics
     assert 'restore_seconds_count{resource="gpu"} 1' in metrics and 'gpu_admissions_total{outcome="admitted"} 3' in metrics

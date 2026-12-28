@@ -194,18 +194,20 @@ class LocalWorker:
         last_step = self.start_step
         pause_request = None
         message_timeout = max(5.0, self.heartbeat_seconds * 4)
-        deadline = perf_counter() + (self.startup_timeout or message_timeout)
+        # Loading the libraries can take longer than a heartbeat on a busy machine. Until the first message the lease is the limit.
+        deadline = perf_counter() + (self.startup_timeout or max(message_timeout, self.lease_seconds))
         silent = True
         try:
             while True:
                 if stop_event is not None and stop_event.is_set():
                     raise RuntimeError("Broker stopping")
                 remaining = deadline - perf_counter()
-                if remaining <= 0:
-                    raise RuntimeError("Worker heartbeat timed out")
                 try:
-                    message = messages.get(timeout=min(0.2, remaining))
+                    # First what has arrived: this loop may itself have waited, for example for a lost control plane.
+                    message = messages.get(timeout=max(0, min(0.2, remaining)))
                 except queue.Empty:
+                    if remaining <= 0:
+                        raise RuntimeError("Worker heartbeat timed out")
                     if silent:
                         self._starting()
                     continue

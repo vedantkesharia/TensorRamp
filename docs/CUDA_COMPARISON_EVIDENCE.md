@@ -93,3 +93,5 @@ The notebook log contains repeated TensorFlow/Abseil `cudart_stub.cc` messages s
 The session metadata records start `2026-12-23T02:24:04Z` and a 45-minute deadline at `03:09:04Z`. The final export cell output reported 1,582 seconds remaining (26m22s; notebook log displays the exact final value); experiment export therefore completed before the recorded deadline. Evidence does not establish when Kaggle actually terminated the session. A T4 x2 allocation reserves two GPUs for its elapsed session duration; the maximum approved allocation was 90 GPU-minutes (1.5 GPU-hours equivalent), but actual Kaggle quota debit and shutdown time are not available here. No cloud billing or paid service was used by Copilot; the authorized additional spending was $0.
 
 This evidence is a manually run, eight-update CUDA correctness/performance pilot—not managed TensorRamp GPU execution, multi-GPU training, distributed execution, production-scale benchmarking, reliable recovery-time measurement, GPU utilization, or a model-quality claim.
+
+**In MLflow since 2026-12-28:** runs, dates and the check of repeated delivery are in `MLFLOW_PROVENANCE.md`.

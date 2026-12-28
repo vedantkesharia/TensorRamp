@@ -360,7 +360,7 @@
    "id": 7,
    "type": "stat",
    "title": "Undelivered events",
-   "description": "Delivery is started by hand, so a waiting event is not a fault by itself.",
+   "description": "The publisher delivers them while MLflow runs. A short wait is not a fault.",
    "datasource": {
     "type": "prometheus",
     "uid": "tensorramp-prometheus"

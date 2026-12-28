@@ -1,0 +1,124 @@
+{{- $node := required "node is required: one release per node" .Values.node }}
+{{- $name := printf "agent-%s" .Release.Name }}
+{{- $server := printf "https://worker-server.%s.svc" .Values.controlNamespace }}
+apiVersion: apps/v1
+kind: StatefulSet  # at most one pod: two processes with one identity would fight over the same workloads
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Values.namespace }}
+  labels: &labels
+    app.kubernetes.io/part-of: tensorramp
+    app.kubernetes.io/component: agent
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  serviceName: ""
+  replicas: 1
+  selector: {matchLabels: {app.kubernetes.io/component: agent, app.kubernetes.io/instance: {{ .Release.Name }}}}
+  persistentVolumeClaimRetentionPolicy: {whenDeleted: Retain, whenScaled: Retain}
+  template:
+    metadata: {labels: *labels}
+    spec:
+      serviceAccountName: tensorramp-agent
+      automountServiceAccountToken: true  # creates and removes training pods in this namespace; nothing else
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60  # stop the workload, prove its end, report it
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      nodeSelector:
+        kubernetes.io/hostname: {{ $node }}
+        {{- if .Values.gpu.enabled }}
+        # The device plugin hands out any free GPU. Only with exactly one is it the GPU that TensorRamp reserved.
+        nvidia.com/gpu.count: "1"
+        nvidia.com/mig.capable: "false"
+        {{- end }}
+      {{- if .Values.gpu.enabled }}
+      runtimeClassName: {{ .Values.gpu.runtimeClassName }}
+      tolerations: {{ toJson .Values.gpu.tolerations }}
+      {{- end }}
+      initContainers:
+        # A node without the training image gets no agent, so no work. A pod that cannot find its image ends as "unknown",
+        # which is no proof and would block the node's capacity for good. This also protects the image from cleanup.
+        - name: training-image
+          image: {{ .Values.training.imageReference }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: ["true"]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: 500m, memory: 256Mi}}
+        - name: enroll
+          image: {{ .Values.image }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: [sh, -c]
+          args:
+            - |
+              set -e; umask 077
+              [ -e /identity/worker/identity.pem ] && exit 0
+              mkdir -p /keys/invitation; for name in ca.pem invitation; do cat /invitation/$name >/keys/invitation/$name; done
+              exec python -m tensorramp.worker_agent enroll --identity /identity/worker --invitation /keys/invitation --server {{ $server }}:9444
+          securityContext: &locked {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: &size {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: 500m, memory: 256Mi}}
+          volumeMounts:
+            - {name: identity, mountPath: /identity}
+            - {name: keys, mountPath: /keys}
+            - {name: invitation, mountPath: /invitation, readOnly: true}
+        {{- if .Values.gpu.enabled }}
+        - name: discover  # reads the driver's view of this node; allocates nothing
+          image: {{ .Values.image }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: [python, -m, tensorramp.worker_agent, gpus]
+          env: &visible [{name: NVIDIA_VISIBLE_DEVICES, value: all}, {name: NVIDIA_DRIVER_CAPABILITIES, value: utility}]
+          securityContext: *locked
+          resources: *size
+        {{- end }}
+      containers:
+        - name: agent
+          image: {{ .Values.image }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: [python, -m, tensorramp.worker_agent, run]
+          args:
+            - --runtime=kubernetes
+            - --identity=/identity/worker
+            - --staging=/staging/agent
+            - --server={{ $server }}:9443
+            - --node=$(NODE_NAME)
+            - --volume-root=/staging
+            - --volume-claim=staging-{{ $name }}-0
+            - --image-id={{ required "training.imageId is required" .Values.training.imageId }}
+            - --image-reference={{ .Values.training.imageReference }}
+            - --capacity-cpu-millicores={{ .Values.capacity.cpuMillicores | int }}
+            - --capacity-ram-bytes={{ .Values.capacity.ramBytes | int64 }}
+            - --heartbeat-seconds={{ .Values.heartbeatSeconds }}
+            - --checkpoint-pause-seconds={{ .Values.checkpointPauseSeconds }}
+            - --status-directory=/status
+            {{- if .Values.gpu.enabled }}
+            - --enable-physical-gpu
+            - --gpu-image-id={{ required "gpu.imageId is required" .Values.gpu.imageId }}
+            {{- end }}
+          env:
+            - {name: NODE_NAME, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+            {{- if .Values.gpu.enabled }}
+            - {name: NVIDIA_VISIBLE_DEVICES, value: all}  # to observe; training pods get theirs from the device plugin
+            - {name: NVIDIA_DRIVER_CAPABILITIES, value: utility}
+            {{- end }}
+          securityContext: *locked
+          resources: *size
+          # Alive: the loop turns. Ready: the control plane answered lately. A lost control plane must not restart the agent.
+          startupProbe: {exec: {command: [sh, -c, "test -e /status/loop"]}, periodSeconds: 1, timeoutSeconds: 5, failureThreshold: 60}
+          livenessProbe: {exec: {command: [sh, -c, "find /status/loop -mmin -5 | grep -q ."]}, periodSeconds: 30, timeoutSeconds: 5}
+          readinessProbe: {exec: {command: [sh, -c, "find /status/connected -mmin -1 | grep -q ."]}, periodSeconds: 3, timeoutSeconds: 5}
+          volumeMounts:
+            - {name: identity, mountPath: /identity}
+            - {name: staging, mountPath: /staging}
+            - {name: status, mountPath: /status}
+      volumes:
+        - {name: keys, emptyDir: {medium: Memory, sizeLimit: 1Mi}}
+        - {name: status, emptyDir: {sizeLimit: 1Mi}}
+        - {name: invitation, secret: {secretName: {{ .Values.invitationSecret | default "none" }}, optional: true, defaultMode: 0440}}
+  volumeClaimTemplates:
+    {{- range $claim, $size := .Values.storage }}
+    - metadata: {name: {{ $claim }}}
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with $.Values.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources: {requests: {storage: {{ $size }}}}
+    {{- end }}

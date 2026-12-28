@@ -1,10 +1,26 @@
 # Kubernetes and Helm: plan
 
-**Status (2026-12-27): design only.** No manifest, chart or cluster exists.
+**Status (2026-12-27): steps 2 and 3 are implemented and locally verified, CPU only.** GPU parts are a profile for review. Operation: `KUBERNETES_RUNBOOK.md`. Decision: 0036.
 
-## Recommendation: AWS validation first
+| Part of this plan | Status |
+|---|---|
+| Charts, namespaces, probes, policies, secrets | Implemented; **locally verified** on Kubernetes 1.36.4 |
+| Agent that creates pods | Implemented; **locally verified** with real CPU pods |
+| Recovery, preemption, lost node, restarts | **Locally verified** on two node containers of one Mac |
+| GPU profile | **Partially completed**: renders and is tested offline; the agent refuses it |
+| GPU pod, device plugin, GPU release on Kubernetes | **Pending**; needs hardware and approval |
 
-Run the small AWS test in `AWS_GPU_VALIDATION_PLAN.md` before any Kubernetes work.
+## Missing before a GPU pod may run
+
+1. **Physical proof on a plain machine** first (`AWS_GPU_VALIDATION_PLAN.md`, waiting for the GPU quota).
+2. **The agent must see the node's processes and GPUs.** The release proof compares driver processes with the workload. In a pod this needs `hostPID` and the driver's tools, which the "restricted" level forbids. It needs its own namespace and decision.
+3. **Name the exact GPU.** The profile allows only nodes with one GPU and compares the UUID. More GPUs need Dynamic Resource Allocation.
+4. **`verify_gpu_isolation` for pods**, and the removal of the refusal in `KubernetesRuntime.create`.
+5. **Quota, server and agent switches** are all off. Each must be turned on separately.
+
+## Earlier recommendation: AWS validation first
+
+*The local CPU part was moved ahead on 2026-12-27, while the AWS quota request is open.* Run the small AWS test in `AWS_GPU_VALIDATION_PLAN.md` before any Kubernetes GPU work.
 
 - **Fewer unknowns.** If a GPU is not released on a plain machine, the cause is TensorRamp, Docker or the driver. In a cluster the kubelet, the device plugin and the pod lifecycle are added.
 - **The hard part is the same.** Proof that a workload ended is needed in both. The present code gets it from the process table of the host.
@@ -25,9 +41,9 @@ A local cluster without GPU can follow directly afterwards.
 
 To avoid two schedulers:
 
-- **One agent per GPU node** (a DaemonSet) owns that node's GPUs. TensorRamp chooses the node; a pod is bound to it by node name or affinity.
+- **One agent per node** (*now a StatefulSet per node, see decision 0036*) owns that node's GPUs. TensorRamp chooses the node; a pod is bound to it by node name or affinity.
 - No Kubernetes Job retries: `restartPolicy: Never`, no backoff. TensorRamp starts every new attempt with a new token.
-- No autoscaling, no Kueue or Volcano, no pod priorities for training at first.
+- No autoscaling, no Kueue or Volcano, no pod priorities that could displace another pod.
 
 ## The open problem: exact GPU identity
 
@@ -44,15 +60,15 @@ The usual request, `nvidia.com/gpu: 1`, gives *any* free GPU of the node. Tensor
 | Part | Form |
 |---|---|
 | Control plane API and worker server | Deployment, one replica at first. Several are possible, since PostgreSQL holds all state |
-| PostgreSQL | Managed or an operator. Not part of the chart |
+| PostgreSQL | *Now a single instance in the chart, for tests.* For real use: managed or an operator |
 | GPU agent | DaemonSet on GPU nodes. Needs the host's process table and the right to create pods in one namespace. **It is highly trusted** |
 | Training | One pod per attempt, in its own namespace: no service account token, non-root, read-only root, no network, one GPU |
 | NVIDIA device plugin | Installed by the cluster operator, not by our chart. It runs privileged |
 | Checkpoints | A persistent volume for the control plane only. Workers keep uploading through the authenticated API |
-| Prometheus, Grafana, MLflow | Existing installations. The chart only offers a scrape object and the dashboards |
+| Prometheus, Grafana, MLflow | *Now part of the chart*, each can be switched off |
 
 - **Health probes:** the worker server gets readiness (database reachable) and liveness (process answers). A database outage must not restart it. Training pods get none: TensorRamp's heartbeat is the only judge.
-- **Secrets:** CA key in a separate secret that only the issuing job can read. Agents enroll as they do today.
+- **Secrets:** CA key in a separate secret that only the worker server mounts. Agents enroll as they do today.
 - **Network policy:** deny everything, then allow agents to the worker server and the server to PostgreSQL. Policies need a network plugin that enforces them.
 
 ## Reclamation

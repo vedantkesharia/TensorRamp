@@ -1,0 +1,443 @@
+"""Pods as a container runtime, and the charts. Offline: the Kubernetes API here is SIMULATED and no GPU is involved.
+
+Real pods are exercised by scripts/kubernetes_drills.py on a local cluster.
+"""
+import copy
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+import yaml
+
+from tensorramp import kubernetes_runtime as k8s
+from tensorramp import local_execution, remote_server, worker_agent
+from tensorramp.kubernetes_runtime import FINALIZER, ClusterError, KubernetesRuntime, pod_name, training_pod
+
+ROOT = Path(__file__).resolve().parents[1]
+CHARTS = ROOT / "deploy/kubernetes"
+HELM = ROOT / ".local/k8s/bin/helm"
+IMAGE, NAME = "sha256:" + "b" * 64, "docker.io/library/tensorramp-cpu-worker:test"
+GPU = "GPU-00000000-0000-0000-0000-00000000000a"
+
+
+class FakeCluster:
+    """SIMULATED API server and node: stores pods, applies the patches of the runtime, ends pods on request."""
+    namespace = "workers"
+
+    def __init__(self, uid="cluster-uid"):
+        self.uid, self.pods, self.deleted, self.changes = uid, {}, [], []
+        self.stops = True  # whether the node answers
+
+    def namespace_uid(self):
+        return self.uid
+
+    def create(self, pod):
+        pod = copy.deepcopy(pod)
+        pod["metadata"]["uid"] = str(uuid4())
+        for change in self.changes:
+            change(pod)
+        self.pods[pod["metadata"]["name"]] = pod
+        return copy.deepcopy(pod)
+
+    def get(self, name):
+        return copy.deepcopy(self.pods.get(name))
+
+    def patch(self, name, uid, *changes):
+        pod = self.pods[name]
+        assert pod["metadata"]["uid"] == uid
+        for change in changes:
+            if change["op"] == "remove" and change["path"] == "/spec/schedulingGates":
+                del pod["spec"]["schedulingGates"]
+                self.run(name)
+            elif change["op"] == "remove":
+                pod["metadata"]["finalizers"].remove(FINALIZER)
+        if pod["metadata"].get("deletionTimestamp") and not pod["metadata"]["finalizers"]:
+            del self.pods[name]
+
+    def delete(self, name, uid):
+        pod = self.pods[name]
+        assert pod["metadata"]["uid"] == uid
+        self.deleted.append(name)
+        pod["metadata"]["deletionTimestamp"] = "now"
+        if self.stops and pod["spec"].get("nodeName"):
+            self.end(name, 137)
+
+    def run(self, name, node="node-a", image=NAME.split(":")[0] + "@" + IMAGE):
+        pod = self.pods[name]
+        pod["spec"]["nodeName"] = node
+        pod["status"] = {"containerStatuses": [{"state": {"running": {"startedAt": "now"}}, "imageID": image}]}
+
+    def end(self, name, code, **state):
+        self.pods[name]["status"] = {"containerStatuses": [{"imageID": "", "state": {"terminated": {
+            "exitCode": code, "containerID": "containerd://x", **state}}}]}
+
+
+@pytest.fixture
+def cluster():
+    return FakeCluster()
+
+
+@pytest.fixture
+def runtime(cluster, tmp_path):
+    (tmp_path / "identity").mkdir(mode=0o700)
+    (tmp_path / "volume").mkdir()
+    return KubernetesRuntime(cluster, tmp_path / "identity", node="node-a", claim="staging-a", volume_root=tmp_path / "volume",
+                             images={IMAGE: NAME}, cpu_millicores=1500, ram_bytes=2 * 1024**3)
+
+
+@pytest.fixture
+def launch(runtime):
+    def create(owner=None):
+        owner = owner or str(uuid4())
+        staging = runtime.volume_root / "agent" / owner
+        staging.mkdir(parents=True)
+        return owner, staging, runtime.create(owner, "agent", staging, IMAGE, 1000, 1024**3)
+    return create
+
+
+def test_pod_is_inert_until_its_identity_is_recorded(cluster, runtime, launch):
+    owner, staging, container_id = launch()
+    pod = cluster.pods[pod_name(owner)]
+    assert re.fullmatch(r"[0-9a-f]{64}", container_id) and k8s.gated(pod) and FINALIZER in pod["metadata"]["finalizers"]
+    spec, container = pod["spec"], pod["spec"]["containers"][0]
+    assert container["resources"]["limits"] == container["resources"]["requests"] == {"cpu": "1000m", "memory": str(1024**3)}
+    assert spec["restartPolicy"] == "Never" and spec["automountServiceAccountToken"] is False
+    assert container["volumeMounts"][0]["subPath"] == "agent/" + owner
+    assert spec["securityContext"]["runAsUser"] == os.getuid() and container["securityContext"]["capabilities"] == {"drop": ["ALL"]}
+    process = runtime.start(owner, container_id, staging, None)
+    assert "schedulingGates" not in cluster.pods[pod_name(owner)]["spec"] and process.poll() is None
+    # Lines travel through the pipes in both directions; the workload's end of output arrives after the pod's end.
+    process.stdin.write("request\n")
+    with open(staging / "worker.stdin") as inside, open(staging / "worker.stdout", "w") as output:
+        assert inside.readline() == "request\n"
+        print("answer", file=output)
+    assert process.stdout.readline() == "answer\n"
+    cluster.end(pod_name(owner), 0)
+    assert process.stdout.readline() == "" and process.wait(5) == 0 and runtime.exited_cleanly(owner, container_id)
+    assert runtime.remove(owner, container_id, True) == container_id and cluster.pods == {}
+    assert runtime.remove(owner, container_id, False) == container_id  # repeated after a lost answer
+
+
+@pytest.mark.parametrize("change", [
+    lambda pod: pod["spec"].update(hostNetwork=True), lambda pod: pod["spec"].update(automountServiceAccountToken=True),
+    lambda pod: pod["spec"].update(nodeName="other"), lambda pod: pod["metadata"].update(finalizers=[]),
+    lambda pod: pod["spec"].pop("schedulingGates"), lambda pod: pod["spec"].update(initContainers=[{}]),
+    lambda pod: pod["spec"]["containers"].append(copy.deepcopy(pod["spec"]["containers"][0])),
+    lambda pod: pod["spec"]["containers"][0].update(image="other"), lambda pod: pod["spec"]["volumes"].append({"name": "x"}),
+    lambda pod: pod["spec"]["containers"][0]["resources"]["limits"].update(cpu="2"),
+    lambda pod: pod["spec"]["containers"][0]["securityContext"].update(privileged=True),
+    lambda pod: pod["spec"]["containers"][0]["env"].append({"name": "X", "value": "1"})])
+def test_a_pod_that_the_cluster_changed_is_refused(cluster, launch, change):
+    cluster.changes.append(change)
+    with pytest.raises(RuntimeError, match="differs"):
+        launch()
+
+
+def test_defaults_and_rewritten_amounts_are_accepted(cluster, launch):
+    def rewrite(pod):
+        pod["spec"]["dnsPolicy"] = "ClusterFirst"
+        pod["spec"]["containers"][0]["terminationMessagePath"] = "/dev/termination-log"
+        for values in pod["spec"]["containers"][0]["resources"].values():
+            values.update(cpu="1", memory="1Gi")
+    cluster.changes.append(rewrite)
+    launch()
+    assert [k8s.amount(text) for text in ("1500m", "2", "1Ki", "1k")] == [1500, 2000, 1024000, 1000000]
+
+
+def test_missing_or_forcibly_deleted_pod_is_no_proof(cluster, runtime, launch, monkeypatch):
+    monkeypatch.setattr(k8s, "STOP_SECONDS", 0.3)
+    owner, staging, container_id = launch()
+    runtime.start(owner, container_id, staging, None).terminate()
+    name = pod_name(owner)
+    cluster.stops = False
+    cluster.run(name)  # still running on a node that does not answer
+    with pytest.raises(RuntimeError, match="not confirmed the end"):
+        runtime.remove(owner, container_id, False)
+    # What a returning node writes when it has lost track of a container.
+    cluster.end(name, 137, reason="ContainerStatusUnknown")
+    with pytest.raises(RuntimeError, match="not confirmed the end"):
+        runtime.remove(owner, container_id, False)
+    cluster.end(name, 137, containerID="")
+    with pytest.raises(RuntimeError, match="not confirmed the end"):
+        runtime.remove(owner, container_id, False)
+    record = cluster.pods.pop(name)  # someone removed the finalizer by hand
+    with pytest.raises(RuntimeError, match="without proof"):
+        runtime.remove(owner, container_id, False)
+    cluster.pods[name] = record
+    cluster.end(name, 137)
+    assert runtime.remove(owner, container_id, False) == container_id
+
+
+def test_unrecorded_pods_and_foreign_pods(cluster, runtime, launch):
+    assert runtime.remove(str(uuid4()), None, False) is None  # nothing was created
+    owner, _, container_id = launch()
+    assert runtime.remove(owner, None, False) == container_id and cluster.pods == {}  # still gated, so it never ran
+    owner, staging, container_id = launch()
+    runtime.start(owner, container_id, staging, None)
+    with pytest.raises(RuntimeError, match="not inert"):
+        runtime.remove(owner, None, False)
+    with pytest.raises(RuntimeError, match="ownership"):
+        runtime.remove(owner, "0" * 64, False)
+    with pytest.raises(RuntimeError, match="voluntarily"):
+        runtime.remove(owner, container_id, True)
+    assert pod_name(owner) in cluster.pods
+
+
+def test_a_released_pod_that_no_node_took_is_provably_unstarted(cluster, runtime, launch, monkeypatch):
+    owner, staging, container_id = launch()
+    monkeypatch.setattr(cluster, "run", lambda *_: cluster.pods[pod_name(owner)].update(
+        status={"conditions": [{"type": "PodScheduled", "status": "False", "reason": "Unschedulable"}]}))
+    with pytest.raises(RuntimeError, match="no room"):
+        runtime.start(owner, container_id, staging, None)
+    assert runtime.remove(owner, container_id, False) == container_id
+
+
+@pytest.mark.parametrize("where", [{"node": "node-b"}, {"image": "docker.io/library/other@sha256:" + "c" * 64}])
+def test_wrong_node_or_image_gets_no_work(cluster, runtime, launch, where):
+    owner, staging, container_id = launch()
+    cluster.run, run = lambda name: run(name, **where), cluster.run
+    with pytest.raises(RuntimeError, match="another node or with another image"):
+        runtime.start(owner, container_id, staging, None)
+
+
+def test_pipes_replaced_by_links_are_refused(runtime, launch, tmp_path):
+    owner, staging, container_id = launch()
+    (staging / "worker.stdout").unlink()
+    (staging / "worker.stdout").symlink_to(tmp_path / "identity" / "runtime")
+    with pytest.raises(OSError):
+        runtime.start(owner, container_id, staging, None)
+    (staging / "worker.stdout").unlink()
+    (staging / "worker.stdout").write_text("")
+    with pytest.raises(RuntimeError, match="named pipe"):
+        runtime.start(owner, container_id, staging, None)
+
+
+def test_identity_is_bound_to_namespace_and_node(cluster, runtime, tmp_path):
+    options = dict(claim="c", volume_root=tmp_path, images={IMAGE: NAME}, cpu_millicores=1, ram_bytes=1)
+    KubernetesRuntime(cluster, tmp_path / "identity", node="node-a", **options)
+    for changed, node in ((FakeCluster("recreated"), "node-a"), (cluster, "node-b")):
+        with pytest.raises(RuntimeError, match="another namespace or node"):
+            KubernetesRuntime(changed, tmp_path / "identity", node=node, **options)
+    with pytest.raises(ValueError):
+        runtime.approve_image("sha256:" + "c" * 64)
+    assert int(runtime.info()["NCPU"] * 1000) == 1500
+
+
+def test_api_errors_are_unknown_never_gone(cluster, runtime, launch, monkeypatch):
+    owner, staging, container_id = launch()
+    process = runtime.start(owner, container_id, staging, None)
+
+    def broken(*_):
+        raise ClusterError(500)
+    monkeypatch.setattr(cluster, "get", broken)
+    assert process.poll() is None
+    with pytest.raises(subprocess.TimeoutExpired):
+        process.wait(0.1)
+    process.terminate()
+    with pytest.raises(ClusterError):
+        runtime.remove(owner, container_id, False)
+
+
+def test_gpu_pods_can_be_described_but_not_created(runtime, tmp_path):
+    pod = training_pod("o", "a", NAME, "gpu-node", "c", "s", 1000, 1024, uid=1, gid=1, gpu_uuid=GPU)
+    assert pod["spec"]["containers"][0]["resources"]["limits"]["nvidia.com/gpu"] == "1" and pod["spec"]["runtimeClassName"] == "nvidia"
+    assert "NVIDIA_VISIBLE_DEVICES" not in json.dumps(pod)
+    with pytest.raises(ValueError):
+        training_pod("o", "a", NAME, "n", "c", "s", 1, 1, uid=1, gid=1, gpu_uuid="0")
+    with pytest.raises(RuntimeError, match="disabled"):
+        runtime.create("o", "a", tmp_path, IMAGE, 1000, 1024, gpu_uuid=GPU)
+    assert not runtime.has_nvidia_runtime()
+    base = ["run", "--identity", "x", "--server", "https://x", "--staging", "x", "--runtime", "kubernetes", "--node", "n", "--volume-claim", "c",
+            "--volume-root", "/", "--image-id", IMAGE, "--image-reference", NAME, "--capacity-cpu-millicores", "1", "--capacity-ram-bytes", "1"]
+    for extra in (["--enable-physical-gpu", "--gpu-image-id", IMAGE], ["--image-id", IMAGE]):
+        with pytest.raises(SystemExit):
+            worker_agent.main(base + extra)
+
+
+def test_heartbeats_that_waited_in_the_queue_keep_a_workload_alive(tmp_path):
+    """The loop may be blocked by a lost control plane for longer than the workload may be silent."""
+    script = "import time\nfor _ in range(80): print('{\"type\":\"heartbeat\"}', flush=True); time.sleep(.1)\nprint('end', flush=True)"
+    process = subprocess.Popen([sys.executable, "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    renewals = []
+
+    class Worker(local_execution.LocalWorker):
+        def _renew(self):
+            renewals.append(time.monotonic())
+            if len(renewals) == 1:
+                time.sleep(5.5)
+
+        def _abort(self, error):
+            pass
+    worker = Worker(None, process, (tmp_path / "err").open("w"), tmp_path, tmp_path, "j", "w", 1, None, "cpu", None, 0, 30, 0.1, None,
+                    SimpleNamespace(cleanup=lambda: None))
+    with pytest.raises(ValueError):  # the invalid last line, not a timeout
+        worker.run()
+    assert len(renewals) == 80
+
+
+@pytest.mark.parametrize("lease_seconds, starts", [(30, True), (4, False)])
+def test_a_slow_start_is_limited_by_the_lease_not_by_the_heartbeat(tmp_path, lease_seconds, starts):
+    """Loading PyTorch took more than 5 s on a busy machine, and a healthy worker was ended."""
+    script = "import time; time.sleep(6); print('end', flush=True)"
+    process = subprocess.Popen([sys.executable, "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    worker = local_execution.LocalWorker(None, process, (tmp_path / "err").open("w"), tmp_path, tmp_path, "j", "w", 1, None, "cpu", None, 0,
+                                         lease_seconds, 0.1, None, SimpleNamespace(cleanup=lambda: None))
+    worker._abort = lambda error: None
+    with pytest.raises(ValueError if starts else RuntimeError, match=None if starts else "timed out"):
+        worker.run()
+
+
+def test_metrics_listener_stays_private_and_answers_probes():
+    import urllib.error
+    import urllib.request
+    from sqlalchemy import create_engine
+    for address in ("0.0.0.0", "8.8.8.8"):
+        with pytest.raises(ValueError):
+            remote_server.main(["--pki", "x", "--store", "x", "--private-network", "--metrics-host", address])
+    with pytest.raises(ValueError):
+        remote_server.main(["--pki", "x", "--store", "x", "--metrics-host", "10.0.0.1"])
+    server = remote_server.metrics_server(create_engine("postgresql+psycopg://x@127.0.0.1:1/x"), 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        assert urllib.request.urlopen(base + "/healthz").status == 200  # a lost database is no reason to restart
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(base + "/ready")
+        assert refused.value.code == 503
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# Charts ---------------------------------------------------------------------------------------------------------------
+
+needs_helm = pytest.mark.skipif(not HELM.exists(), reason="project-local helm is not installed (docs/KUBERNETES_RUNBOOK.md)")
+
+
+def render(chart, *options, ok=True):
+    done = subprocess.run([str(HELM), "template", "one", str(CHARTS / chart), *options], capture_output=True, text=True, timeout=60)
+    if not ok:
+        assert done.returncode, "expected a refusal"
+        return done.stderr
+    assert not done.returncode, done.stderr[-2000:]
+    return [item for item in yaml.safe_load_all(done.stdout) if item]
+
+
+API = ("--set", "workers.apiServer.cidrs={10.0.0.1/32}")
+WORKER = ("--set", f"node=n,training.imageId={IMAGE}")
+
+
+def templates(items):
+    return {i["metadata"]["name"]: i["spec"]["template"]["spec"] for i in items if i["kind"] in ("Deployment", "StatefulSet")}
+
+
+@needs_helm
+def test_every_container_is_restricted_bounded_and_probed():
+    pods = {**templates(render("tensorramp", *API)), **templates(render("tensorramp-worker", *WORKER))}
+    assert set(pods) == {"postgres", "api", "worker-server", "mlflow", "exporter", "prometheus", "grafana", "agent-one"}
+    for name, pod in pods.items():
+        assert pod["securityContext"]["runAsNonRoot"] and pod["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"}
+        assert pod["automountServiceAccountToken"] is (name == "agent-one") and pod["serviceAccountName"] != "default"
+        assert not any(pod.get(key) for key in ("hostNetwork", "hostPID", "hostIPC")) and "hostPath" not in json.dumps(pod)
+        assert pod["terminationGracePeriodSeconds"]
+        for container in pod["containers"] + pod.get("initContainers", []):
+            assert container["securityContext"] == {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}}
+            assert set(container["resources"]["limits"]) == {"cpu", "memory"} == set(container["resources"]["requests"])
+        for container in pod["containers"]:
+            if container["name"] != "publisher":  # a loop without a port; a failure is visible in the outbox metrics
+                assert {"startupProbe", "readinessProbe", "livenessProbe"} <= set(container), container["name"]
+    server = pods["worker-server"]["containers"][0]
+    assert server["livenessProbe"]["httpGet"]["path"] == "/healthz" and server["readinessProbe"]["httpGet"]["path"] == "/ready"
+
+
+@needs_helm
+def test_secrets_are_only_named_and_the_authority_key_has_one_reader():
+    items = render("tensorramp", *API) + render("tensorramp-worker", *WORKER)
+    assert not [i for i in items if i["kind"] == "Secret"]
+    readers = {name for name, pod in templates(items).items() if "tensorramp-ca-key" in json.dumps(pod)}
+    assert readers == {"worker-server"}
+    assert "tensorramp-database" not in json.dumps(templates(items)["agent-one"])
+    # The owner of the tables serves only the steps that change schema, roles or the registered store. Every service has a limited role.
+    accounts = {}
+    for name, pod in templates(items).items():
+        for container in pod.get("initContainers", []) + pod["containers"]:
+            for entry in container.get("env") or []:
+                if entry["name"] == "TENSORRAMP_DATABASE_URL":
+                    source = entry["valueFrom"]["secretKeyRef"]
+                    accounts[name, container["name"]] = source["key"] if source["name"] == "tensorramp-database-roles" else "owner " + source["key"]
+    assert accounts == {("worker-server", "migrate"): "owner url", ("worker-server", "roles"): "owner url", ("worker-server", "store"): "owner url",
+                        ("worker-server", "worker-server"): "scheduler-url", ("api", "wait-for-schema"): "scheduler-url", ("api", "api"): "scheduler-url",
+                        ("mlflow", "wait-for-schema"): "tracking-url", ("mlflow", "publisher"): "tracking-url"}
+    mounts = {c["name"] for c in templates(items)["worker-server"]["containers"] + templates(items)["worker-server"]["initContainers"]
+              if any(m["name"] == "authority" for m in c.get("volumeMounts", []))}
+    assert mounts == {"keys"}
+
+
+@needs_helm
+def test_network_starts_closed_and_agents_have_few_rights():
+    items = render("tensorramp", *API)
+    policies = [i for i in items if i["kind"] == "NetworkPolicy"]
+    closed = {p["metadata"]["namespace"] for p in policies if p["spec"]["podSelector"] == {} and set(p["spec"]["policyTypes"]) == {"Ingress", "Egress"}
+              and "ingress" not in p["spec"] and "egress" not in p["spec"]}
+    assert closed == {"tensorramp-control", "tensorramp-workers", "tensorramp-monitoring"}
+    named = {p["metadata"]["name"]: p["spec"] for p in policies}
+    assert "ingress" not in named["api"] and "ingress" not in named["mlflow"] and "ingress" not in named["grafana"] and "ingress" not in named["agent"]
+    assert not any("training" in json.dumps(p["spec"]["podSelector"]) for p in policies)
+    role, = [i for i in items if i["kind"] == "Role"]
+    assert role["rules"] == [{"apiGroups": [""], "resources": ["pods"], "verbs": ["create", "get", "patch", "delete"]},
+                             {"apiGroups": [""], "resources": ["namespaces"], "resourceNames": ["tensorramp-workers"], "verbs": ["get"]}]
+    assert not [i for i in items if i["kind"] in ("ClusterRole", "ClusterRoleBinding", "Ingress")]
+    assert all(i["spec"].get("type", "ClusterIP") == "ClusterIP" for i in items if i["kind"] == "Service")
+    assert "cidrs is required" in render("tensorramp", ok=False)
+    without = {p["metadata"]["name"]: p for p in render("tensorramp", *API, "--set", "workerServer.enrollment=false") if p["kind"] == "NetworkPolicy"}
+    assert "9444" not in json.dumps(without)
+
+
+@needs_helm
+def test_gpu_stays_off_unless_every_switch_is_turned():
+    items = render("tensorramp", *API)
+    quota, = [i for i in items if i["kind"] == "ResourceQuota"]
+    assert quota["spec"]["hard"]["requests.nvidia.com/gpu"] == "0"
+    text = json.dumps(items + render("tensorramp-worker", *WORKER))
+    assert "enable-physical-gpu" not in text and "GPUs are disabled" in text and "runtimeClassName" not in text
+    profile = ("-f", str(CHARTS / "tensorramp-worker/values-gpu.yaml"))
+    assert "gpu.imageId is required" in render("tensorramp-worker", *WORKER, *profile, ok=False)
+    pod = templates(render("tensorramp-worker", *WORKER, *profile, "--set", f"gpu.imageId={IMAGE}"))["agent-one"]
+    assert pod["nodeSelector"]["nvidia.com/gpu.count"] == "1" and pod["runtimeClassName"] == "nvidia"
+    assert "nvidia.com/gpu" not in pod["containers"][0]["resources"]["limits"]  # the agent watches; only training pods hold a device
+    arguments = pod["containers"][0]["args"]
+    assert "--enable-physical-gpu" in arguments and "--runtime=kubernetes" in arguments  # which the agent refuses
+
+
+@needs_helm
+def test_rendering_is_reproducible_and_data_outlives_the_release():
+    first, second = render("tensorramp", *API), render("tensorramp", *API)
+    assert first == second
+    claims = [i for i in first if i["kind"] == "PersistentVolumeClaim"]
+    assert len(claims) == 5 and all(c["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep" for c in claims)
+    # Running agents keep their account, limits and closed network when the control plane is uninstalled.
+    workers = [i for i in first if i["metadata"].get("namespace") == "tensorramp-workers" or i["kind"].startswith("ValidatingAdmission") or i["kind"] == "PriorityClass"]
+    assert len(workers) == 10 and all(i["metadata"]["annotations"] == {"helm.sh/resource-policy": "keep"} for i in workers)
+    files = {i["metadata"]["name"]: i["data"] for i in first if i["kind"] == "ConfigMap"}
+    assert files["prometheus"]["rules.yml"].strip() == (ROOT / "observability/prometheus/rules.yml").read_text().strip()
+    for path in (ROOT / "observability/grafana/dashboards").glob("*.json"):
+        assert json.loads(files["grafana-dashboards"][path.name]) == json.loads(path.read_text())
+    agent, = [i for i in render("tensorramp-worker", *WORKER) if i["kind"] == "StatefulSet"]
+    # A node without the training image must not get as far as accepting work.
+    pod = agent["spec"]["template"]["spec"]
+    assert "--image-reference=" + pod["initContainers"][0]["image"] in pod["containers"][0]["args"]
+    assert agent["spec"]["replicas"] == 1 and agent["spec"]["persistentVolumeClaimRetentionPolicy"] == {"whenDeleted": "Retain", "whenScaled": "Retain"}
+
+
+def test_store_registration_is_part_of_both_deployments():
+    """Without it the first checkpoint of a new deployment is refused."""
+    assert 'register-store --store "$BASE/store"' in (ROOT / "deploy/aws/control-plane.sh").read_text()
+    assert "register-store, --store, /data/store" in (CHARTS / "tensorramp/templates/control-plane.yaml").read_text()

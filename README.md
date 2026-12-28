@@ -4,7 +4,9 @@ Train. Evaluate. Optimize. Deploy.
 TensorRamp is an early-stage local control plane for reproducible open-weight model experiments. Phase 1 local database and API verification passed. Phase 2 runs deterministic CPU training with checkpoint recovery. A Phase 3 personal Kaggle GPU LoRA pilot completed at limited scope. Phase 4 demonstrates fenced CPU checkpoint and result publication, natural lease-expiry recovery, and broker restart using macOS workers and an ARM64 Linux container on Docker Desktop. Phase 5 adds transactional exclusive simulated GPU admission and real resource-backed local CPU container execution, confirmed container reclamation, logical tenant quotas, estimated-budget accounting and durable scheduling events, with persistent FIFO/priority/aging/weighted tenant ordering, independent placement policies and opt-in cooperative checkpoint-aware CPU preemption. The seeded placement comparison remains a simulation. Physical GPU scheduling, production isolation, distributed workers, cloud execution and serving remain future work.
 
 ## Local setup
-Follow [local development](docs/LOCAL_DEVELOPMENT.md) to start the dedicated PostgreSQL 17 Compose service, migrate both databases and run verification. API documentation is available at `/docs`. Submit a manifest to `POST /jobs` with an optional `Idempotency-Key` header. `GET /jobs/{id}/manifest` exports it. Keep the unauthenticated development server bound to localhost.
+Once installed, `sh scripts/tensorramp.sh setup` and `start` run the whole platform; the console then shows what is missing.
+
+Follow [local development](docs/LOCAL_DEVELOPMENT.md) to start the dedicated PostgreSQL 17 Compose service, migrate both databases and run verification. API documentation is available at `/docs`. This API has no login: its job routes answer only if the process has `TENSORRAMP_TRUSTED_JOB_API=1`; for daily use there is the console. Submit a manifest to `POST /jobs` with an optional `Idempotency-Key` header. `GET /jobs/{id}/manifest` exports it. Keep the unauthenticated development server bound to localhost.
 
 AWS and Bedrock are disabled placeholders. No external execution exists. See docs/IMPLEMENTATION_STATUS.md for limitations.
 
@@ -33,6 +35,12 @@ The project is **not fully reproducible from Git alone**: Python packages and th
 A read-only metrics exporter, JSON logs, alert rules and Grafana dashboards are in `backend/tensorramp/exporter.py`, `backend/tensorramp/oplog.py` and `observability/`. They run locally with Docker Compose, on loopback only. Setup, access, results and limits: `docs/OBSERVABILITY.md`.
 
 Remote CPU workers connect over mutual TLS with a second, separate credential and run as their own process: `docs/REMOTE_WORKERS.md`. Tested on one machine; no GPU.
+
+Helm charts for the whole system, with workers that run training as Kubernetes pods: `docs/KUBERNETES_RUNBOOK.md`. Verified on a local CPU cluster only.
+
+## Frontend
+
+A landing page and an operations console: training and inference analytics, login with roles, submitting, cancelling and repeating CPU jobs. Local only. `docs/FRONTEND.md`, `docs/CONSOLE_SECURITY.md`.
 
 ## Pre-push review
 

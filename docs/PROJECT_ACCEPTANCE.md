@@ -1,0 +1,69 @@
+# Final acceptance checklist
+
+State on 2026-12-28 UTC. Each line appears once, under the strongest claim that its evidence supports. **No managed GPU job has ever run.**
+
+## 1. Implemented, not executed in its real environment
+
+- [ ] CUDA worker image: package and build script. Never built
+- [ ] AWS worker setup (`worker.sh`): never run on a GPU machine
+- [ ] AWS control plane after the change to restricted roles: rehearsed offline; the version before ran in AWS
+- [ ] Helm charts after the change to restricted roles: rendered only; the version before ran on a local cluster
+- [ ] GPU profile for Kubernetes: for review; the agent refuses it
+- [ ] Contract for managed QLoRA: refuses everything today
+
+## 2. Locally verified: real processes, database and CPU containers on one Mac
+
+- [x] Job lifecycle, leases, fencing tokens, retries, cancellation
+- [x] Scheduler: quotas, budget, priorities, fairness, preemption at a checkpoint
+- [x] Checkpoints: atomic, hashed, restored; recovery after killed containers, agents and services
+- [x] Remote workers with mutual TLS, enrollment, rotation, revocation. Both ends on one machine
+- [x] Restricted database roles; tenants, accounts, roles and audit trail
+- [x] Console: submit, observe, cancel, quotas, targets, checklist
+- [x] MLflow delivery, repeated without duplicates
+- [x] Prometheus, Grafana, alert rules
+- [x] One-command operation; the acceptance run from an empty platform
+- [x] Kubernetes with CPU pods: recovery, preemption, lost node (local cluster, since removed)
+
+## 3. Simulated only
+
+- [x] GPU discovery, reservation, exclusive use, quarantine and proof of release: invented devices, real database rules
+- [x] FP16 training of the validation job: CPU stand-in
+- [x] Recovery of a GPU job after an agent crash; foreign process on the GPU
+- [x] Scheduling over many GPUs
+- [x] GPU alerts: fired with invented numbers
+
+## 4. Real GPU, run by hand on Kaggle, outside TensorRamp's control
+
+- [x] Pretrained Qwen LoRA in FP16, interrupted and resumed (`CUDA_COMPARISON_EVIDENCE.md`)
+- [x] LoRA against QLoRA, matched, 8 steps (`QLORA_COMPARISON_EVIDENCE.md`)
+- [x] vLLM benchmark, 18 of 18 cells (`VLLM_KAGGLE_EVIDENCE.md`)
+
+These prove the training and serving code, **not** scheduling, isolation, managed recovery or release of a GPU.
+
+## 5. Managed GPU, awaiting verification
+
+| | Capability | Session | Accepted when |
+|---|---|---|---|
+| [ ] | Discovery on a real driver | 1 | `host` report passed, source `nvidia-smi` |
+| [ ] | Exact UUID, one device per container | 1 | `isolation` report passed |
+| [ ] | Exclusive reservation bound to the device | 1 | Evidence names the same UUID in reservation, container and result |
+| [ ] | Managed FP16 LoRA, small generated model | 1 | `succeeded`, `hardware_evidence: true` |
+| [ ] | Checkpoints published and restored on a GPU | 1 | Attempt 2 continues from an accepted checkpoint |
+| [ ] | Recovery: agent, container, connection | 1 | Three drills passed |
+| [ ] | Release only with proof; quarantine | 1 | A release record for every reservation; foreign process drill passed |
+| [ ] | Result in MLflow, GPU metrics in Prometheus and Grafana | 1 | Saved `observe` files |
+| [ ] | Managed pretrained LoRA | 2 | `GPU_ROADMAP.md`, B |
+| [ ] | Managed QLoRA | 2 | `GPU_ROADMAP.md`, C |
+| [ ] | GPU pods on Kubernetes | 3 | `GPU_ROADMAP.md`, D |
+| [ ] | Managed vLLM serving, **optional** | 3 | `GPU_ROADMAP.md`, E |
+
+## 6. Needed before anybody else may use it
+
+- [ ] TLS and secure cookies for the console, an identity provider or a decision against it
+- [ ] A tested restore of a backup
+- [ ] Alerts that reach a person
+- [ ] Installation by the written guide on an empty Linux machine
+- [ ] Independent security review
+- [ ] The work committed and reviewed
+
+**The project is finished** when 1, 5 (without the optional line) and 6 are checked. **A smaller, honest finish** is session 1 plus the lines of section 1 that it covers: a managed platform proven on one real GPU, with everything else named as open.

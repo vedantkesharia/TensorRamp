@@ -52,6 +52,8 @@ A=".venv/bin/python -m tensorramp.remote_admin"
 ${=A} init-ca --pki .local/pki
 ${=A} server-certificate --pki .local/pki --name 127.0.0.1 --name localhost --days 30
 
+${=A} register-store --store /absolute/registered/store   # new deployment only; the directory must exist
+
 .venv/bin/python -m tensorramp.remote_server --pki .local/pki --store /absolute/registered/store \
   --port 9443 --enrollment-port 9444 --metrics-port 9465
 ```

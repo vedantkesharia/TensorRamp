@@ -1,0 +1,28 @@
+# Three namespaces, applied once by an administrator before the charts. "restricted" makes the API server refuse any pod
+# that asks for privileges, host access, root or extra capabilities, whoever submits it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tensorramp-control
+  labels:
+    app.kubernetes.io/part-of: tensorramp
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.36
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tensorramp-workers
+  labels:
+    app.kubernetes.io/part-of: tensorramp
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.36
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tensorramp-monitoring
+  labels:
+    app.kubernetes.io/part-of: tensorramp
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.36

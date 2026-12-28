@@ -19,7 +19,7 @@ Copy the three downloaded ZIP files into TensorRamp's ignored artifacts/ directo
 .venv/bin/python -m tensorramp_ml.llm_transfer unpack artifacts/resumed.zip artifacts/phase3-resumed
 ```
 
-Submit artifacts/phase3-resumed/manifest.json to existing POST /jobs (or use the local FastAPI TestClient with development DB configuration, as in Phase 2), obtain the job ID and import each bundle:
+Submit artifacts/phase3-resumed/manifest.json to existing POST /jobs (start that API with `TENSORRAMP_TRUSTED_JOB_API=1`) (or use the local FastAPI TestClient with development DB configuration, as in Phase 2), obtain the job ID and import each bundle:
 
 ```sh
 set -a

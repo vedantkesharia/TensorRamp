@@ -151,7 +151,7 @@ def submit(url, group_id, tenant_id=None, cost_microusd=0):
     from sqlalchemy.orm import Session
     from tensorramp.app import create_app
     from tensorramp.local_supervision import enroll
-    with TestClient(create_app(url)) as client:
+    with TestClient(create_app(url, trusted=True)) as client:
         answer = client.post("/jobs", json=json.loads(JOB.read_text()))
         answer.raise_for_status()
         job_id = answer.json()["id"]

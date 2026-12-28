@@ -1,6 +1,47 @@
 # First AWS GPU validation: plan
 
-**Status (2026-12-27): design only. Nothing was created, no AWS account was accessed, and nothing here is approved.** Prices are estimates from public pages, not from the account.
+**Update 2026-12-28 UTC: prepared again offline, not approved, nothing run.** The exact commands, clock, stop rules and teardown are in **`AWS_GPU_RUNBOOK.md`; where the two differ, the runbook counts.** This file keeps the reasons, the design and the history. The approval of 2026-12-27 has ended.
+
+**Status (2026-12-27, evening): approved by the user within the limits below; stopped at the preflight.** Nothing was created.
+
+| Preflight, 22:40 UTC | Result |
+|---|---|
+| Sign-in | Works |
+| Prices from the AWS price list | $0.526/h, $0.09576/h, $0.08 per GB-month, $0.005/h; **about $2.70** for 4 hours |
+| Credits | $80.77, Free plan, ends 2027-05-05 |
+| GPU quota | **0 vCPU, 4 needed** |
+| Account plan | **Free plan**; `g4dn.xlarge` is not on its [list of instance types](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-free-tier-usage.html) |
+| Zones, images, network, leftovers | **Unknown**: an organization policy denies these reads in `us-east-1` |
+
+**Approved:** `us-east-2` (first `us-east-1`), one `g4dn.xlarge`, one `m7i-flex.large`, 150 + 30 GB, 4 hours from the first billable resource, $10 at most, ask at $5. No other instance, NAT gateway, load balancer, EKS or Bedrock.
+
+**`us-east-2`, read-only preflight, 22:43 UTC:** EC2, Systems Manager and the needed IAM actions are allowed; same prices; both machine types in three zones; network and images present; nothing left over. **GPU quota is also 0.** The `us-east-1` denial is an explicit deny in a service control policy of the organization. The user then approved `us-east-2`; the tools use it.
+
+**Rehearsal of the control plane, 22:49–22:54 UTC: passed.** One `m7i-flex.large` with a 16 GB disk and no inbound rule. All 19 checks passed. Enrollment, authenticated requests, revocation, submission and evidence transfer worked with TLS 1.3, with both ends on that one machine. It terminated through its own deadline unit; nothing was left. Estimated cost: about $0.01. **It shows nothing about a GPU or about two machines.**
+
+## Tools
+
+**Changed on 2026-12-27 after the rehearsal, not run on AWS or Linux:** services use restricted database roles, only root can read the owner's address, and the MLflow publisher runs as a service. `control.py` expects migration 0035 and six dashboards. Repeat `install`, `start` and `verify` on the control plane before a GPU machine is created.
+
+**Found on 2026-12-27 by the Kubernetes work, before any GPU was paid for:** `control-plane.sh start` never registered the checkpoint store, so the first checkpoint would have been refused. It now runs `remote_admin register-store`; this line has not been run on AWS. `control.py compare` also counted measured durations as differences between two results; it now ignores them.
+
+| File | Purpose |
+|---|---|
+| `scripts/aws_gpu_experiment.py` | Runs on the Mac: preflight, source bundle, machines, transfer, cost and time limits, teardown, audit |
+| `deploy/aws/control-plane.sh`, `worker.sh` | Set up each machine, one stage per call |
+| `deploy/aws/compose.yaml`, `prometheus.yml`, `grafana/`, `mlflow.lock` | Linux monitoring with host networking on loopback; pinned MLflow server (74 packages, 202 MB) |
+| `deploy/aws/control.py`, `probe.py` | Checks, measured durations, comparison of a recovered run, stale-token test, GPU samples |
+
+**Tested:** limits, requests, teardown and bundles against a stand-in for AWS; the measurement tools on a simulated job. **Verified in AWS:** everything for the control plane. **Not tested:** `worker.sh` on a GPU machine.
+
+**Order:** `preflight` → `create control --approved` → `push control` → `control-plane.sh install`, `start` → `verify` → `create gpu --approved` → `push gpu` → `worker.sh inspect`, `install`, `build` → isolation check → enrollment → `close-enrollment` → jobs and drills → `pull` evidence → `teardown` → `audit`.
+
+**Decisions that differ from the first design**
+
+- **No Session Manager plugin and no S3 bucket.** Commands and files go through Systems Manager Run Command, in small parts with a hash check. AWS keeps the text of commands for up to 30 days, so no secret is sent that way. The invitation is encrypted for the worker first.
+- **MLflow runs on the control plane**, on loopback, because its publisher accepts only loopback addresses.
+- **The exporter runs as a service, not as a container:** its pinned base image exists for ARM only.
+- **Two shutdown timers** run on each machine and end it 3 h 45 min (control plane) and 3 h 30 min (GPU) after the first billable resource.
 
 **Goal:** a real remote Linux GPU worker, authenticated to TensorRamp, runs an admitted training job, recovers from a crash and gives its GPU back with proof.
 
@@ -8,7 +49,7 @@
 
 | | |
 |---|---|
-| Region | `us-east-1`, both machines in one availability zone |
+| Region | `us-east-2`, both machines in one availability zone |
 | GPU worker | `g4dn.xlarge`: one T4 (16 GB), 4 vCPU, 16 GiB |
 | Control plane | `m7i-flex.large`: 2 vCPU, 8 GiB, no GPU |
 | Planned time | 3 to 4 hours, once |
@@ -71,9 +112,11 @@ your Mac --- AWS Session Manager (no open port) ---+
 - **Metadata service:** version 2 required, hop limit 1, so that a container cannot use the machine's role.
 - **Disks:** encrypted, deleted with the instance.
 - **Secrets:** the CA is created on the control plane and stays there. The invitation is valid for 15 minutes and is moved through Session Manager. The database password is generated there.
-- **Session Manager from the Mac** needs AWS credentials and a plugin on the Mac. Both need your approval. The browser console works without them.
+- **From the Mac:** AWS credentials from your own sign-in. No plugin is needed, because Run Command is used.
 
 ## Steps
+
+**Replaced by `AWS_GPU_RUNBOOK.md`;** kept as the first design.
 
 | | Work | Time | Stop if |
 |---|---|---:|---|
@@ -82,18 +125,16 @@ your Mac --- AWS Session Manager (no open port) ---+
 | **C** | The small job; then the drills in `CUDA_WORKER.md`: agent crash, container crash, lost connection, foreign process, second job. Save evidence after each | 75 min | A GPU is released without proof, or a result is accepted twice |
 | **D** | Copy evidence and database dump; revoke the worker; terminate both machines; check for leftovers | 30 min | - |
 
-**Not in the first session:** the pretrained Qwen model, QLoRA and preemption. The pretrained model needs about 1 GB more, and the path into the container is not built. It should follow after this session has passed.
+**Not in the first session:** the pretrained Qwen model, QLoRA and preemption. The pretrained model needs about 1 GB more, and the path into the container is not built. See "Sessions" in `GPU_ROADMAP.md`.
 
-**MLflow:** the tracking event is stored on the control plane. The existing publisher sends it from the Mac through a Session Manager tunnel, so that MLflow is not installed in AWS.
-
-**Prometheus and Grafana** run on the control plane with the two images already used here. The worker server's metrics listen on loopback, so on Linux both containers need host networking. This variant of the Compose file does not exist yet and has to be written before the session.
+**MLflow, Prometheus and Grafana** run on the control plane, on loopback only; see "Tools".
 
 ## Automatic shutdown
 
 Three independent limits, because one can fail:
 
 1. Both instances are created with "shutdown behaviour: terminate".
-2. The first command on each machine is `sudo shutdown -h +240`. After four hours it removes itself, even if nobody is connected.
+2. Two timers start with each machine, before anything is installed; see "Tools". It removes itself even if nobody is connected.
 3. A phone alarm for you at 3 h 30 min.
 
 ## Failures

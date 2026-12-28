@@ -129,7 +129,7 @@ def main():
         raise ValueError("Benchmark requires dedicated local test database")
     if args.output.exists():
         raise FileExistsError(args.output)
-    with TestClient(create_app(raw)) as client:
+    with TestClient(create_app(raw, trusted=True)) as client:
         with client.app.state.engine.connect() as connection:
             version=connection.scalar(text("SHOW server_version"))
             revision=connection.scalar(text("SELECT version_num FROM alembic_version"))

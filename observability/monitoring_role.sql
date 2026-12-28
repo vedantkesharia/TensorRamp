@@ -24,11 +24,12 @@ GRANT CONNECT ON DATABASE :"this" TO :"role";
 
 GRANT USAGE ON SCHEMA public TO :"role";
 -- Exactly the columns the exporter reads. Not granted: credential hashes, job specifications, paths and URIs, payloads,
--- container, tenant and device IDs, prompts and results. Two JSON columns are read through narrow views only.
+-- container, tenant and device IDs, accounts, prompts and results. Two JSON columns and the audit trail are read through narrow views only.
 GRANT USAGE ON SCHEMA tensorramp_monitoring TO :"role";
-GRANT SELECT ON tensorramp_monitoring.scheduling_events, tensorramp_monitoring.worker_inventories TO :"role";
+GRANT SELECT ON tensorramp_monitoring.scheduling_events, tensorramp_monitoring.worker_inventories,
+    tensorramp_monitoring.console_events TO :"role";
 GRANT SELECT (id, state, lease_expires_at, lease_worker_id, lease_token, execution_failures) ON training_jobs TO :"role";
-GRANT SELECT (job_id, launch_id, launch_expires_at, next_attempt_at, submitted_at, preemptions_completed) ON supervised_jobs TO :"role";
+GRANT SELECT (job_id, launch_id, launch_expires_at, next_attempt_at, submitted_at, preemptions_completed, last_admission_reason) ON supervised_jobs TO :"role";
 GRANT SELECT (id, simulated, heartbeat_at) ON workers TO :"role";
 GRANT SELECT (job_id, checkpoint_id) ON latest_checkpoints TO :"role";
 GRANT SELECT (id, created_at) ON managed_checkpoints TO :"role";
@@ -38,6 +39,7 @@ GRANT SELECT (worker_id, detected_cpu_millicores, detected_ram_bytes) ON local_c
 GRANT SELECT (expires_at, revoked_at) ON worker_credentials TO :"role";
 GRANT SELECT (state) ON dispatches TO :"role";
 GRANT SELECT (scheduler_poll_until) ON supervisor_groups TO :"role";
+GRANT SELECT (approved_at, withdrawn_at) ON submission_targets TO :"role";
 GRANT SELECT (state, requested_at, deadline_at, checkpoint_accepted_at, termination_confirmed_at, completed_at) ON preemption_requests TO :"role";
 GRANT SELECT (result_kind, state, attempts, created_at, delivered_at) ON tracking_outbox TO :"role";
 GRANT SELECT (evidence_class, completeness) ON inference_benchmarks TO :"role";

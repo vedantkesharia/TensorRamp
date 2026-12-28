@@ -90,3 +90,8 @@ Thumbs.db
 
 # Generated frontend dependencies, if any are added locally
 node_modules/
+/frontend/.next/
+/frontend/next-env.d.ts
+/frontend/*.tsbuildinfo
+/frontend/test-results/
+/frontend/playwright-report/

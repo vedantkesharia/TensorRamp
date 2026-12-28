@@ -51,8 +51,9 @@ def report_inventory(session, report: HardwareInventory):
         row.report, row.reported_at = payload, now
         worker.heartbeat_at = now
     for device in sorted(report.devices, key=lambda d: d.id):
-        session.execute(insert(GPUDevice).values(id=device.id, worker_id=report.worker_id)
-                        .on_conflict_do_nothing())
+        # Services only refresh known devices. Adding one is a person's decision, and their database role has no right to do it.
+        if session.get(GPUDevice, device.id) is None:
+            session.execute(insert(GPUDevice).values(id=device.id, worker_id=report.worker_id).on_conflict_do_nothing())
         owner = session.get(GPUDevice, device.id)
         if owner.worker_id != report.worker_id:
             raise ValueError("Device already belongs to another worker")
@@ -124,7 +125,7 @@ def allocate(session, job, launch_id, request, *, cpu_worker_id=None, enrollment
     elif cpu_worker_id is not None:
         query = query.where(WorkerInventory.worker_id == cpu_worker_id)
     rows = session.scalars(query.order_by(WorkerInventory.worker_id)
-                           .with_for_update().execution_options(populate_existing=True)).all()
+                           .with_for_update(of=WorkerInventory).execution_options(populate_existing=True)).all()
     now = session.scalar(select(func.clock_timestamp()))
     anchor = next((row for row in rows if row.worker_id == pool_id), None)
     choices = []

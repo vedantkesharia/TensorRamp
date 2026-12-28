@@ -1,0 +1,74 @@
+{{- $w := .Values.namespaces.workers }}
+# Bounds for the worker namespace. They never choose work: TensorRamp has already admitted, reserved and dispatched it.
+# They stay when the chart is uninstalled, so that running agents are never without them.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: {name: tensorramp-training, annotations: {helm.sh/resource-policy: keep}}
+description: Training pods never displace another pod, and ordinary pods do not displace them. TensorRamp alone preempts.
+value: 1000
+preemptionPolicy: Never
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: workers, namespace: {{ $w }}, annotations: {helm.sh/resource-policy: keep}}
+spec:
+  hard:
+    requests.cpu: {{ .Values.workers.quota.cpu | quote }}
+    limits.cpu: {{ .Values.workers.quota.cpu | quote }}
+    requests.memory: {{ .Values.workers.quota.memory }}
+    limits.memory: {{ .Values.workers.quota.memory }}
+    pods: {{ .Values.workers.quota.pods | quote }}
+    requests.nvidia.com/gpu: {{ .Values.workers.quota.gpus | quote }}
+    services: "0"
+---
+# The Role says which calls an agent may make; this says what its pods may look like.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: tensorramp-agent-pods, annotations: {helm.sh/resource-policy: keep}}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  matchConditions:
+    - name: submitted-by-an-agent
+      expression: request.userInfo.username == 'system:serviceaccount:{{ $w }}:tensorramp-agent'
+  variables:
+    - name: training
+      expression: object.spec.containers[0]
+  validations:
+    - expression: >-
+        object.spec.serviceAccountName == 'tensorramp-training' && object.spec.automountServiceAccountToken == false
+      message: a training pod has no access to the Kubernetes API
+    - expression: size(object.spec.containers) == 1 && !has(object.spec.initContainers) && !has(object.spec.ephemeralContainers)
+      message: a training pod has exactly one container
+    - expression: variables.training.image in {{ toJson .Values.workers.trainingImages | replace "\"" "'" }}
+      message: this training image is not approved
+    - expression: >-
+        object.spec.volumes.all(v, v.name == 'work' ? has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName.startsWith('staging-')
+        : v.name == 'tmp' && has(v.emptyDir))
+        && variables.training.volumeMounts.all(m, m.name == 'work' ? has(m.subPath) && m.subPath != '' : m.name == 'tmp')
+      message: a training pod sees only its own staging directory
+    - expression: object.spec.restartPolicy == 'Never' && object.spec.priorityClassName == 'tensorramp-training'
+      message: Kubernetes must not restart or displace on its own
+    - expression: >-
+        request.operation != 'CREATE' || has(object.spec.schedulingGates) && object.spec.schedulingGates.exists(g, g.name == 'tensorramp.org/recorded')
+        && has(object.metadata.finalizers) && 'tensorramp.org/termination-proof' in object.metadata.finalizers
+      message: a training pod starts gated and keeps its record until its end is proven
+    {{- if eq (toString .Values.workers.quota.gpus) "0" }}
+    - expression: >-
+        !has(variables.training.resources.limits) || variables.training.resources.limits.all(r, r in ['cpu', 'memory'])
+      message: GPUs are disabled
+    {{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: tensorramp-agent-pods, annotations: {helm.sh/resource-policy: keep}}
+spec:
+  policyName: tensorramp-agent-pods
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $w }}}}

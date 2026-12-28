@@ -7,6 +7,7 @@ from datetime import timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
+from sqlalchemy.orm import defer
 
 from .models import WorkerAgent, WorkerCredential
 
@@ -61,7 +62,7 @@ def revoke(session, worker_id):
     worker = session.get(WorkerAgent, worker_id, with_for_update=True, populate_existing=True)
     if worker is None:
         raise ValueError("Worker not enrolled")
-    row = session.get(WorkerCredential, worker_id, with_for_update=True, populate_existing=True)
+    row = session.get(WorkerCredential, worker_id, with_for_update=True, populate_existing=True, options=[defer(WorkerCredential.secret_hash)])
     if row is None:
         raise ValueError("Credential not found")
     if row.revoked_at is None:

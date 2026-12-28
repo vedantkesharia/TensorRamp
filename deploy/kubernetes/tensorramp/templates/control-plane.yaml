@@ -1,0 +1,166 @@
+{{- $n := .Values.namespaces.control }}
+{{- $s := .Values.workerServer }}
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: control-plane, namespace: {{ $n }}}
+data:
+  # Waits for the schema of this image and for the role it connects with. Only the worker server changes the schema.
+  wait-for-schema.py: |
+    import os, time
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.exc import SQLAlchemyError
+    head = ScriptDirectory.from_config(Config("/opt/tensorramp/alembic.ini")).get_current_head()
+    engine = create_engine(os.environ["TENSORRAMP_DATABASE_URL"], hide_parameters=True, connect_args={"connect_timeout": 3})
+    while True:
+        try:
+            with engine.connect() as connection:
+                if connection.scalar(text("SELECT version_num FROM alembic_version")) == head:
+                    break
+        except SQLAlchemyError:
+            pass
+        time.sleep(1)
+---
+# The API has no authentication, so no policy lets anything in. Operators use `kubectl port-forward`.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: {{ $n }}
+  labels: {{- include "tr.labels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app.kubernetes.io/component: api}}
+  template:
+    metadata:
+      labels: {{- include "tr.labels" (dict "root" . "component" "api") | nindent 8 }}
+    spec:
+      {{- include "tr.pod" (dict "root" . "component" "api" "uid" 65532) | nindent 6 }}
+      terminationGracePeriodSeconds: 20
+      initContainers:
+        - name: wait-for-schema
+          image: {{ include "tr.image" .Values.images.control }}
+          {{- include "tr.container" . | nindent 10 }}
+          command: [python, /config/wait-for-schema.py]
+          env: {{- include "tr.databaseRole" (dict "root" . "role" "scheduler") | nindent 12 }}
+          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: "1", memory: 384Mi}}
+          volumeMounts: [{name: config, mountPath: /config}]
+      containers:
+        - name: api
+          image: {{ include "tr.image" .Values.images.control }}
+          {{- include "tr.container" . | nindent 10 }}
+          command: [python, -m, uvicorn, "tensorramp.app:app", --host, 0.0.0.0, --port, "8000", --no-access-log, --timeout-graceful-shutdown, "10"]
+          env:
+            {{- include "tr.databaseRole" (dict "root" . "role" "scheduler") | nindent 12 }}
+            - {name: TENSORRAMP_TRUSTED_JOB_API, value: {{ ternary "1" "0" .Values.jobApi.trusted | quote }}}
+          ports: [{name: http, containerPort: 8000}]
+          startupProbe: {httpGet: {path: /health, port: http}, periodSeconds: 1, failureThreshold: 60}
+          readinessProbe: {httpGet: {path: /ready, port: http}, periodSeconds: 5, timeoutSeconds: 5}
+          livenessProbe: {httpGet: {path: /health, port: http}, periodSeconds: 20, timeoutSeconds: 5}  # not the database
+          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: "1", memory: 384Mi}}
+      volumes: [{name: config, configMap: {name: control-plane}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: worker-server, namespace: {{ $n }}}
+spec:
+  selector: {app.kubernetes.io/component: worker-server}
+  ports:
+    - {name: workers, port: 9443}
+    - {name: metrics, port: 9465}
+    {{- if $s.enrollment }}
+    - {name: enrollment, port: 9444}
+    {{- end }}
+---
+# Mutual TLS for agents, the scheduler and the checkpoint store. One replica, replaced and never doubled, because the store is
+# one volume. The database would also stop two schedulers from giving out the same capacity.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-server
+  namespace: {{ $n }}
+  labels: {{- include "tr.labels" (dict "root" . "component" "worker-server") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app.kubernetes.io/component: worker-server}}
+  template:
+    metadata:
+      labels: {{- include "tr.labels" (dict "root" . "component" "worker-server") | nindent 8 }}
+    spec:
+      {{- include "tr.pod" (dict "root" . "component" "worker-server" "uid" 65532) | nindent 6 }}
+      terminationGracePeriodSeconds: 45
+      initContainers:
+        - name: migrate
+          image: {{ include "tr.image" .Values.images.control }}
+          {{- include "tr.container" . | nindent 10 }}
+          command: [sh, -c, "until alembic upgrade head >/tmp/log 2>&1; do echo waiting for the database; sleep 1; done; alembic current 2>/dev/null"]
+          env: {{- include "tr.databaseOwner" . | nindent 12 }}
+          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: "1", memory: 384Mi}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+        - name: roles  # gives every service its own limited account, with the passwords of the secret; repeating this corrects them
+          image: {{ include "tr.image" .Values.images.control }}
+          {{- include "tr.container" . | nindent 10 }}
+          command: [python, -m, tensorramp.database_roles, apply, --directory, /roles, --use-existing]
+          env: {{- include "tr.databaseOwner" . | nindent 12 }}
+          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: "1", memory: 384Mi}}
+          volumeMounts: [{name: roles, mountPath: /roles, readOnly: true}]
+        - name: keys  # the server insists on files that only their owner can read
+          image: {{ include "tr.image" .Values.images.control }}
+          {{- include "tr.container" . | nindent 10 }}
+          command: [sh, -c, "umask 077; mkdir -p /keys/pki /data/store && cat /authority/ca.key >/keys/pki/ca.key && cat /certificate/ca.pem >/keys/pki/ca.pem && cat /certificate/server.pem >/keys/pki/server.pem"]
+          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: "1", memory: 384Mi}}
+          volumeMounts:
+            - {name: authority, mountPath: /authority, readOnly: true}
+            - {name: certificate, mountPath: /certificate, readOnly: true}
+            - {name: keys, mountPath: /keys}
+            - {name: checkpoints, mountPath: /data}
+        - name: store  # checkpoints go only to a registered directory; repeating this changes nothing
+          image: {{ include "tr.image" .Values.images.control }}
+          {{- include "tr.container" . | nindent 10 }}
+          command: [python, -m, tensorramp.remote_admin, register-store, --store, /data/store]
+          env: {{- include "tr.databaseOwner" . | nindent 12 }}
+          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: "1", memory: 384Mi}}
+          volumeMounts: [{name: checkpoints, mountPath: /data}]
+      containers:
+        - name: worker-server
+          image: {{ include "tr.image" .Values.images.control }}
+          {{- include "tr.container" . | nindent 10 }}
+          command: [python, -m, tensorramp.remote_server]
+          args:
+            - --pki=/keys/pki
+            - --store=/data/store
+            - --host=$(POD_ADDRESS)
+            - --private-network
+            - --port=9443
+            - --metrics-port=9465
+            - --metrics-host=$(POD_ADDRESS)
+            - --lease-seconds={{ $s.leaseSeconds }}
+            - --quarantine-seconds={{ $s.quarantineSeconds }}
+            {{- if $s.enrollment }}
+            - --enrollment-port=9444
+            {{- end }}
+            {{- if $s.enablePhysicalGpu }}
+            - --enable-physical-gpu
+            {{- end }}
+          env:
+            {{- include "tr.databaseRole" (dict "root" . "role" "scheduler") | nindent 12 }}
+            - {name: TMPDIR, value: /tmp}
+            - {name: POD_ADDRESS, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
+          ports: [{name: workers, containerPort: 9443}, {name: enrollment, containerPort: 9444}, {name: metrics, containerPort: 9465}]
+          startupProbe: {httpGet: {path: /healthz, port: metrics}, periodSeconds: 1, failureThreshold: 60}
+          readinessProbe: {httpGet: {path: /ready, port: metrics}, periodSeconds: 5, timeoutSeconds: 5}
+          livenessProbe: {httpGet: {path: /healthz, port: metrics}, periodSeconds: 20, timeoutSeconds: 5}  # not the database
+          resources: {requests: {cpu: 100m, memory: 192Mi}, limits: {cpu: "2", memory: 768Mi}}
+          volumeMounts:
+            - {name: keys, mountPath: /keys}
+            - {name: checkpoints, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: authority, secret: {secretName: {{ .Values.secrets.authority }}, defaultMode: 0440}}
+        - {name: certificate, secret: {secretName: {{ .Values.secrets.serverCertificate }}, defaultMode: 0440}}
+        - {name: roles, secret: {secretName: {{ .Values.secrets.databaseRoles }}, defaultMode: 0440}}
+        - {name: keys, emptyDir: {medium: Memory, sizeLimit: 1Mi}}
+        - {name: checkpoints, persistentVolumeClaim: {claimName: checkpoints}}
+        - {name: tmp, emptyDir: {sizeLimit: 1Gi}}

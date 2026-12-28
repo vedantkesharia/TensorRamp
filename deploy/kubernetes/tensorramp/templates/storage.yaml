@@ -1,0 +1,14 @@
+{{- $n := .Values.namespaces }}
+{{ include "tr.claim" (dict "root" . "name" "postgres" "namespace" $n.control "size" .Values.storage.database) }}
+---
+{{ include "tr.claim" (dict "root" . "name" "checkpoints" "namespace" $n.control "size" .Values.storage.checkpoints) }}
+{{- if .Values.tracking.enabled }}
+---
+{{ include "tr.claim" (dict "root" . "name" "mlflow" "namespace" $n.control "size" .Values.storage.tracking) }}
+{{- end }}
+{{- if .Values.monitoring.enabled }}
+---
+{{ include "tr.claim" (dict "root" . "name" "prometheus" "namespace" $n.monitoring "size" .Values.storage.metrics) }}
+---
+{{ include "tr.claim" (dict "root" . "name" "grafana" "namespace" $n.monitoring "size" .Values.storage.grafana) }}
+{{- end }}

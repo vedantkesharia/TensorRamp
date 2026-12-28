@@ -16,7 +16,7 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from uuid import uuid4
 
@@ -42,7 +42,11 @@ MARGIN_SECONDS = 1.0  # stop this long before the lease ends by our own clock
 
 
 class DockerRuntime:
-    """The one local container runtime of this agent. Its identity is fixed on first use."""
+    """The one local container runtime of this agent. Its identity is fixed on first use.
+
+    kubernetes_runtime.KubernetesRuntime offers the same operations with pods.
+    """
+    startup_seconds = None  # the workload runs as soon as start() returns
 
     def __init__(self, directory):
         if os.environ.get("DOCKER_HOST") or os.environ.get("DOCKER_CONTEXT"):
@@ -67,6 +71,32 @@ class DockerRuntime:
         if self.info()["ID"] != self.daemon_id:
             raise RuntimeError("Local Docker daemon identity changed")
         return remove_owned_container(self, owner, container_id, voluntary=voluntary)
+
+
+    def approve_image(self, image_id):
+        LinuxContainerRuntime(image_id, docker=self).validate()
+
+    def create(self, owner, agent_id, staging, image_id, cpu_millicores, ram_bytes, gpu_uuid=None):
+        """An inert container; the caller records its ID before start()."""
+        container_id = _checked(self(*reserved_container_arguments(
+            owner, staging, image_id, cpu_millicores, ram_bytes, labels=("org.tensorramp.agent=" + agent_id,), gpu_uuid=gpu_uuid)))
+        if gpu_uuid:
+            container, = json.loads(_checked(self("container", "inspect", container_id)))
+            verify_gpu_isolation(container, gpu_uuid, staging)
+        return container_id
+
+    def start(self, owner, container_id, staging, stderr):
+        return subprocess.Popen(["docker", "--host", self.socket, "start", "-ai", container_id],
+                                env=_docker_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
+                                text=True, bufsize=1, close_fds=True, start_new_session=True)
+
+    def exited_cleanly(self, owner, container_id):
+        response = self("container", "inspect", container_id)
+        if response.returncode:
+            return False
+        container, = json.loads(response.stdout)
+        return (container["Id"] == container_id and container["State"]["Status"] == "exited"
+                and container["State"]["ExitCode"] == 0)
 
 
 def open_inside(root, relative):
@@ -108,8 +138,7 @@ class RemoteAttempt(LocalWorker):
                          _NoCleanup(lease.authority["launch_id"], work["preemption_capable"]))
         self.lease = lease
         self.check_gpu = None
-        if work["gpu"]:
-            self.startup_timeout = GPU_STARTUP_SECONDS
+        self.startup_timeout = GPU_STARTUP_SECONDS if work["gpu"] else lease.docker.startup_seconds
 
     def _starting(self):
         if self.startup_timeout:
@@ -224,28 +253,24 @@ class Lease:
             thread.join(timeout=15)
 
     def confirm_exit(self):
-        response = self.docker("container", "inspect", self.container_id)
-        if response.returncode:
-            return False
-        container, = json.loads(response.stdout)
-        if (container["Id"] != self.container_id or container["State"]["Status"] != "exited"
-                or container["State"]["ExitCode"] != 0):
+        if not self.docker.exited_cleanly(self.authority["launch_id"], self.container_id):
             return False
         return self.post("exited", container_id=self.container_id)["confirmed"]
 
 
 class Agent:
     def __init__(self, identity, url, staging, images, *, heartbeat_seconds=0.5, poll_seconds=0.5,
-                 checkpoint_pause_seconds=0, on_event=None, gpus=None, gpu_images=()):
+                 checkpoint_pause_seconds=0, on_event=None, gpus=None, gpu_images=(), runtime=None, status=None):
         for name in ("TENSORRAMP_DATABASE_URL", "TENSORRAMP_TEST_DATABASE_URL"):
             if name in os.environ:
                 raise ValueError("A worker agent must not be given database access")
         self.identity, self.client = identity, Client(identity, url)
         self.staging = pki.private_directory(staging, create=True).resolve()
-        self.docker = DockerRuntime(identity.directory)
+        self.docker = runtime or DockerRuntime(identity.directory)
+        self.status = status  # directory for the files that health probes look at
         self.images = tuple(images)
         for image in self.images:
-            LinuxContainerRuntime(image, docker=self.docker).validate()
+            self.docker.approve_image(image)
         # Without `gpus` this agent observes no GPU, starts no GPU work and confirms no GPU as free.
         self.gpus, self.gpu_images, self.generation = gpus, {}, None
         if gpus is None and gpu_images:
@@ -315,7 +340,7 @@ class Agent:
         self.client.call("PUT", "/worker/inventory", HardwareInventory(
             worker_id=self.identity.agent_id, execution_environment=ENVIRONMENT, architecture=info["Architecture"],
             classification="physical", health="healthy" if usable else "unhealthy",
-            cpu_millicores=info["NCPU"] * 1000, ram_bytes=info["MemTotal"],
+            cpu_millicores=int(info["NCPU"] * 1000), ram_bytes=info["MemTotal"],
             generation=time.time_ns()).model_dump(mode="json"))  # later than any earlier process of this agent
 
     def reclaim(self, dispatch_id, authority, container_id, voluntary, deadline=None, gpu=None, gpu_seconds=1):
@@ -363,16 +388,13 @@ class Agent:
                     self.download(lease, work["checkpoint"], manifest, staging / "resume")
                 if gpu:
                     self.gpus.check_launch(gpu["uuid"], gpu["vram_bytes"], self.gpu_images[work["image_id"]])
-                container_id = _checked(self.docker(*reserved_container_arguments(
-                    authority["launch_id"], staging, work["image_id"], work["cpu_millicores"], work["ram_bytes"],
-                    labels=("org.tensorramp.agent=" + self.identity.agent_id,), gpu_uuid=gpu["uuid"] if gpu else None)))
+                container_id = self.docker.create(authority["launch_id"], self.identity.agent_id, staging, work["image_id"],
+                                                  work["cpu_millicores"], work["ram_bytes"], gpu["uuid"] if gpu else None)
                 lease.container_id = container_id
-                if gpu:
-                    container, = json.loads(_checked(self.docker("container", "inspect", container_id)))
-                    verify_gpu_isolation(container, gpu["uuid"], staging)
                 lease.post("container", container_id=container_id, **({"gpu": self.gpu_evidence(gpu["uuid"])} if gpu else {}))  # nothing starts before this is committed
             reason = "workload_failed"
-            attempt = self.start(lease, work, manifest, kind, staging)
+            with lease.kept() if self.docker.startup_seconds else nullcontext():
+                attempt = self.start(lease, work, manifest, kind, staging)
             outcome = attempt.run(stop_event=self.stop, on_checkpoint=lambda *_: self.stop.wait(self.pause))
             voluntary, reason = outcome.get("type") == "paused", None
         except (Refused, Unreachable) as error:
@@ -405,9 +427,7 @@ class Agent:
     def start(self, lease, work, manifest, kind, staging):
         stderr = (staging / "worker.stderr").open("xb")
         try:
-            process = subprocess.Popen(["docker", "--host", self.docker.socket, "start", "-ai", lease.container_id],
-                                       env=_docker_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
-                                       text=True, bufsize=1, close_fds=True, start_new_session=True)
+            process = self.docker.start(lease.authority["launch_id"], lease.container_id, staging, stderr)
         except BaseException:
             stderr.close()
             raise
@@ -489,12 +509,17 @@ class Agent:
                 thread.start()
                 return
 
+    def _touch(self, name):
+        if self.status is not None:
+            (self.status / name).touch()
+
     def run(self):
         next_heartbeat = next_inventory = next_rotation = 0
         started = False
         try:
             while not self.stop.is_set():
                 now = time.monotonic()
+                self._touch("loop")
                 try:
                     if not started:
                         self.client.finish_rotation()
@@ -514,6 +539,7 @@ class Agent:
                             self.client.rotate_credential()
                             self.client.rotate_certificate()
                     self.poll()
+                    self._touch("connected")
                 except (Refused, Unreachable, nvidia.GpuProblem) as error:  # no observation: its GPUs soon count as unobserved
                     oplog.observed("worker_disconnected", error_class=type(error).__name__)
                     self.stop.wait(1)
@@ -538,6 +564,15 @@ def main(argv=None):
     run.add_argument("--image-id", action="append", default=[], help="allowed immutable CPU image ID; repeatable")
     run.add_argument("--enable-physical-gpu", action="store_true", help="observe and use approved NVIDIA GPUs; off by default")
     run.add_argument("--gpu-image-id", action="append", default=[], help="allowed immutable CUDA image ID; repeatable")
+    run.add_argument("--status-directory", type=Path, help="touch 'loop' and 'connected' here for health probes")
+    run.add_argument("--runtime", choices=("docker", "kubernetes"), default="docker")
+    group = run.add_argument_group("kubernetes", "training runs in pods next to this agent; CPU only")
+    group.add_argument("--node", help="the node of this agent; its pods run nowhere else")
+    group.add_argument("--volume-claim", help="claim that holds --staging; mounted at --volume-root")
+    group.add_argument("--volume-root", type=Path)
+    group.add_argument("--image-reference", help="name under which the nodes hold the one allowed image")
+    group.add_argument("--capacity-cpu-millicores", type=int)
+    group.add_argument("--capacity-ram-bytes", type=int)
     commands.add_parser("gpus", help="show this host's GPUs as an operator needs them for approval; changes nothing")
     run.add_argument("--heartbeat-seconds", type=float, default=0.5)
     run.add_argument("--checkpoint-pause-seconds", type=float, default=0)
@@ -550,15 +585,27 @@ def main(argv=None):
     if options.command == "run" and (not options.image_id and not options.gpu_image_id
                                      or options.enable_physical_gpu != bool(options.gpu_image_id)):
         parser.error("name at least one image; --enable-physical-gpu and --gpu-image-id belong together")
+    kubernetes = options.command == "run" and options.runtime == "kubernetes"
+    if kubernetes and (options.enable_physical_gpu or len(options.image_id) != 1 or None in (
+            options.node, options.volume_claim, options.volume_root, options.image_reference,
+            options.capacity_cpu_millicores, options.capacity_ram_bytes)):
+        parser.error("the kubernetes runtime needs all of its options and one CPU image; it runs no GPU work yet")
     os.umask(0o077)
     oplog.configure("worker_agent")
     if options.command == "enroll":
         print("agent", enroll(options.identity, options.invitation, options.server))
         return
+    runtime = None
+    if kubernetes:
+        from .kubernetes_runtime import KubernetesRuntime, Cluster
+        runtime = KubernetesRuntime(Cluster(), options.identity, node=options.node, claim=options.volume_claim,
+                                    volume_root=options.volume_root, images={options.image_id[0]: options.image_reference},
+                                    cpu_millicores=options.capacity_cpu_millicores, ram_bytes=options.capacity_ram_bytes)
     agent = Agent(Identity(options.identity), options.server, options.staging, options.image_id,
                   heartbeat_seconds=options.heartbeat_seconds, checkpoint_pause_seconds=options.checkpoint_pause_seconds,
                   on_event=lambda event: print(json.dumps(event), flush=True),
-                  gpus=nvidia.NvidiaHost() if options.enable_physical_gpu else None, gpu_images=options.gpu_image_id)
+                  gpus=nvidia.NvidiaHost() if options.enable_physical_gpu else None, gpu_images=options.gpu_image_id,
+                  runtime=runtime, status=options.status_directory)
     for name in (signal.SIGTERM, signal.SIGINT):
         signal.signal(name, lambda *_: agent.stop.set())
     agent.run()

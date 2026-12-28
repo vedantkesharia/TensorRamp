@@ -39,9 +39,18 @@ KINDS = ("job_enrolled", "policy_selected", "resource_admitted", "admission_reje
          "attempt_completed", "attempt_expired", "attempt_failed", "attempt_cancelled", "broker_dispatched", "container_created",
          "worker_ready", "reclaim_required", "resource_quarantined", "container_removed", "resource_released",
          "preemption_requested", "preemption_checkpoint_accepted", "preemption_termination_confirmed",
-         "preemption_completed", "preemption_aborted", "job_reassigned")
+         "preemption_completed", "preemption_aborted", "job_reassigned", "job_cancelled")
 QUERY_NAMES = ("jobs", "queue", "active", "events", "admission_wait", "next_claim", "attempts", "reservations",
-               "capacity", "workers", "access", "preemption", "outbox", "registry")
+               "capacity", "workers", "access", "preemption", "outbox", "registry", "console")
+# What people do in the console. An action that is not listed counts as "other"; a name, account or job is never a label.
+ACTIONS = {"login": "login", "job_submitted": "job_submitted", "job_cancelled": "job_cancelled", "job_retried": "job_retried",
+           **dict.fromkeys(("logout", "logout_everywhere"), "logout"),
+           **dict.fromkeys(("account_created", "account_role_changed", "account_tenants_changed", "account_disabled", "account_enabled",
+                            "password_reset", "password_changed"), "account_changed"),
+           **dict.fromkeys(("tenant_created", "tenant_changed"), "tenant_changed"),
+           **dict.fromkeys(("target_checked", "target_approved", "target_withdrawn"), "target_changed"),
+           "policy_changed": "policy_changed", "worker_revoked": "worker_revoked"}
+REFUSALS = ("authentication", "authorization")
 
 # name: (type, help, {label: allowed values}). "other" collects values this version does not know.
 METRICS = {
@@ -56,6 +65,8 @@ METRICS = {
     "tensorramp_scheduler_polling_groups": ("gauge", "Pool-bound supervisor groups that polled the scheduler recently.", {}),
     "tensorramp_scheduling_events_total": ("counter", "Committed scheduling events. Only jobs with a reservation or enrollment have them.", {"kind": KINDS + ("other",)}),
     "tensorramp_admission_rejections_total": ("counter", "Changes of a job's rejection reason, not individual polls.", {"reason": REASONS + ("other",)}),
+    "tensorramp_queue_blocked_jobs": ("gauge", "Ready queued jobs by the scheduler's latest answer. quota_* means the tenant's limit is used up.", {"reason": REASONS + ("other",)}),
+    "tensorramp_execution_targets": ("gauge", "Execution targets of the console by approval.", {"state": ("approved", "awaiting_approval", "withdrawn")}),
     "tensorramp_first_admission_wait_seconds": ("summary", "Time from job creation to its first reservation. No quantiles are available.", {}),
     # Resources
     "tensorramp_reservations": ("gauge", "Unreleased reservations. overdue, stale and orphaned have no live lease behind them.", {"class": CLASS, "occupancy": OCCUPANCY}),
@@ -94,6 +105,9 @@ METRICS = {
     "tensorramp_outbox_oldest_undelivered_seconds": ("gauge", "Age of the oldest pending or leased event. Absent if none.", {"kind": ("manual", "managed", "inference")}),
     "tensorramp_outbox_undelivered_attempts": ("gauge", "Delivery attempts recorded on events that are not delivered. Requeueing resets them.", {"kind": ("manual", "managed", "inference")}),
     "tensorramp_outbox_delivery_delay_seconds": ("summary", "Time from enqueueing to delivery, including outages. Not the request duration.", {"kind": ("manual", "managed", "inference")}),
+    # People in the console, from the audit trail
+    "tensorramp_console_actions_total": ("counter", "Actions people completed in the console or its command line.", {"action": tuple(dict.fromkeys(ACTIONS.values())) + ("other",)}),
+    "tensorramp_console_refusals_total": ("counter", "Refused attempts. authentication: a wrong name or password; authorization: a signed-in account without the right, or a foreign tenant.", {"kind": REFUSALS}),
     # Registered evidence. History, not live serving.
     "tensorramp_inference_benchmarks": ("gauge", "Registered inference benchmarks. Historical evidence, not live monitoring.", {"evidence_class": ("manual_gpu", "other"), "completeness": ("complete", "partial")}),
     "tensorramp_registry_records": ("gauge", "Registered evidence records.", {"record": ("manual_result", "managed_result", "artifact", "training_comparison", "training_comparison_pair", "inference_cell")}),
@@ -185,8 +199,16 @@ QUERIES = {
         UNION ALL SELECT 'record', 'training_comparison', NULL, count(*) FROM experiment_comparisons
         UNION ALL SELECT 'record', 'training_comparison_pair', NULL, count(*) FROM experiment_comparison_pairs
         UNION ALL SELECT 'record', 'inference_cell', NULL, count(*) FROM inference_benchmark_cells""",
+    "console": """SELECT CASE WHEN outcome = 'refused' THEN 'refused' ELSE 'done' END, CASE WHEN outcome = 'refused'
+            THEN CASE WHEN action IN ('login', 'password_change') THEN 'authentication' ELSE 'authorization' END
+            WHEN action = ANY(%(actions)s) THEN action ELSE 'other' END, count(*) FROM tensorramp_monitoring.console_events GROUP BY 1, 2
+        UNION ALL SELECT 'blocked', CASE WHEN s.last_admission_reason = ANY(%(reasons)s) THEN s.last_admission_reason ELSE 'other' END, count(*)
+            FROM supervised_jobs s JOIN training_jobs j ON j.id = s.job_id WHERE j.state = 'queued' AND s.last_admission_reason IS NOT NULL
+            AND s.next_attempt_at <= now() AND (s.launch_expires_at IS NULL OR s.launch_expires_at <= now()) GROUP BY 2
+        UNION ALL SELECT 'target', CASE WHEN withdrawn_at IS NOT NULL THEN 'withdrawn' WHEN approved_at IS NULL THEN 'awaiting_approval'
+            ELSE 'approved' END, count(*) FROM submission_targets GROUP BY 2""",
 }
-PARAMETERS = {"stale": STALE_SECONDS, "fresh": FRESH_SECONDS, "kinds": list(KINDS), "reasons": list(REASONS),
+PARAMETERS = {"stale": STALE_SECONDS, "fresh": FRESH_SECONDS, "kinds": list(KINDS), "reasons": list(REASONS), "actions": list(ACTIONS),
               "job_states": ["queued", "running", "succeeded", "failed", "cancelled"],
               "attempt_states": ["running", "succeeded", "expired", "failed", "cancelled", "preempted"]}
 # A monitoring role can read the listed columns and nothing else. See observability/monitoring_role.sql.
@@ -354,6 +376,15 @@ def translate(rows):
             oldest[kind] = max(age, oldest.get(kind, age))
     for kind, age in oldest.items():
         s.set("tensorramp_outbox_oldest_undelivered_seconds", age, kind=kind)
+    for source, value, count in rows["console"]:
+        if source == "done":
+            s.set("tensorramp_console_actions_total", count, action=ACTIONS.get(value, "other"))
+        elif source == "refused":
+            s.set("tensorramp_console_refusals_total", count, kind=value)
+        elif source == "blocked":
+            s.set("tensorramp_queue_blocked_jobs", count, reason=value)
+        else:
+            s.set("tensorramp_execution_targets", count, state=value)
     for source, value, completeness, count in rows["registry"]:
         if source == "record":
             s.set("tensorramp_registry_records", count, record=value)

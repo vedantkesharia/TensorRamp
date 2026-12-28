@@ -22,7 +22,7 @@ def main():
     if (parsed.database != "tensorramp_dev" or parsed.host not in ("127.0.0.1", "localhost", "::1")
             or parsed.query or parsed.drivername != "postgresql+psycopg"):
         raise ValueError("Use dedicated local TensorRamp development database")
-    with TestClient(create_app(url)) as client:
+    with TestClient(create_app(url, trusted=True)) as client:
         response = client.post("/jobs", json=manifest.model_dump(mode="json"),
                                headers={"Idempotency-Key": f"kaggle-phase3-{results[-1].experiment_id}"})
         response.raise_for_status()

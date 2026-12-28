@@ -79,6 +79,12 @@ Exact meanings are in the `HELP` text of each metric. Labels only take values fr
 | `outbox_delivery_delay_seconds` | summary | `kind` | `tracking_outbox` |
 | `inference_benchmarks` | gauge | `evidence_class`, `completeness` | `inference_benchmarks` |
 | `registry_records` | gauge | `record` | Result, artifact, comparison and cell tables |
+| `queue_blocked_jobs` | gauge | `reason` | Last answer of the scheduler to ready jobs; `quota_*` is a tenant's limit |
+| `execution_targets` | gauge | `state` | Targets of the console |
+| `console_actions_total` | counter | `action` | Audit trail: logins, submitted, cancelled and repeated jobs, changes to accounts, tenants, targets, policies |
+| `console_refusals_total` | counter | `kind` | Audit trail: wrong logins (`authentication`), missing rights (`authorization`) |
+| `console_database_up`, `console_service_up` | gauge | `connection`, `service` | Console API itself (`/metrics` on port 8010) |
+| `console_responses_total` | counter | `result` | Console API itself, since its start |
 | `exporter_collection_success`, `exporter_collection_duration_seconds`, `exporter_last_success_timestamp_seconds`, `exporter_start_time_seconds`, `exporter_series` | gauge | – | Exporter |
 | `exporter_query_duration_seconds` | gauge | `query` | Exporter |
 | `exporter_collections_total`, `exporter_failures_total` | counter | `result`, `reason` | Exporter |
@@ -140,6 +146,12 @@ All thresholds are **provisional**: taken from code timeouts and small local tes
 | `TensorRampCheckpointOld` | Physical job without a checkpoint for 15 m | 5 m |
 | `TensorRampPreemptionOverdue` | Past the deadline, not confirmed | 1 m |
 | `TensorRampJobWaitingLong` | Ready for over 30 m | 10 m |
+| `TensorRampNoScheduler` | Ready jobs, but no scheduler asks for work | 5 m |
+| `TensorRampQuotaBlocksJobs` | Jobs held back by a quota or budget | 30 m |
+| `TensorRampConsoleDown` | Console API cannot be scraped | 5 m |
+| `TensorRampConsoleDatabase` | One of the console's database accounts cannot connect | 1 m |
+| `TensorRampLoginFailures` | Over 20 wrong logins in 10 m | – |
+| `TensorRampAccessRefused` | Over 20 refused changes in 10 m | – |
 | `TensorRampOutboxGrowing` | Over 10 undelivered and rising | 15 m |
 | `TensorRampOutboxOld` | Undelivered for over 1 h | 5 m |
 | `TensorRampOutboxDead` | Any dead event | – |
@@ -148,7 +160,7 @@ All thresholds are **provisional**: taken from code timeouts and small local tes
 | `TensorRampGpuQuarantined` | Physical GPU quarantined | 1 m |
 | `TensorRampGpuUnusable` | Approved physical GPU blocked, missing or unobserved | 5 m |
 
-The last four are new (2026-12-27) and stay silent while no worker server is configured. The three about agents and GPUs were seen firing only in a throwaway Prometheus with **invented** numbers; `TensorRampWorkerServerDown` has never been seen firing.
+The four about worker server, agents and GPUs are from earlier on 2026-12-27 and stay silent while no worker server is configured. The three about agents and GPUs were seen firing only in a throwaway Prometheus with **invented** numbers; `TensorRampWorkerServerDown` has never been seen firing.
 
 - A normal lease expiry clears within seconds and stays below the waiting times.
 - Old simulated reservations do not alert.
@@ -167,9 +179,13 @@ Files in `observability/grafana/dashboards/`; the folder and data source are pro
 4. **ML evidence and benchmark registry**: counts of registered evidence. Not live serving. Benchmark latencies stay in the API and MLflow.
 5. **Remote workers and GPUs**: agents, certificates, refusals, dispatch and transfer times, reclamation, physical GPUs. Empty while no worker server runs. GPU device panels show only what `nvidia-smi` reported, never simulated devices.
 
+6. **Console, access and quotas**: wrong logins, refused changes, actions, why jobs wait, targets, services behind the console. No names, no job IDs.
+
 They are for operators and do not replace the planned frontend.
 
 ## Setup
+
+`sh scripts/tensorramp.sh setup` does steps 1 and 2 except the two `docker pull` commands. The steps by hand:
 
 **1. Role.** It can open one database and read 56 columns of 20 tables plus two views. It cannot read credential hashes, job specifications, paths, payloads, or tenant, container and device IDs. It cannot write, create objects or temporary tables, read server files or become another role.
 

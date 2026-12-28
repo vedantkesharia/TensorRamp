@@ -1,6 +1,6 @@
--- Narrow read-only projections of two JSON columns, so the monitoring role never sees tenant, container or device IDs.
+-- Narrow read-only projections, so the monitoring role never sees tenant, container or device IDs, names or accounts.
 -- Applied before monitoring_role.sql. They belong to monitoring, not to the Alembic schema: a migration that changes
--- these two tables must drop the schema first (monitoring_role_remove.sql) and apply this file again afterwards.
+-- these tables must drop the schema first (monitoring_role_remove.sql) and apply this file again afterwards.
 CREATE SCHEMA IF NOT EXISTS tensorramp_monitoring;
 CREATE OR REPLACE VIEW tensorramp_monitoring.scheduling_events AS
 SELECT id, job_id, kind, occurred_at,
@@ -15,3 +15,5 @@ SELECT worker_id, reported_at, report->>'health' AS health, (report->>'cpu_milli
 FROM public.worker_inventories CROSS JOIN LATERAL (
     SELECT count(*) AS gpus, coalesce(sum((x->>'allocatable_vram_bytes')::numeric), 0) AS vram_bytes
     FROM json_array_elements(report->'devices') x) d;
+-- What people did in the console, without who did it or to what.
+CREATE OR REPLACE VIEW tensorramp_monitoring.console_events AS SELECT action, outcome, reason FROM public.console_audit_events;

@@ -1,0 +1,87 @@
+# Control plane of the bounded AWS experiment (docs/AWS_GPU_VALIDATION_PLAN.md). Not for local use.
+# Host networking lets Prometheus reach the worker server, whose metrics listen on loopback only. Every service
+# therefore binds to 127.0.0.1 itself, and nothing here is reachable from another machine.
+name: tensorramp-aws
+
+x-restricted: &restricted
+  restart: "no"
+  read_only: true
+  network_mode: host
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: &logging
+    driver: json-file
+    options: {max-size: 5m, max-file: "2"}
+
+services:
+  postgres:
+    image: postgres:17@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a
+    container_name: tensorramp-postgres
+    restart: "no"
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
+    environment:
+      POSTGRES_USER: tensorramp
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_DB: tensorramp_gpu
+    secrets: [postgres_password]
+    ports: ["127.0.0.1:55439:5432"]
+    volumes: ["postgres_data:/var/lib/postgresql/data"]
+    mem_limit: 1g
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, tensorramp, -d, tensorramp_gpu]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  prometheus:
+    <<: *restricted
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=2d
+      - --storage.tsdb.retention.size=512MB
+      - --web.listen-address=127.0.0.1:9090
+      - --web.enable-admin-api  # loopback only; takes the snapshot for the evidence
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../../observability/prometheus/rules.yml:/etc/prometheus/rules.yml:ro
+      - prometheus_data:/prometheus
+    mem_limit: 512m
+    pids_limit: 128
+
+  grafana:
+    <<: *restricted
+    image: grafana/grafana:13.4.1@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7
+    environment:
+      GF_SERVER_HTTP_ADDR: 127.0.0.1
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    secrets: [grafana_admin_password]
+    volumes:
+      - ./grafana/datasource.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro
+      - ../../observability/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ../../observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    tmpfs: ["/tmp:size=64m"]
+    mem_limit: 512m
+    pids_limit: 256
+
+volumes:
+  postgres_data:
+  prometheus_data:
+  grafana_data:
+
+secrets:
+  postgres_password:
+    file: /srv/tensorramp/secrets/postgres-password
+  grafana_admin_password:
+    file: /srv/tensorramp/secrets/grafana-password
