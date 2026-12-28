@@ -8,7 +8,7 @@
 
 | | Who | Done when |
 |---|---|---|
-| GPU quota "Running On-Demand G and VT instances", `us-east-2`: 4 vCPU | You | `preflight` shows it. It was 0 on 2026-12-27 |
+| GPU quota "Running On-Demand G and VT instances", `us-east-2`: 4 vCPU | You | `preflight` shows it. It was 0 on 2026-12-27; requested by the user, not granted as of 2026-12-28 |
 | Paid account plan. The Free plan has no GPU machines | You | `preflight` no longer names it |
 | Budget alarms at $5 and $10; a phone alarm for 3 h | You | Set |
 | Approval of this session: machines, 4 h, $10, about 4 GB of packages on the worker, copying uncommitted source | You | Written in the chat that day |

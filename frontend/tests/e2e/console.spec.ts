@@ -17,7 +17,7 @@ async function healthy(page: Page, url: string) {
   await expect(page.getByText("Loading", { exact: true })).toHaveCount(0);
   await expect(page.locator("[role=alert]:not(#__next-route-announcer__)").filter({ hasText: /./ })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
-  await page.addScriptTag({ content: axe }).catch(() => page.evaluate(axe));
+  await page.evaluate(axe);  // not as a script tag: the content policy of the pages refuses scripts that are not theirs
   const found = await page.evaluate(async () => (await (window as never as { axe: { run: (options: object) => Promise<{ violations: { id: string; nodes: { target: string[]; failureSummary: string }[] }[] }> } }).axe.run({ resultTypes: ["violations"] })).violations.map((item) => `${item.id}: ${item.nodes.length}x ${item.nodes[0]!.target} ${item.nodes[0]!.failureSummary.slice(0, 200)}`));
   expect(found).toEqual([]);
   expect(errors).toEqual([]);

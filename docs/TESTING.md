@@ -1,5 +1,24 @@
 # Testing
 
+## Release readiness (2026-12-28 UTC)
+
+Separate runs; the numbers must not be added. **No GPU and no AWS.**
+
+| Run | Result |
+|---|---|
+| **Full regression**, one run, 17 parallel parts | **952 passed, 0 failed, 4 skipped** (live drill stack not running), 956 tests |
+| The run before it | 1 failed: a test helper did not know Prometheus's own metric. The helper was corrected, then everything was repeated |
+| Browser suite | 96 of 96. The run before had 70 failures with one cause: the test pasted its accessibility checker into the page, and the new content policy refused it. Only the test was changed |
+| Acceptance from an empty platform, `http` | 13 of 13 steps, 205 s |
+| Acceptance over HTTPS (`--https`) | Passed, 195 s |
+| Recovery drill (`scripts/recovery_drill.py`) | Passed, 86.5 s |
+| Alert drill (`scripts/alert_drill.py`) | Passed, 174 s: 19 alerts live. The run before failed on the drill's own setup |
+| Linux rehearsal in containers (`scripts/linux_rehearsal.py`) | Passed, 20 s |
+| Alert rules broken on purpose, three ways | All 26 noticed each time |
+| Frontend unit tests, type check | 20 passed; no error |
+
+The rehearsal used containers on Docker Desktop, not a Linux host.
+
 ## Real GPU evidence of the worker's job (2026-12-28 UTC)
 
 | Run | Result |
