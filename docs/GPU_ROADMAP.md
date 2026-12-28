@@ -57,7 +57,7 @@ These questions need no new GPU session. The runs were manual, so they say nothi
 | Pretrained LoRA and QLoRA: memory and speed | Answered on Kaggle; again only if the model or the packages change |
 | Memory for a larger QLoRA model (C) | Kaggle, before paying for it |
 
-**Budget:** about $10 to 15 for all remaining sessions, each approved separately. The three sessions cost about $8 to 10 together, which leaves room to repeat one.
+**Budget:** $15 to 20 for all remaining sessions (set by the user on 2026-12-28), each approved separately. The quota of 4 vCPU was requested and is not granted yet. The three sessions cost about $8 to 10 together, which leaves room to repeat one.
 
 **Done on 2026-12-28: the free Kaggle run of the validation job passed** (`CUDA_FIXTURE_EVIDENCE.md`). It gave the four answers above. No further notebook run is needed before session 1. For Colab Pro, check first that the university's terms allow it.
 

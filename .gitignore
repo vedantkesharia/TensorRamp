@@ -42,6 +42,21 @@ id_ed25519
 *-password
 *.password
 
+# Backups and restored secrets of a platform, certificates of the console, alert journals, machine-specific settings.
+# By default all of them are in .local/; these rules are for a folder somebody chooses inside the repository.
+*.enc
+*.der
+/platform-*/
+/drill-*/
+/restore*/
+/tls/
+/alerts/
+/https.json
+/worker.json
+compose.override.yaml
+compose.override.yml
+docker-compose.override.yml
+
 # Clusters and infrastructure
 .kube/
 kubeconfig*

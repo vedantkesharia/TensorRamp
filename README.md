@@ -42,6 +42,10 @@ Helm charts for the whole system, with workers that run training as Kubernetes p
 
 A landing page and an operations console: training and inference analytics, login with roles, submitting, cancelling and repeating CPU jobs. Local only. `docs/FRONTEND.md`, `docs/CONSOLE_SECURITY.md`.
 
+## Operation
+
+HTTPS for a private network: `docs/CONSOLE_SECURITY.md`. Backup and restore: `docs/BACKUP_AND_RECOVERY.md`. Linux: `docs/LINUX_INSTALLATION.md`. Internal security review: `docs/SECURITY_REVIEW.md`.
+
 ## Pre-push review
 
 This workspace is a Git repository on branch `main` with an `origin` remote. Commits and pushes are made manually. Before pushing, review status and both staged/unstaged diffs; run a redacted secret scan and inspect large-file candidates:

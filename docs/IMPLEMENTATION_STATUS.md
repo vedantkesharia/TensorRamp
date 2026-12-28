@@ -2,6 +2,20 @@
 
 **Full list by strength of evidence:** `PROJECT_ACCEPTANCE.md`.
 
+## Release readiness: HTTPS, recovery, alerts, Linux, review (2026-12-28 UTC)
+
+**Local only. No GPU, no AWS.**
+
+| Capability | Status |
+|---|---|
+| Console over HTTPS: own server at the edge, own authority, `__Host-` cookie, content policy, limits | Implemented; **locally verified** in Chrome. Off by default. Not tried between machines |
+| Backup and restore of the whole platform | Implemented; **locally verified**: development data restored equal; a lost platform's CPU job finished with the same result |
+| Alert delivery with start, end and `unknown` | Implemented; **locally verified**: 26 rules in the rule engine, 19 live. Reaches a file, no person |
+| Access review and attacks on real endpoints | **Locally verified**; internal, not independent. 7 findings fixed |
+| Installation on Linux | **Partially completed**: guide and overlay exist; rehearsed in containers without frontend, Grafana and jobs. No Linux host |
+| Identity provider, second factor | Not built, on purpose (decision 0040) |
+| Backup, alert delivery and console in the charts and on AWS | **Pending** |
+
 ## Kaggle check of the CUDA worker's job, repository audit (2026-12-28 UTC)
 
 | Capability | Status |

@@ -20,7 +20,10 @@ State on 2026-12-28 UTC. Each line appears once, under the strongest claim that 
 - [x] Restricted database roles; tenants, accounts, roles and audit trail
 - [x] Console: submit, observe, cancel, quotas, targets, checklist
 - [x] MLflow delivery, repeated without duplicates
-- [x] Prometheus, Grafana, alert rules
+- [x] Prometheus, Grafana, alert rules; delivery to a local file with start, end and `unknown` (`OBSERVABILITY.md`)
+- [x] Console over HTTPS with secure cookies, in Chrome on one machine (`CONSOLE_SECURITY.md`)
+- [x] Backup of the whole platform; restore into an empty place; an interrupted job finished there (`BACKUP_AND_RECOVERY.md`)
+- [x] Internal security review, 7 findings, all fixed (`SECURITY_REVIEW.md`)
 - [x] One-command operation; the acceptance run from an empty platform
 - [x] Kubernetes with CPU pods: recovery, preemption, lost node (local cluster, since removed)
 
@@ -31,6 +34,7 @@ State on 2026-12-28 UTC. Each line appears once, under the strongest claim that 
 - [x] Recovery of a GPU job after an agent crash; foreign process on the GPU
 - [x] Scheduling over many GPUs
 - [x] GPU alerts: fired with invented numbers
+- [x] Installation on Linux without frontend and jobs: in containers, not on a Linux host (`LINUX_INSTALLATION.md`)
 
 ## 4. Real GPU, run by hand on Kaggle, outside TensorRamp's control
 
@@ -61,11 +65,11 @@ These prove the training and serving code, **not** scheduling, isolation, manage
 
 ## 6. Needed before anybody else may use it
 
-- [ ] TLS and secure cookies for the console, an identity provider or a decision against it
-- [ ] A tested restore of a backup
-- [ ] Alerts that reach a person
-- [ ] Installation by the written guide on an empty Linux machine
-- [ ] Independent security review
+- [x] TLS and secure cookies for the console, and a decision against an identity provider for now (0040)
+- [x] A tested restore of a backup. On one machine; a second machine is open
+- [ ] Alerts that reach a person: they reach a local file. A channel needs a choice and approval
+- [ ] Installation by the written guide on an empty Linux machine: guide written and rehearsed in containers only
+- [ ] Independent security review: an internal one is done and does not count here
 - [ ] The work reviewed by a second person. Committed until 2026-12-27
 
 **The project is finished** when 1, 5 (without the optional line) and 6 are checked. **A smaller, honest finish** is session 1 plus the lines of section 1 that it covers: a managed platform proven on one real GPU, with everything else named as open.

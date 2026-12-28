@@ -155,3 +155,27 @@ def test_the_publisher_claims_nothing_while_mlflow_is_down(monkeypatch, capsys):
     tracking_cli.watch(None, "http://127.0.0.1:1", 1, 5)
     output = capsys.readouterr().out
     assert drained == [1, 0] and "secret" not in output and '"RuntimeError"' in output and '"delivered": 1' in output
+
+
+def test_the_linux_overlay_opens_nothing_beyond_this_machine():
+    """Container networks are gone there, so the address each program listens on is the only limit."""
+    done = subprocess.run(["docker", "compose", "-f", "compose.observability.yaml", "-f", "compose.observability.linux.yaml", "config", "--format", "json"], cwd=ROOT,
+                          capture_output=True, text=True, env={**os.environ, "TENSORRAMP_UID": "1000", "TENSORRAMP_GID": "1000"})
+    assert done.returncode == 0, done.stderr
+    services = json.loads(done.stdout)["services"]
+    assert "--web.listen-address=127.0.0.1:9090" in services["prometheus"]["command"] and services["grafana"]["environment"]["GF_SERVER_HTTP_ADDR"] == "127.0.0.1"
+    assert services["exporter"].get("network_mode") is None and [port["host_ip"] for port in services["exporter"]["ports"]] == ["127.0.0.1"]
+    assert all(service["read_only"] and service["cap_drop"] == ["ALL"] for service in services.values())
+    assert services["exporter"]["user"] == "1000:1000" and services["grafana"]["user"] == "1000:0"
+
+
+def test_commands_for_https_and_backup_check_before_they_change(platform, tmp_path, capsys):
+    from local_platform import main
+    for arguments in (["--address", "0.0.0.0"], ["--address", "10.0.0.5"], ["--name", "8.8.8.8"], ["--name", "Bad Name"], ["--port", "0"]):
+        assert main(["--environment", "acceptance", "https", *arguments]) == 1
+    assert not (platform.home / "https.json").exists() and platform.origin() == "http://127.0.0.1:3120"
+    assert main(["--environment", "acceptance", "https", "--name", "console.internal", "--port", "3999"]) == 0
+    assert platform.origin() == "https://console.internal:3999" and (platform.home / "tls/ca.key").stat().st_mode & 0o777 == 0o600
+    assert main(["--environment", "acceptance", "https", "--off"]) == 0 and platform.https() is None
+    (tmp_path / "empty").mkdir()
+    assert main(["check-backup", str(tmp_path / "empty")]) == 1 and "not a complete backup" in capsys.readouterr().err

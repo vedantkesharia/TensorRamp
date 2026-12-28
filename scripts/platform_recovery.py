@@ -65,6 +65,11 @@ def _copy(source, target):
         os.fsync(writer.fileno())
 
 
+def _private(folder):
+    for path in (folder, *folder.rglob("*")):
+        path.chmod(0o700 if path.is_dir() else 0o600)
+
+
 def _tree(source, target):
     for path in sorted(source.rglob("*")):
         if path.is_symlink():
@@ -203,8 +208,7 @@ def back_up(*, url, container, owner, target, root, tracking, settings=(), secre
         manifest["secrets"] = {"names": sorted(found), "included": bool(passphrase)}
         if passphrase:
             (work / "secrets.enc").write_bytes(seal(found, passphrase))
-        for path in work.rglob("*"):
-            path.chmod(0o700 if path.is_dir() else 0o600)
+        _private(work)
         manifest["files"] = {path.relative_to(work).as_posix(): [path.stat().st_size, digest(path)] for path in sorted(work.rglob("*")) if path.is_file()}
         manifest["seconds"] = round(time.monotonic() - began, 2)
         (work / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n")
@@ -340,6 +344,9 @@ def restore(folder, *, url, container, owner, home, tracking, head, known_revisi
                         for before, after in ((old, new), (Path(old).as_uri(), Path(new).as_uri()), ("file://" + old, "file://" + new)):
                             copy.execute(f"UPDATE {table} SET {column} = ? || substr({column}, ?) WHERE substr({column}, 1, ?) = ?", (after + "/", len(before) + 2, len(before) + 1, before + "/"))
                 copy.commit()
+        for path in (home, tracking):
+            if path.exists():
+                _private(path)
         with engine.begin() as connection:
             counts = _rewrite(connection, manifest, stores, home, keep_workers)
         with engine.connect() as connection:

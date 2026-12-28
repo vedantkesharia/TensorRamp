@@ -15,7 +15,9 @@ import { parseArgs } from "node:util";
 
 export const MAX_BODY = 32 * 1024;
 export const LIMITS = {
-  requests: 600, logins: 10,          // per minute and client address; the API limits names and the whole console on top
+  // Per minute and client address. An office or a VPN can be one address, and one page asks for about 40 files the first time and then
+  // up to 40 times a minute, so files that never change have a limit of their own.
+  requests: 1200, files: 12_000, logins: 10,
   connections: 256, perAddress: 64,   // open at the same time
   addresses: 10_000,                  // remembered at the same time
 };
@@ -54,10 +56,15 @@ export function passed(headers: IncomingHttpHeaders): Record<string, string | st
 export class Rate {
   readonly limit: number;
   private readonly seen = new Map<string, { from: number; count: number }>();
-  constructor(limit: number) { this.limit = limit; }
+  private readonly reached: (key: string) => void;
+  /** `reached` is called once per minute and key, when the limit begins to refuse. */
+  constructor(limit: number, reached: (key: string) => void = () => {}) { this.limit = limit; this.reached = reached; }
   allows(key: string, now = Date.now()): boolean {
     const known = this.seen.get(key);
-    if (known && now - known.from < 60_000) return ++known.count <= this.limit;
+    if (known && now - known.from < 60_000) {
+      if (++known.count === this.limit + 1) this.reached(key);
+      return known.count <= this.limit;
+    }
     this.seen.delete(key);
     if (this.seen.size >= LIMITS.addresses) this.seen.delete(this.seen.keys().next().value!);
     this.seen.set(key, { from: now, count: 1 });
@@ -93,7 +100,8 @@ export function createEdge(options: Options) {
   if (statSync(options.identity).mode & 0o077) throw new Error("The file with the private key must be readable by its owner only");
   const identity = readFileSync(options.identity);
   const host = options.port === 443 ? options.name : `${options.name}:${options.port}`;
-  const requests = new Rate(options.limits?.requests ?? LIMITS.requests), logins = new Rate(options.limits?.logins ?? LIMITS.logins);
+  const note = (kind: string) => (address: string) => console.log(JSON.stringify({ time: new Date().toISOString(), event: "limit_reached", kind, client: address }));
+  const requests = new Rate(options.limits?.requests ?? LIMITS.requests, note("requests")), files = new Rate(LIMITS.files, note("files")), logins = new Rate(options.limits?.logins ?? LIMITS.logins, note("logins"));
   const open = new Map<string, number>();
   const agent = new http.Agent({ keepAlive: true, maxSockets: 64 });
   const security: Record<string, string> = {
@@ -110,7 +118,8 @@ export function createEdge(options: Options) {
 
   function handle(request: IncomingMessage, response: ServerResponse) {
     const from = client(request.socket.remoteAddress);
-    if (!requests.allows(from)) return refuse(request, response, refusal(429, "too_many_requests", "Too many requests. Try again in a minute."), { "retry-after": "60" });
+    const unchanging = request.method === "GET" && request.url!.startsWith("/_next/static/");
+    if (!(unchanging ? files : requests).allows(from)) return refuse(request, response, refusal(429, "too_many_requests", "Too many requests. Try again in a minute."), { "retry-after": "60" });
     // Node.js keeps the first of two host names; another server behind it might take the second.
     const names = request.rawHeaders.filter((value, place) => place % 2 === 0 && value.toLowerCase() === "host").length;
     const why = names === 1 ? inspect(request.method, request.url, request.headers, host) : refusal(400, "bad_request", "Exactly one host name is needed");

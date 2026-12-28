@@ -131,7 +131,26 @@ One JSON object per line on standard error. The supervisor's children write to t
 
 ## Alerts
 
-All thresholds are **provisional**: taken from code timeouts and small local tests, not from production. They are not SLOs. Each rule states its basis in `threshold_basis`. Nothing is sent outside the machine; there is no Alertmanager.
+All thresholds are **provisional**: taken from code timeouts and small local tests, not from production. They are not SLOs. Each rule states its basis in `threshold_basis`.
+
+**Delivery.** Prometheus sends alerts to a small receiver on this machine (port 9095), which writes them to `.local/platform/development/alerts/journal.jsonl`. Show them with `sh scripts/tensorramp.sh alerts`. **Nobody is called:** no mail, no chat, no telephone. The charts and the AWS experiment have the rules but no receiver.
+
+| Event | Meaning |
+|---|---|
+| `firing` | The condition holds |
+| `resolved` | It ended, and the source of the data was there to show it |
+| `unknown` | Prometheus ended the alert, but its source was gone. Look yourself |
+| `monitoring_lost`, `monitoring_back` | Prometheus itself no longer answers, or answers again |
+
+**What was seen** (2026-12-28 UTC). All 26 rules start and end in the rule engine of this Prometheus version with invented series. 19 of them were also delivered live by `scripts/alert_drill.py` from a disposable platform, 18 with start and end, `WorkerServerDown` with its start and `unknown`:
+
+| Cause | Alerts |
+|---|---|
+| Real fault: a stopped service, a locked database account, wrong logins, an unreachable MLflow | `ExporterDown`, `CollectionFailing`, `SnapshotStale`, `ConsoleDown`, `ConsoleDatabase`, `LoginFailures`, `AccessRefused`, `NoScheduler`, `QuotaBlocksJobs`, `OutboxDead`, `WorkerServerDown`, `AlertDelivery` |
+| Constructed: rows changed in the disposable database | `HeartbeatMissing`, `LeaseNotRecovered`, `ExpiredLeaseHoldsReservation`, `PhysicalCapacityStuck`, `JobsFailed`, `OutboxGrowing`, `OutboxOld` |
+| Rule engine only | `RepeatedExpiry`, `CheckpointOld`, `PreemptionOverdue`, `JobWaitingLong`, `RemoteAgentSilent`, `GpuQuarantined`, `GpuUnusable` |
+
+The drill shortens the waiting times. The last three have never been live with a remote machine or a GPU. Alerts turned `unknown` whenever the drill took their source away on purpose. `ConsoleDown` fired once more than planned; its cause was not examined further (probably the frozen database, which the console also uses).
 
 | Alert | Condition | For |
 |---|---|---|
@@ -143,6 +162,7 @@ All thresholds are **provisional**: taken from code timeouts and small local tes
 | `TensorRampPhysicalCapacityStuck` | Physical `stale`, `orphaned`, `quarantined` or `reclaiming` | 5 m |
 | `TensorRampHeartbeatMissing` | Live lease, no heartbeat for 60 s | 1 m |
 | `TensorRampRepeatedExpiry` | Over 5 expired attempts in 30 m | – |
+| `TensorRampJobsFailed` | An attempt ended as failed in 15 m | – |
 | `TensorRampCheckpointOld` | Physical job without a checkpoint for 15 m | 5 m |
 | `TensorRampPreemptionOverdue` | Past the deadline, not confirmed | 1 m |
 | `TensorRampJobWaitingLong` | Ready for over 30 m | 10 m |
@@ -159,6 +179,7 @@ All thresholds are **provisional**: taken from code timeouts and small local tes
 | `TensorRampRemoteAgentSilent` | Silent agent while remote capacity is occupied | 2 m |
 | `TensorRampGpuQuarantined` | Physical GPU quarantined | 1 m |
 | `TensorRampGpuUnusable` | Approved physical GPU blocked, missing or unobserved | 5 m |
+| `TensorRampAlertDelivery` | Prometheus could not hand over an alert in 5 m | 2 m |
 
 The four about worker server, agents and GPUs are from earlier on 2026-12-27 and stay silent while no worker server is configured. The three about agents and GPUs were seen firing only in a throwaway Prometheus with **invented** numbers; `TensorRampWorkerServerDown` has never been seen firing.
 

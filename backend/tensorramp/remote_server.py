@@ -6,6 +6,7 @@ Three listeners, on loopback unless --private-network is given:
   metrics port     optional; plain HTTP, counters only
 """
 import argparse
+import asyncio
 import ipaddress
 import shutil
 import signal
@@ -17,6 +18,7 @@ from pathlib import Path
 from typing import List, Literal, Optional
 from uuid import UUID
 
+import h11
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -24,6 +26,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse
 from uvicorn.protocols.http.h11_impl import H11Protocol
 
@@ -323,6 +326,10 @@ def create_enrollment_app(database_url, authority, *, certificate_seconds=worker
             length = -1
         if not 0 <= length <= MAX_BODY_BYTES:
             return JSONResponse({"detail": "Bounded request body required"}, status_code=413)
+        try:
+            await asyncio.wait_for(request.body(), REQUEST_SECONDS)
+        except (asyncio.TimeoutError, ClientDisconnect):
+            return JSONResponse({"detail": "The request did not arrive in time"}, status_code=408, headers={"connection": "close"})
         return await call_next(request)
 
     @app.post("/enroll")
@@ -345,11 +352,43 @@ def create_enrollment_app(database_url, authority, *, certificate_seconds=worker
     return _guarded(app)
 
 
+REQUEST_SECONDS = 10  # for the head of a request, and for the small body of an enrollment
+CLOSE_SECONDS = 3
+
+
 class _CertificateProtocol(H11Protocol):
-    """Passes the certificate that TLS verified to the application. Clients cannot set ASGI scope keys."""
+    """Passes the certificate that TLS verified to the application. Clients cannot set ASGI scope keys.
+
+    Closes a connection that does not finish the head of its request in time. Without that, silent connections could take all places."""
+    head_timer, ending = None, False
+
+    def _watch(self):
+        waiting = self.conn.their_state is h11.IDLE and not self.transport.is_closing()
+        if waiting and self.head_timer is None:
+            self.head_timer = self.loop.call_later(REQUEST_SECONDS, self.transport.abort)
+        elif not waiting and self.head_timer is not None:
+            self.head_timer.cancel()
+            self.head_timer = None
+        if self.transport.is_closing() and not self.ending:
+            self.ending = True  # an orderly end of TLS waits for the other side, which may never answer
+            self.loop.call_later(CLOSE_SECONDS, self.transport.abort)
+
+    def data_received(self, data):
+        super().data_received(data)
+        self._watch()
+
+    def on_response_complete(self):
+        super().on_response_complete()
+        self._watch()
+
+    def connection_lost(self, exc):
+        if self.head_timer is not None:
+            self.head_timer.cancel()
+        super().connection_lost(exc)
 
     def connection_made(self, transport):
         super().connection_made(transport)
+        self._watch()
         certificate = transport.get_extra_info("ssl_object").getpeercert(binary_form=True)
         application = self.app
         if certificate:

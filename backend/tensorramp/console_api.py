@@ -28,7 +28,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Path as PathParamet
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import create_engine, func, select
-from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, DataError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -333,6 +333,10 @@ def create_console(database_url=None, *, environment=None, engine=None, origin=N
     @app.exception_handler(RequestValidationError)
     async def invalid(_: Request, error):
         return failure(422, "invalid_request", "; ".join(f"{'.'.join(map(str, item['loc'][1:]))}: {item['msg']}" for item in error.errors())[:500])
+
+    @app.exception_handler(DataError)
+    async def unusable(_: Request, error):  # for example a null byte, which PostgreSQL cannot store
+        return failure(422, "invalid_request", "A value contains characters or numbers that cannot be used")
 
     @app.exception_handler(SQLAlchemyError)
     async def database(_: Request, error):

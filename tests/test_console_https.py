@@ -255,7 +255,7 @@ def test_only_a_fitting_certificate_of_ones_own_is_accepted(tmp_path):
         console_tls.own(chain + key, NAME)
 
 
-@pytest.mark.parametrize("name", ["8.8.8.8", "0.0.0.0", "169.254.169.254", "Console.Internal", "a b", "-a", "", "a..b", "*.example.com", "1.2.3"])
+@pytest.mark.parametrize("name", ["8.8.8.8", "0.0.0.0", "169.254.169.254", "Console.Internal", "a b", "-a", "", "a..b", "*.example.com", "1.2.3"], ids=[f"name{n}" for n in range(10)])
 def test_names_that_are_public_or_malformed_are_refused(name):
     with pytest.raises(ValueError):
         console_tls.host_name(name)

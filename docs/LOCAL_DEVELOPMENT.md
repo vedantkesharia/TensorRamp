@@ -12,7 +12,11 @@ Everything listens on `127.0.0.1` only. Nothing is downloaded, deleted or replac
 | Offer a part of this machine for jobs | `sh scripts/tensorramp.sh worker --name "Local CPU" --cpu 2 --memory-gib 2` |
 | Check | `sh scripts/tensorramp.sh status` (exit code 1 if something is down) |
 | Stop | `sh scripts/tensorramp.sh stop` (`--keep-database` leaves PostgreSQL and monitoring running) |
-| Private copy of the database | `sh scripts/tensorramp.sh backup` |
+| Complete backup, asks for a passphrase | `sh scripts/tensorramp.sh backup` (`BACKUP_AND_RECOVERY.md`) |
+| Alerts so far | `sh scripts/tensorramp.sh alerts` |
+| HTTPS for a private network | `sh scripts/tensorramp.sh https --name NAME` (`CONSOLE_SECURITY.md`) |
+
+On an empty Linux machine follow `LINUX_INSTALLATION.md`.
 
 **From nothing to a job:**
 

@@ -318,11 +318,33 @@ class Platform:
         settings = self.worker_settings()
         if settings is None:
             return "not set up"
+        if not self.running("worker"):
+            self.check_sharing()
         return self.launch("worker", [
             sys.executable, "-m", "tensorramp.supervisor", "watch", "--group-id", settings["group_id"], "--store", self.folder("store"), "--staging-root", self.folder("staging"),
             "--log-root", self.folder("worker-logs"), "--runtime", "resource-cpu", "--image-id", settings["image_id"], "--cpu-worker-id", settings["worker_id"],
             "--scheduler-pool-id", settings["worker_id"], "--concurrency", settings["concurrency"], *settings.get("options", [])],
             self.environment(TENSORRAMP_DATABASE_URL=self.role_url("scheduler")), check=lambda: self.polls(settings["group_id"]))
+
+    def check_sharing(self):
+        """Docker Desktop may go on seeing an old folder after a new one got its name, for example after a restore. Every job would then
+        end as expired without a visible reason. A look from a container refreshes the view; this looks and compares."""
+        image = run("docker", "inspect", "-f", "{{.Image}}", CONTAINER).stdout.strip()
+        marker = self.folder("staging") / f"probe-{uuid.uuid4().hex}"
+        marker.mkdir(mode=0o700)
+
+        def sees(folder, path):
+            return run("docker", "run", "--rm", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL", "--user", f"{os.getuid()}:{os.getgid()}", "--entrypoint", "sh",
+                       "--mount", f"type=bind,src={folder},dst=/look,readonly", image, "-c", 'ls /look >/dev/null; test -d "/look/$0"', path, check=False, timeout=60).returncode == 0
+        try:
+            for _ in range(5):
+                if sees(marker, "."):  # the very kind of mount a job needs
+                    return
+                sees(self.home, f"staging/{marker.name}")
+                time.sleep(1)
+        finally:
+            marker.rmdir()
+        raise Problem("Docker does not see new folders of this platform, so no job could start. Restart Docker Desktop, then try again.")
 
     def polls(self, group, busy=False):
         """Whether the scheduler asks for work. A full worker does not ask, so `busy` also accepts a job that runs there."""
@@ -331,7 +353,11 @@ class Platform:
         return self.psql(f"SELECT coalesce(g.scheduler_poll_until > now(), false) {running} FROM supervisor_groups g WHERE g.id = '{uuid.UUID(group)}'", self.config["database"]) == "t"
 
     def compose(self, *arguments, **options):
-        return run("docker", "compose", "-f", "compose.observability.yaml", *arguments, **options)
+        files = ["-f", "compose.observability.yaml"]
+        if sys.platform == "linux":  # Docker Engine without the network and file sharing of Docker Desktop
+            files += ["-f", "compose.observability.linux.yaml"]
+            options.setdefault("env", {**os.environ, "TENSORRAMP_UID": str(os.getuid()), "TENSORRAMP_GID": str(os.getgid())})
+        return run("docker", "compose", *files, *arguments, **options)
 
     def start_monitoring(self):
         if not self.config["compose"]:
@@ -489,7 +515,7 @@ def status(platform, options):
     for name, address in (("mlflow", platform.url("mlflow", "/health")), ("console-api", platform.url("api", "/health")), ("frontend", platform.url("web", "/login")),
                           ("alerts", platform.url("alerts", "/-/ready"))):
         up = bool(platform.running(name)) and answers(address, platform.web_host() if name == "frontend" else None)
-        found[name] = (up, address.rsplit("/", 1)[0] if up else "not running" if not platform.running(name) else "runs but does not answer")
+        found[name] = (up, "/".join(address.split("/")[:3]) if up else "not running" if not platform.running(name) else "runs but does not answer")
     if platform.https():
         up = bool(platform.running("https")) and platform.edge_answers()
         found["https"] = (up, platform.origin() if up else "not running")

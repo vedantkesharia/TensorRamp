@@ -26,6 +26,14 @@ person ─ browser ─ gateway (3100, fixed routes) ─ console API (8010)
 
 The console adds no way to execute anything. A submission creates the same rows as the command line and waits for the same scheduler; cancelling uses the same fencing and proof of termination. Views in the schema `tensorramp_console` replace the job tables for everybody but administrators, so a query cannot forget the tenant. The job API without login is closed by default. Browser sessions and worker certificates share nothing. Details: `CONSOLE_SECURITY.md`, decision 0038.
 
+## HTTPS, recovery and alert delivery (2026-12-28)
+
+- **Edge:** `frontend/server/edge.ts` ends HTTPS and is the only part that may listen on a private address. Frontend, API, database and monitoring stay on loopback. Its authority (`console_tls.py`) is separate from the workers' (`pki.py`).
+- **Recovery:** `scripts/platform_recovery.py` copies the database first, then the files, so no named file is missing. It restores only into an empty environment.
+- **Alerts:** Prometheus sends to `alert_receiver.py`, which separates an end from missing data. It writes a file; nothing decides anything because of an alert.
+
+Decision 0040.
+
 ## Frontend and reading (2026-12-27; login added 2026-12-28, see above)
 
 The browser talks only to the Next.js server on `127.0.0.1:3100`. Its gateway forwards `GET` for a fixed list of sections to `tensorramp.console_api` on `127.0.0.1:8010`, without cookies or headers. That process has only `GET` routes and read-only PostgreSQL sessions. It checks Prometheus, Grafana and MLflow on loopback and never passes on a login. The job API with `POST /jobs` is a different process and cannot be reached through the frontend. The landing page is built from `evidence_catalogue.json` and needs no database. See `FRONTEND.md` and decision 0037.

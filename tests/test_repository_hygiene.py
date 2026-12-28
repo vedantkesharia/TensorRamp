@@ -19,14 +19,17 @@ adapter_model.safetensors state.pt model.gguf data.parquet weights.npz checkpoin
 artifacts/cuda-fixture-check-source-v1.bin artifacts/vllm-lora-adapter-v4-step8.bin tensorramp-cuda-fixture-check-v1-x-complete.zip
 output_cuda/a.ipynb output/a.json
 cuda_fixture_check_kaggle_v1.ipynb notebooks/executed.ipynb messages.jsonl docs/PROJECT_HANDOFF.md .DS_Store docs/.DS_Store
-.claude/settings.local.json"""
+.claude/settings.local.json secrets.enc platform-development-20261228T000000/manifest.json platform-development-20261228T000000/settings/worker.json
+restored/manifest.json restored-secrets/credentials/scheduler tls/chain alerts/state.json https.json worker.json compose.override.yaml
+.local/backups/platform-development-x/manifest.json .local/platform/development/tls/ca.key .local/platform/development/alerts/journal.jsonl ca.der"""
 WITH_SPACES = ["output cuda/result.zip", "output cuda/cuda-fixture-check-kaggle-v1.ipynb", "output cuda/notes.json", "cuda fixture output/a.json", "vllm output/a.zip", "notebooks/cuda_fixture_check_kaggle_v1 (1).ipynb"]
 KEPT = """.env.example README.md AGENTS.md backend/tensorramp/new_module.py migrations/versions/0036_next.py frontend/package-lock.json frontend/.npmrc
 docker/cuda-worker/requirements.lock docker/cuda-worker/Dockerfile docker/cuda-worker/downloads.json deploy/aws/mlflow.lock deploy/aws/compose.yaml
 deploy/kubernetes/tensorramp/templates/new.yaml deploy/kubernetes/tensorramp/values.yaml configs/cuda-validation-job.json
 observability/grafana/dashboards/new.json observability/monitoring_role.sql tests/test_new.py tests/fixtures/new.json
 notebooks/cuda_fixture_check_kaggle_v1.ipynb notebooks/vllm_lora_benchmark_kaggle_v2.ipynb scripts/package_cuda_fixture_check.py
-docs/decisions/0040-next.md docs/images/observability/new.png frontend/lib/openapi.json infra/example.tfvars.example"""
+docs/decisions/0041-next.md docs/BACKUP_AND_RECOVERY.md docs/SECURITY_REVIEW.md compose.observability.linux.yaml scripts/platform_recovery.py
+scripts/restore_example.py backend/tensorramp/alert_receiver.py backend/tensorramp/console_tls.py frontend/server/edge.ts observability/prometheus/rules.yml docs/images/observability/new.png frontend/lib/openapi.json infra/example.tfvars.example"""
 SECRETS = {
     "AWS key": rb"(?:AKIA|ASIA)[0-9A-Z]{16}", "private key": rb"PRIVATE KEY-----\s+[A-Za-z0-9+/=\s]{100,}", "GitHub token": rb"gh[pousr]_[A-Za-z0-9]{30,}",
     "Hugging Face token": rb"\bhf_[A-Za-z0-9]{30,}", "API key": rb"\bsk-[A-Za-z0-9_-]{24,}", "Google key": rb"AIza[0-9A-Za-z_-]{35}",

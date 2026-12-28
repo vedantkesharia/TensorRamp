@@ -771,7 +771,8 @@ def check_expression(expression):
             for option in wanted.split("|"):
                 assert option in known[name][label], (name, label, option)
     for labels in re.findall(r"by \(([^)]*)\)", expression):
-        assert all(any(label.strip() in known[name] for name in used) or label.strip() == "environment" for label in labels.split(","))
+        own = {"environment"} | ({"alertmanager"} if "prometheus_notifications_errors_total" in expression else set())  # labels that Prometheus sets
+        assert all(any(label.strip() in known[name] for name in used) or label.strip() in own for label in labels.split(","))
     assert expression.count("(") == expression.count(")") and expression.count("{") == expression.count("}")
     for name in re.findall(r"(?:rate|increase)\((tensorramp_[a-z_]+)", expression):
         if name.startswith(worker_metrics.P):

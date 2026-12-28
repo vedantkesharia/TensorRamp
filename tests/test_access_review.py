@@ -1,0 +1,281 @@
+"""Attacks written for the release review of 2026-12, against the real endpoints. They look for what the ordinary tests assume.
+
+Findings, severity and what was changed: docs/SECURITY_REVIEW.md. This is an internal review, not an audit by a third party.
+"""
+import io
+import json
+import pickle
+import re
+import socket
+import ssl
+import statistics
+import time
+import uuid
+
+import pytest
+from sqlalchemy import text
+
+from console_support import GIB, PASSWORD, headers, key, make_account, request, start, target, tenant
+from remote_support import serve
+from tensorramp import console_tls, pki
+from tensorramp.console_api import create_console
+from tensorramp.remote_server import create_enrollment_app
+from test_console_security import World, server, world  # noqa: F401 (fixtures)
+
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def routes(method):
+    return sorted(route.path for route in create_console("unused").routes if method in route.methods)
+
+
+@pytest.fixture
+def two(world):  # noqa: F811
+    """Two tenants on one machine. The first one has a running, a waiting, a cancelled and a retried job."""
+    worker, group = target(world.engine)
+    ours, theirs = (tenant(world.engine) for _ in range(2))
+    admin = world.person()
+    for number, name in ((ours, "Ours Ltd"), (theirs, "Theirs Ltd")):
+        version = next(item["version"] for item in admin.get("tenants").json()["items"] if item["id"] == number)
+        limits = {"max_jobs": 4, "max_cpu_millicores": 4000, "max_ram_bytes": 4 * GIB}
+        assert admin.post(f"tenants/{number}", {"name": name, "limits": limits, "expected_version": version}).status_code == 200
+    ann, bob = world.person("operator", [ours]), world.person("operator", [theirs])
+    first, second, third = (ann.post("jobs", request(ours, group), key()).json()["job_id"] for _ in range(3))
+    start(world.engine, group, worker)
+    ann.post(f"jobs/{third}/cancel")
+    retried = ann.post(f"jobs/{third}/retry", {}, key()).json()["job_id"]
+    foreign = {ours, ann.id, ann.username, "Ours Ltd", first, second, third, retried}
+    for table in ("execution_attempts", "resource_reservations", "dispatches", "scheduling_events", "experiment_specifications"):
+        foreign |= {str(row["id"]) for row in world.rows(f"SELECT id FROM {table}") if UUID.fullmatch(str(row["id"]))}
+    assert len(foreign) > 12
+    return world, ann, bob, admin, foreign, {"job": first, "tenant": ours, "group": group, "worker": worker, "theirs": theirs}
+
+
+def test_no_route_shows_another_tenant_anything_that_identifies_its_work(two):
+    """Every reading route of the application, not a list somebody has to maintain, with and without filters that name the other tenant."""
+    world, ann, bob, admin, foreign, known = two  # noqa: F811
+    asked = 0
+    for path in routes("GET"):
+        if path in ("/health", "/metrics") or not path.startswith("/v1/"):
+            continue
+        for identity in (known["job"], known["tenant"]):
+            concrete = re.sub(r"\{\w+\}", identity, path)[len("/v1/"):]
+            for query in ("", f"?job_id={identity}", f"?tenant_id={identity}", f"?q={identity}", "?limit=100", "?q=Ours"):
+                answer = bob.get(concrete + query)
+                asked += 1
+                assert answer.status_code < 500, (concrete, query)
+                shown = {value for value in foreign if value in answer.text and value not in query}
+                # An echo of what the person typed is no disclosure; a name or a further identifier is.
+                assert not shown, (concrete, query, shown)
+    assert asked > 300
+    seen = {value for path in routes("GET") if path.startswith("/v1/") for value in foreign if value in admin.get(re.sub(r"\{\w+\}", known["job"], path)[4:] + "?limit=100").text}
+    assert len(seen) >= 8, "the same search finds these identifiers where they may be shown"
+    assert known["job"] in ann.get("jobs").text
+
+
+def test_no_changing_route_reaches_another_tenant(two):
+    world, _, bob, _, _, known = two  # noqa: F811
+    tables = ("training_jobs", "supervised_jobs", "tenant_quotas", "resource_reservations", "submission_targets", "scheduling_pools", "console_accounts", "console_account_tenants", "job_submissions")
+    state = lambda: {name: world.rows(f"SELECT coalesce(sum(hashtextextended(t::text, 0)::numeric), 0) AS h FROM {name} t")[0]["h"] for name in tables}  # noqa: E731
+    before = state()
+    bodies = [{}, request(known["tenant"], known["group"]), {"approved": False}, {"role": "administrator"}, {"name": "x", "limits": {"max_jobs": 1, "max_cpu_millicores": 1, "max_ram_bytes": 1}, "expected_version": 1},
+              {"username": "planted", "role": "administrator", "tenants": []}]
+    for path in routes("POST"):
+        if "/session/" in path:
+            continue
+        for identity in (known["job"], known["tenant"], known["group"], known["worker"], bob.id):
+            for body in bodies:
+                concrete = re.sub(r"\{\w+\}", identity, path)[len("/v1/"):]
+                answer = bob.post(concrete, body, key())
+                assert 400 <= answer.status_code < 500, (concrete, body, answer.status_code)
+    assert state() == before
+
+
+def test_a_page_mark_of_one_account_opens_nothing_for_another(two):
+    _, ann, bob, _, foreign, known = two
+    marks = {path: ann.get(f"{path}?limit=1").json().get("next_cursor") for path in ("jobs", "scheduler/events", "reservations", "scheduler/dispatches")}
+    assert any(marks.values())
+    for path, mark in marks.items():
+        if mark:
+            answer = bob.get(f"{path}?limit=100&cursor={mark}")
+            assert answer.status_code < 500 and not {value for value in foreign if value in answer.text}, path
+
+
+@pytest.mark.parametrize("value", ["' OR 1=1 --", "%", "_", "\\", "'; DROP TABLE training_jobs; --", "\x00", "é" * 40, "${jndi:x}", "-1", "9" * 40, "../../etc/passwd", "[]", "null", "NaN"], ids=lambda value: f"{len(value)}-{ord(value[0])}")
+def test_no_input_reaches_sql_or_breaks_a_route(two, value):
+    world, _, bob, admin, foreign, _ = two  # noqa: F811
+    from urllib.parse import quote
+    names = ("q", "cursor", "limit", "status", "tenant_id", "job_id", "origin", "method", "order", "state", "kind", "pool_id")
+    for path in routes("GET"):
+        if path.startswith("/v1/"):
+            concrete = re.sub(r"\{\w+\}", quote(value, safe=""), path)[len("/v1/"):]
+            query = "&".join(f"{name}={quote(value, safe='')}" for name in names)
+            for who, seen in ((bob, foreign), (admin, ())):
+                for route in (concrete, f"{concrete}?{query}", f"{concrete}?q={quote(value, safe='')}"):
+                    answer = who.get(route)
+                    assert answer.status_code < 500, (route, answer.text[:200])
+                    assert not {item for item in seen if item in answer.text}, route
+    assert world.rows("SELECT count(*) AS n FROM training_jobs")[0]["n"] >= 4
+
+
+def test_a_known_name_takes_as_long_as_an_unknown_one(world, monkeypatch):  # noqa: F811
+    from tensorramp import console_auth
+    _, name = make_account(world.engine)
+    monkeypatch.setattr(console_auth, "FREE_FAILURES", 1000, raising=False)
+    times = {name: [], "nobody-here": []}
+    for _ in range(5):  # below the number after which a name is slowed down
+        for who in times:
+            began = time.perf_counter()
+            assert world.login(who, "wrong " + PASSWORD).status_code == 401
+            times[who].append(time.perf_counter() - began)
+    known, unknown = (statistics.median(values) for values in times.values())
+    assert 0.5 < known / unknown < 2, (known, unknown)
+
+
+def test_a_body_without_a_length_is_refused_before_it_is_read(world):  # noqa: F811
+    person, sent = world.person(), []
+
+    def endless():
+        for _ in range(1000):
+            sent.append(1)
+            yield b"x" * 1024
+    answer = world.client.post("/v1/jobs", content=endless(), headers={**headers(person.token), "content-type": "application/json"})
+    assert answer.status_code in (411, 413)
+
+
+# Workers -------------------------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def enrollment(world, tmp_path):  # noqa: F811
+    authority = pki.Authority.create(tmp_path / "workers")
+    pki.write_private(tmp_path / "workers/server.pem", authority.issue_server(["127.0.0.1"], 1))
+    running = serve(create_enrollment_app(world.url, authority), pki.server_context(None, tmp_path / "workers/server.pem", client_certificates=False))
+    yield running, tmp_path / "workers/ca.pem"
+    running.stop()
+
+
+def test_silent_connections_cannot_keep_a_new_worker_out(enrollment):
+    """Enrollment needs no certificate, so anybody in the private network can connect. 64 connections are allowed at once."""
+    running, trusted = enrollment
+    context, held = ssl.create_default_context(cafile=str(trusted)), []
+
+    def ask():
+        with context.wrap_socket(socket.create_connection(("127.0.0.1", running.port), timeout=5), server_hostname="127.0.0.1") as stream:
+            stream.sendall(b"POST /enroll HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+            return int(stream.recv(100).split()[1])
+    try:
+        for number in range(70):
+            stream = context.wrap_socket(socket.create_connection(("127.0.0.1", running.port), timeout=5), server_hostname="127.0.0.1")
+            if number % 2:  # half of them say nothing, the others begin and never finish
+                stream.sendall(b"POST /enroll HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 10\r\n\r\n{")
+            held.append(stream)
+        assert ask() == 503
+        for _ in range(60):
+            time.sleep(0.5)
+            if ask() == 422:  # reached the application again
+                break
+        else:
+            raise AssertionError("the silent connections still block the server")
+    finally:
+        for stream in held:
+            stream.close()
+
+
+def test_certificates_of_the_console_mean_nothing_to_the_worker_server(tmp_path, world):  # noqa: F811
+    from tensorramp.remote_server import create_remote_app
+    from remote_support import Plane
+    plane = Plane(world.engine, tmp_path, listen=False)
+    console_tls.ensure(tmp_path / "console", "console.internal")
+    running = serve(create_remote_app(world.url, plane.store, plane.authority), pki.server_context(plane.pki / "ca.pem", plane.pki / "server.pem"))
+    try:
+        context = ssl.create_default_context(cafile=str(plane.pki / "ca.pem"))
+        context.load_cert_chain(tmp_path / "console/server.pem")
+        with pytest.raises((ssl.SSLError, ConnectionError, AssertionError)):
+            with context.wrap_socket(socket.create_connection(("127.0.0.1", running.port), timeout=5), server_hostname="127.0.0.1") as stream:
+                stream.sendall(b"POST /worker/heartbeat HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n")
+                assert stream.recv(100).startswith(b"HTTP/1.1 2")
+    finally:
+        running.stop()
+
+
+@pytest.mark.parametrize("kind", ["pickle", "torch"])
+def test_a_checkpoint_that_carries_code_is_refused_without_running_it(tmp_path, kind):
+    """Even one whose hashes are right, as a stolen worker identity could produce it."""
+    import hashlib
+    import torch
+    from tensorramp_ml import checkpoint
+    stream, path = io.BytesIO(), tmp_path / "ran"
+
+    class Runs:
+        def __reduce__(self):
+            return __import__("os").mkdir, (str(path),)
+    if kind == "pickle":
+        pickle.dump({"model": Runs()}, stream)
+    else:
+        torch.save({"model": Runs()}, stream)
+    content = stream.getvalue()
+    pickle.loads(content) if kind == "pickle" else torch.load(io.BytesIO(content), weights_only=False)
+    assert path.exists(), "the payload itself works"
+    path.rmdir()
+    assert "weights_only=True" in open(checkpoint.__file__).read() and hashlib.sha256(content).hexdigest()
+    with pytest.raises(Exception):
+        torch.load(io.BytesIO(content), map_location="cpu", weights_only=True)
+    assert not path.exists()
+
+
+def test_no_program_loads_a_pickle_without_restriction_or_uses_a_shell():
+    from observability_support import ROOT
+    for folder in ("backend/tensorramp", "ml/tensorramp_ml", "scripts"):
+        for path in (ROOT / folder).rglob("*.py"):
+            source = path.read_text()
+            for call in re.findall(r"torch\.load\((?:[^()]|\([^()]*\))*\)", source):
+                assert "weights_only=True" in call, path
+            assert not re.search(r"\bpickle\.loads?\(|shell\s*=\s*True|os\.system\(|(?<![.\w])eval\(|yaml\.load\(", source), path
+            for call in re.findall(r"\.extractall\([^)]*\)", source):
+                assert 'filter="data"' in call, path
+
+
+def test_nothing_in_the_answers_names_a_path_or_address_of_the_machine(two):
+    _, _, _, admin, _, known = two
+    for path in routes("GET"):
+        if path.startswith("/v1/"):
+            body = json.dumps(admin.get(re.sub(r"\{\w+\}", known["job"], path)[4:]).json())
+            assert "file://" not in body and "/Users/" not in body and "postgresql" not in body and "$argon2" not in body, path
+
+
+def test_the_mlflow_client_follows_neither_a_redirect_nor_a_proxy(monkeypatch):
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from tensorramp.tracking import MLflowRESTClient, TrackingError
+    seen = {"tracking": 0, "elsewhere": 0}
+
+    def serving(name, status, location=None):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen[name] += 1
+                self.send_response(status)
+                if location:
+                    self.send_header("Location", location)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *_):
+                pass
+        made = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=made.serve_forever, daemon=True).start()
+        return made
+    elsewhere = serving("elsewhere", 200)
+    address = f"http://127.0.0.1:{elsewhere.server_port}"
+    tracking = serving("tracking", 302, address + "/x")
+    for name in ("http_proxy", "HTTP_PROXY", "all_proxy"):
+        monkeypatch.setenv(name, address)
+    monkeypatch.setenv("no_proxy", "")
+    try:
+        with pytest.raises(TrackingError):
+            MLflowRESTClient(f"http://127.0.0.1:{tracking.server_port}")._request("GET", "runs/get", query={"run_id": "a"})
+        assert seen == {"tracking": 1, "elsewhere": 0}
+    finally:
+        for made in (tracking, elsewhere):
+            made.shutdown()
+            made.server_close()

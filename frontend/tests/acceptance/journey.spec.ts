@@ -29,6 +29,12 @@ const post = (page: Page, route: string, body: unknown, key?: string) => page.ev
   return { status: answer.status, body: await answer.json() };
 }, [route, body, key] as const);
 
+/** From inside the page, so that the address of the console works as it does for a person. */
+const read = (page: Page, route: string) => page.evaluate(async (route) => {
+  const answer = await fetch(`/api/console/v1/${route}`);
+  return { status: answer.status, body: await answer.json() };
+}, route);
+
 async function signIn(page: Page, username: string, password: string) {
   await page.goto(run.web + "/login");
   await page.getByLabel("Name").fill(username);
@@ -117,7 +123,7 @@ test("a LoRA job trains, saves checkpoints and arrives in MLflow", async () => {
 test("the same request twice makes one job", async () => {
   const [tenant, target] = [sql("SELECT id FROM tenant_quotas"), sql("SELECT group_id FROM submission_targets")];
   const body = { workload: "cpu-mlp", tenant_id: tenant, target_id: target, settings: { steps: 20, batch_size: 32 }, seed: 1, checkpoint_every: 10, cpu_millicores: 1000, ram_bytes: 1024 ** 3, priority: 0, max_attempts: 3 };
-  const options = (await (await operator.request.get(run.web + "/api/console/v1/submission")).json()).workloads.find((item: { id: string }) => item.id === "cpu-mlp").settings as Record<string, { default: number }>;
+  const options = (await read(operator, "submission")).body.workloads.find((item: { id: string }) => item.id === "cpu-mlp").settings as Record<string, { default: number }>;
   body.settings = { ...Object.fromEntries(Object.entries(options).map(([name, item]) => [name, item.default])), steps: 20 } as typeof body.settings;
   const key = crypto.randomUUID();
   const answers = await Promise.all([1, 2, 3].map(() => post(operator, "jobs", body, key)));
@@ -204,7 +210,7 @@ test("a revoked person loses access at once", async () => {
   await admin.getByLabel("Applied research").uncheck();
   await admin.getByRole("button", { name: "Save" }).click();
   await expect(admin.getByRole("button", { name: "Save" })).toHaveCount(0);
-  expect((await operator.request.get(`${run.web}/api/console/v1/jobs/${jobs.lora}`)).status()).toBe(404);
+  expect((await read(operator, `jobs/${jobs.lora}`)).status).toBe(404);
   await admin.getByRole("button", { name: `Disable ${person.username}` }).click();
   await admin.getByRole("dialog").getByRole("button", { name: "Disable account" }).click();
   await expect(admin.getByRole("button", { name: `Enable ${person.username}` })).toBeVisible();
