@@ -9,7 +9,7 @@ A worker machine runs training for the control plane over an encrypted connectio
 | Encrypted transport, certificates, credentials, revocation | Locally verified |
 | Separate worker agent, dispatch, training, recovery, reclamation on CPU | Locally verified |
 | Two worker machines | **Simulated**: two agents on one Mac share one Docker daemon |
-| Two real machines, a real network between them | Pending |
+| Two real machines, a real network between them | Prepared, pending approval: `AWS_DISTRIBUTED_PLAN.md` |
 | CUDA, GPU isolation, GPU reclamation | Implemented, **simulated** only; see `CUDA_WORKER.md` |
 
 Code: `backend/tensorramp/` (`pki.py`, `worker_identity.py`, `remote_server.py`, `remote_dispatch.py`, `worker_client.py`, `worker_agent.py`, `remote_admin.py`). Migration 0032. Decision 0034.
@@ -132,7 +132,7 @@ The container has no network, no Docker socket, no credential and no key. It see
 |---|---|---|
 | Workload crashes, agent alive | `failed`; the job is queued again | Free after confirmed removal, 0.18 s measured |
 | Agent stopped normally | `failed` (`agent_stopping`) | Free after confirmed removal |
-| Agent killed and restarted | Expired or `agent_restarted` | The new process finds and removes the old container |
+| Agent killed and restarted | Expired or `agent_restarted` | The new process finds and removes the old container, and then the files of that job |
 | Connection lost | `expired` when the lease ends | Occupied, then **quarantined** after 60 s |
 | Agent returns later | Its old token is refused | Free once it confirms removal |
 | Certificate or credential revoked during work | Expires | The agent stops the container but can no longer prove it: stays quarantined |
@@ -190,9 +190,9 @@ Both helper files are local and ignored by Git. Do not run `test_worker_auth.py`
 
 Measurements: `scripts/measure_remote_worker.py`; results in `BENCHMARKING.md`.
 
-## Before a real second machine or a GPU
+## Before a machine outside a private network, or a GPU
 
 1. Approval for a network address, plus a firewall rule for the worker port only.
 2. A current Python with TLS 1.3 on both sides, and synchronized clocks (certificates allow 60 seconds).
-3. A test of real network loss between two machines.
+3. ~~A test of real network loss between two machines.~~ Done on 2026-12-29: `AWS_DISTRIBUTED_PLAN.md`.
 4. For CUDA: `CUDA_WORKER.md` and, for AWS, `AWS_GPU_VALIDATION_PLAN.md`.

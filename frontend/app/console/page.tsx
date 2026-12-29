@@ -74,7 +74,7 @@ export default function OverviewPage() {
         <Figure label="Ready in queue" value={count(total(data.queue, "ready"))} note={data.queue.length > 1 ? `${count(total(data.queue))} waiting in total` : "eligible for dispatch"} href="/console/scheduler" />
         <Figure label="Usable workers" value={count(machines("physical"))} note={`${count(machines("simulated"))} simulated`} href="/console/workers" />
         <Figure label="Active reservations" value={count(active.reduce((sum, row) => sum + row.reservations, 0))} note={stale ? `${count(stale)} stale, not in use` : `${count(active.reduce((sum, row) => sum + (row.classification === "physical" ? row.gpus : 0), 0))} physical GPUs`} href="/console/workers?view=reservations" />
-        <Figure label="Physical GPU execution" value={data.capacity.gpu_execution === "available" ? "Available" : "Not available"} note={data.capacity.gpu_execution === "available" ? "GPU worker connected" : "waiting for a GPU quota"} href="/console/workers" tone="muted" />
+        <Figure label="Physical GPU execution" value={data.capacity.gpu_execution === "available" ? "Available" : "Not available"} note={data.capacity.gpu_execution === "available" ? "GPU worker connected" : "never run by TensorRamp"} href="/console/workers" tone="muted" />
         <Figure label="Alerts" value={services.data ? (services.data.alerts_available ? count(firing) : "Unknown") : "–"} note={services.data?.alerts_available ? `${services.data.alert_rules} rules evaluated` : "Prometheus not reachable"} href="/console/observability" tone={firing || (services.data && !services.data.alerts_available) ? "warn" : undefined} />
       </section>
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">

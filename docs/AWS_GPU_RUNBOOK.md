@@ -1,5 +1,7 @@
 # First managed GPU session: runbook
 
+> **On hold since 2026-12-29** by decision of the owner (0042): the account stays on the Free plan. Kept complete for a later machine with a GPU.
+
 **Status (2026-12-29 UTC): prepared, NOT approved, not run.** Section 1 passed on a real machine without a GPU (`AWS_CPU_REHEARSAL.md`). Reasons and design: `AWS_GPU_VALIDATION_PLAN.md`. A command marked `$` starts or continues billing.
 
 **Limits:** 4 hours from the first machine, $10 in total, stop and ask at $5. **Expected: about 3¼ hours and $2.10**; the full 4 hours cost $2.60. Running both machines costs $0.65 per hour. Before tax; check prices on the day.

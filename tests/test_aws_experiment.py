@@ -289,7 +289,7 @@ def test_the_session_sends_no_secret_and_stops_at_a_failure(tmp_path, monkeypatc
 
     def run(role, script, **_):
         sent.append((role, script))
-        answers = {" invitation": "-----BEGIN CMS-----", " offer ": "a" * 64, " image ": "sha256:" + "b" * 64}
+        answers = {" invitation": "-----BEGIN CMS-----", " offer ": "a" * 64, " image": "sha256:" + "b" * 64}
         return (0, next((value for key, value in answers.items() if key in script), '{"authority_of_ended_attempt": {"epoch": 1}}'), "")
     monkeypatch.setattr(tool, "run", run)
     monkeypatch.setattr(tool, "load", lambda: {"instances": {"control": {"address": "10.0.0.5"}}})
@@ -299,7 +299,7 @@ def test_the_session_sends_no_secret_and_stops_at_a_failure(tmp_path, monkeypatc
     assert not session.main([]) and "teardown" in capsys.readouterr().out
     script = (tool.ROOT / "deploy/aws/distributed.sh").read_text() + (tool.ROOT / "deploy/aws/platform-rehearsal.sh").read_text()
     for role, text in sent:
-        name, stage = re.match(r"bash /opt/tensorramp/src/deploy/aws/([a-z-]+\.sh) ([a-z]+)", text).groups()
+        name, stage = re.match(r"bash /opt/tensorramp/src/deploy/aws/([a-z-]+\.sh) ([a-z-]+)", text).groups()
         assert re.search(rf"(?m)^(?:\w+ ?\| ?)*{stage}(?: ?\| ?\w+)*\)", script), stage
     order = [text.split()[2] + " " + " ".join(text.split()[3:5]) for _, text in sent]
     assert order.index("stage close") < next(i for i, name in enumerate(order) if name.startswith("offer image"))  # both use the same port
@@ -316,7 +316,7 @@ def test_the_platform_bundle_is_enough_to_install(tmp_path):
     named = set()
     for name in ("scripts/linux_install.sh", "scripts/tensorramp.sh", "scripts/local_platform.py", "scripts/acceptance.py", "deploy/aws/platform-rehearsal.sh", "docker/exporter/Dockerfile"):
         named |= set(re.findall(r"(?<![\w./-])((?:scripts|deploy|docker|observability|backend|frontend)/[\w./-]+\.\w+|compose[\w.]*\.yaml|alembic\.ini)", files[name].decode()))
-    optional = {"scripts/build_llm_cpu_worker.py", "frontend/server/edge.ts"}
+    optional = {"scripts/build_llm_cpu_worker.py", "scripts/demo.py", "frontend/server/edge.ts"}
     assert {name for name in named if (tool.ROOT / name).is_file()} - optional <= set(files), {name for name in named if (tool.ROOT / name).is_file()} - set(files)
     for name, data in files.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)

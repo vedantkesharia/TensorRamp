@@ -10,9 +10,31 @@
 | GPU profile | **Partially completed**: renders and is tested offline; the agent refuses it |
 | GPU pod, device plugin, GPU release on Kubernetes | **Pending**; needs hardware and approval |
 
+## Next local run (proposal of 2026-12-29, NOT approved)
+
+**Goal:** the present charts, for the first time: console over HTTPS, alert receiver, nightly backup, restricted database roles. Then all eight drills again. CPU only, on the Mac, **$0**.
+
+**Downloads: about 270 MB (an estimate); stop above 500 MB.** Only for the console image, which was never built:
+
+| What | Size |
+|---|---|
+| `node:22-bookworm-slim`, ARM64, fixed by SHA-256 `c88745c2…` | 80 MB (read from the registry) |
+| npm packages exactly as in `package-lock.json`, checked by its hashes | about 190 MB (estimate: 75 MB for what is measured locally, the rest for the Linux builds) |
+| kind 0.33.0, Helm 4.3.3, `kindest/node` 1.36.4, Python packages for both other images | **0, still here** from last time |
+
+**Resources:** one control and two further node containers. The chart requests 3.2 GiB and may use at most 7.6 GiB; Docker has 7.7 GiB and 10 CPUs. So **the development monitoring and the demo are stopped for that time** and started again afterwards. Disk about 5 GB, 330 GB are free. Expected 1 to 2 hours, most of it for repairs of what was never installed.
+
+**Steps:** build three images; create the cluster; install; two workers; console through a forward, with login and a job; alert that begins and ends; backup, then restore into an empty namespace volume; the eight drills; `helm uninstall`, install again with the old data; delete.
+
+**Work needed first, no approval needed:** `scripts/kubernetes_local.py` must build and load the console image, create its certificate and account, and get stages for console, alert and backup.
+
+**Cleanup:** `kubernetes_local.py delete --yes` removes the cluster with its data and secrets. Then the built console image and the Node.js image are removed, unless they are to be kept for the AWS session. Tools and evidence stay in the ignored `.local/k8s`. Development database, MLflow and monitoring are not part of the cluster.
+
+**AWS stays separate:** the k3s session of `RELEASE_PLAN.md` needs its own approval after this run.
+
 ## Missing before a GPU pod may run
 
-1. **Physical proof on a plain machine** first (`AWS_GPU_VALIDATION_PLAN.md`, waiting for the GPU quota).
+1. **Physical proof on a plain machine** first (`AWS_GPU_VALIDATION_PLAN.md`, on hold, decision 0042).
 2. **The agent must see the node's processes and GPUs.** The release proof compares driver processes with the workload. In a pod this needs `hostPID` and the driver's tools, which the "restricted" level forbids. It needs its own namespace and decision.
 3. **Name the exact GPU.** The profile allows only nodes with one GPU and compares the UUID. More GPUs need Dynamic Resource Allocation.
 4. **`verify_gpu_isolation` for pods**, and the removal of the refusal in `KubernetesRuntime.create`.

@@ -346,7 +346,7 @@ _EVENT = "SELECT e.id, e.id AS sort_key, e.job_id, e.kind, e.occurred_at, e.deta
 
 def _event(row):
     return {**{key: row[key] for key in ("id", "job_id", "kind", "occurred_at")},
-            "details": public({key: value for key, value in (row["details"] or {}).items() if value is not None})}
+            "details": public({"gpu" if key == "device_id" else key: gpu_label(value) if key == "device_id" else value for key, value in (row["details"] or {}).items() if value is not None})}
 
 
 def events(connection, job_id, limit=JOB_ROWS):

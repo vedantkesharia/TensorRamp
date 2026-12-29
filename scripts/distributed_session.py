@@ -70,6 +70,8 @@ class Session:
     def image(self):
         digest = self.on("control", "offer", "image").splitlines()[-1]
         image = self.on("worker", "image", self.address, digest).splitlines()[-1]
+        if image != self.on("control", "image-id"):
+            raise SystemExit("The image has another ID on the worker machine")
         self.on("worker", "agent", self.address, image)
         return {"image": image}
 

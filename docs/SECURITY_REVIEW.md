@@ -80,14 +80,25 @@ Fixed versions: Python by hash (eight lock files), Node.js by `package-lock.json
 
 **No scan for published vulnerabilities was possible:** none of these tools is installed, and all need the network. **Needs approval:**
 
-| Tool | For | Sends out |
-|---|---|---|
-| `npm audit` (already here) | `frontend/package-lock.json` | Names and versions of packages, to npm |
-| `pip-audit` in its own environment | The Python lock files | Names and versions, to PyPI or OSV |
-| `trivy` (about 50 MB, database about 100 MB) | Images and Helm charts | Nothing; downloads its database |
-| `gitleaks` (about 10 MB) | Whole Git history, as a second opinion | Nothing |
+| Step | Tool | For | Download | Sends out |
+|---|---|---|---|---|
+| 1 | `npm audit` (already here) | `frontend/package-lock.json` | none | Names and versions of packages, to npm |
+| 2 | `pip-audit` in its own folder under `.local` | The Python lock files | about 30 MB | Names and versions, to PyPI |
+| 3 | `gitleaks` | Whole Git history, as a second opinion | about 10 MB | Nothing |
+| 4 | `trivy` | Images, Dockerfiles, Helm charts | about 50 MB, database about 100 MB or more | Nothing |
+
+Sizes are estimates. **Scope:** read only, this folder and the local images; no upload of source, no change of packages without a further decision. Findings are sorted into *reachable*, *not reachable*, *no fix yet*, and every serious one is fixed or explained here.
+
+**Care with `trivy`:** in March 2026 a [malicious version 0.69.4](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23) was spread through its official channels. Use a current version, one file from the release page, with checksum and signature compared before the first start; run it without access to `.env` and `.local`. The same for `gitleaks`. Steps 1 and 2 find most of what matters and do not need either.
 
 Python 3.9 on this Mac no longer gets security updates and has no TLS 1.3. The Linux installation uses 3.12.
+
+## Found after the review (2026-12-29)
+
+| Finding | Consequence | Fixed |
+|---|---|---|
+| The event "admitted" of a GPU job passed the full identifier of the device to the console | People who may see the job could read the identity of the card; the interface promises a shortened label. No real GPU was ever connected | The API now shortens it everywhere; `test_events_name_a_gpu_only_by_its_label` |
+| Files of a job stayed on a worker for ever when its agent had been killed | Training data and checkpoints left behind, disk slowly full | The next agent removes them once every old container is proven gone |
 
 ## Not examined
 

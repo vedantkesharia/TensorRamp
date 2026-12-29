@@ -134,6 +134,11 @@ def build(engine):
          "summary": "The whole platform by the written guide on Ubuntu 24.04 in AWS: training on the CPU, a killed worker, a restart and a hard reset in the middle of a job, backup and restore.",
          "facts": [fact("Whole chain", "151 s", "the second run; the first needed one correction"), fact("Result after an interruption", "equal to the undisturbed job"), fact("Estimated cost", "about $0.13", "by list prices")],
          "limitations": ["Worker and control plane shared one machine", "No GPU"], "source": "docs/AWS_CPU_REHEARSAL.md"},
+        {"id": "aws-distributed", "title": "Control plane and worker on two machines", "scope": "aws_rehearsal", "date": "2026-12-29",
+         "summary": "Two separate machines in AWS, connected by mutual TLS. Agent killed, container killed, network cut for 10 s and for 3 minutes, whole worker machine reset during training.",
+         "facts": [fact("Results after five faults", "equal to the undisturbed job"), fact("Network cut for 3 minutes", "quarantined, released after proof", "a new attempt continued from the last checkpoint"),
+                   fact("Worker machine reset", "continued from step 28 of 40"), fact("Backup restored on the other machine", "480 checkpoint files equal")],
+         "limitations": ["CPU only, a small generated model", "One worker, one sample per fault", "Jobs were submitted by a script, not in a browser"], "source": "docs/AWS_DISTRIBUTED_PLAN.md"},
     ]}
 
 

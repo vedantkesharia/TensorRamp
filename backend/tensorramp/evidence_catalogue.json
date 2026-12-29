@@ -475,6 +475,45 @@
     "No GPU"
    ],
    "source": "docs/AWS_CPU_REHEARSAL.md"
+  },
+  {
+   "id": "aws-distributed",
+   "title": "Control plane and worker on two machines",
+   "scope": "aws_rehearsal",
+   "date": "2026-12-29",
+   "summary": "Two separate machines in AWS, connected by mutual TLS. Agent killed, container killed, network cut for 10 s and for 3 minutes, whole worker machine reset during training.",
+   "facts": [
+    {
+     "label": "Results after five faults",
+     "value": "equal to the undisturbed job",
+     "note": null,
+     "number": null
+    },
+    {
+     "label": "Network cut for 3 minutes",
+     "value": "quarantined, released after proof",
+     "note": "a new attempt continued from the last checkpoint",
+     "number": null
+    },
+    {
+     "label": "Worker machine reset",
+     "value": "continued from step 28 of 40",
+     "note": null,
+     "number": null
+    },
+    {
+     "label": "Backup restored on the other machine",
+     "value": "480 checkpoint files equal",
+     "note": null,
+     "number": null
+    }
+   ],
+   "limitations": [
+    "CPU only, a small generated model",
+    "One worker, one sample per fault",
+    "Jobs were submitted by a script, not in a browser"
+   ],
+   "source": "docs/AWS_DISTRIBUTED_PLAN.md"
   }
  ]
 }

@@ -1,5 +1,7 @@
 # Remaining GPU work
 
+> **On hold since 2026-12-29.** The owner keeps the AWS Free plan, which has no GPU machine (decision 0042). Nothing below is planned for the current scope; it is what remains for managed GPUs. The release goes on without them: `RELEASE_PLAN.md`.
+
 **A plan for review, written 2026-12-27. Nothing here is approved or started.** Every step needs its own approval. **The GPU quota of 4 vCPU in `us-east-2` is active** (checked on 2026-12-29 UTC). **Remaining blocker: the account is on the Free plan,** whose [list of machines](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-free-tier-usage.html) has no GPU. If that stays so: *Fallbacks*, below.
 
 | Step | Depends on | GPU machine time | Expected cost | Hard limit to ask for |

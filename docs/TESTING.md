@@ -1,5 +1,36 @@
 # Testing
 
+## Two real machines in AWS (2026-12-29, 21:22 to 21:41 UTC)
+
+`scripts/distributed_session.py`, 17 stages. **Passed at the first attempt.** Then, on the same machines and by a hand-written script: a hard reset of the worker machine during a job, passed. Results, times and limits: `AWS_DISTRIBUTED_PLAN.md`.
+
+The stage `seen` proved then only that the alert had begun. Its end was read from the receiver's journal by hand; the stage checks it since. **That new check has not run yet.**
+
+REGRESSION_LINES
+
+## Two machines, simulated on one Mac (2026-12-29)
+
+`scripts/distributed_acceptance.py local`. Real processes, PostgreSQL, mutual TLS and CPU containers; the second machine is a process behind a relay. **Separate runs; the numbers must not be added.**
+
+| Run | Result |
+|---|---|
+| Trial 1 | **Failed through a fault of the drill:** it reacted to files of the job before |
+| Trial 2 | All faults passed; **failed** at the check for leftover files: its agent had started before the fix below was saved |
+| **Trial 3, complete, on the fixed code** | **Passed.** Six jobs of 40 steps with equal losses, evaluation and adapter |
+
+| Fault in trial 3 | Attempts | Seen |
+|---|---|---|
+| Agent killed after step 6 | `agent_restarted`, `succeeded` | Second attempt began at step 8 |
+| Container killed after step 6 | `workload_failed`, `succeeded` | The same |
+| 10 s without network | `succeeded` | One attempt, no loss |
+| 180 s without network | `lease_expired`, `succeeded` | Quarantine; the alert `TensorRampRemoteAgentSilent` fired; released after proof; second attempt from step 8 |
+
+Late renewal, checkpoint and result were refused (404). Restore: 480 checkpoint files, six tables and MLflow equal.
+
+**Fault found:** after a killed agent the files of its job stayed on the worker. The extended test `test_agent_crash_restart_and_control_plane_restart` failed before the fix and passes since.
+
+**Full regression:** a first run **failed** in 4 of 1,004 tests: two showed a real fault (the full GPU identifier in console events, fixed), one was a race with tests running beside it (the comparison now repeats), one needed the new evidence record. **Then one complete run on the corrected code: 1,001 passed, 0 failed, 4 skipped** (live drill stack not running), 17 parallel parts, `full-20261229T205915`. The browser suite passed 96 of 96, before the last correction of the console API.
+
 ## Rehearsal on a real Linux machine (2026-12-29 UTC)
 
 One Ubuntu 24.04 machine in AWS without a GPU. Results, faults and limits: `AWS_CPU_REHEARSAL.md`. The application (`backend/`, `ml/`, `frontend/`, migrations) did not change, so the full regression of 2026-12-28 was not repeated.

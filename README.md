@@ -29,7 +29,7 @@ flowchart LR
   prometheus --> receiver[Alert receiver] -- SMTP, optional --> operator([Operator])
 ```
 
-PostgreSQL decides. MLflow, Prometheus and the console only show; if they fail, jobs go on. More: [ARCHITECTURE.md](docs/ARCHITECTURE.md) and 41 [decision records](docs/decisions).
+PostgreSQL decides. MLflow, Prometheus and the console only show; if they fail, jobs go on. More: [ARCHITECTURE.md](docs/ARCHITECTURE.md) and 42 [decision records](docs/decisions).
 
 ## Scheduling and resources
 
@@ -135,6 +135,7 @@ It installs, sets up HTTPS, enrolls a worker over mutual TLS, trains a small LoR
 | Scheduling, fencing, recovery, checkpoints, remote workers, console, backup | **Locally verified:** real processes, PostgreSQL and CPU containers on one Mac |
 | Helm charts with CPU pods, lost node, preemption | **Locally verified** on a local cluster on 2026-12-27; later changes are rendered only |
 | Installation on an empty Linux machine, restart and hard reset during a job | **Verified** on one Ubuntu 24.04 machine in AWS on 2026-12-29: [AWS_CPU_REHEARSAL.md](docs/AWS_CPU_REHEARSAL.md) |
+| Control plane and worker on two machines: five faults, a 3-minute network loss, a machine reset, restore | **Verified** on two AWS machines on 2026-12-29, CPU only: [AWS_DISTRIBUTED_PLAN.md](docs/AWS_DISTRIBUTED_PLAN.md) |
 | Control plane for the GPU session on AWS | Verified there too, without a GPU |
 | Reservation, isolation and release of GPUs | **Simulated** |
 | LoRA, QLoRA, vLLM, FP16 recovery on a T4 | **GPU-verified by hand**, not managed by TensorRamp |
@@ -143,8 +144,8 @@ The complete list: [PROJECT_ACCEPTANCE.md](docs/PROJECT_ACCEPTANCE.md).
 
 ## Limits
 
-- **No managed GPU job yet.** Pretrained LoRA, QLoRA and vLLM serving are not available as managed jobs. Next steps, cost and fallbacks: [GPU_ROADMAP.md](docs/GPU_ROADMAP.md).
-- Worker, HTTPS and restore were never tried between two machines.
+- **No managed GPU job yet.** Pretrained LoRA, QLoRA and vLLM serving are not available as managed jobs. No machine with a GPU is available to the project, so this stays open: [RELEASE_PLAN.md](docs/RELEASE_PLAN.md), [GPU_ROADMAP.md](docs/GPU_ROADMAP.md).
+- Control plane and worker ran on two machines once, with one worker and one sample per fault: [AWS_DISTRIBUTED_PLAN.md](docs/AWS_DISTRIBUTED_PLAN.md).
 - No independent security review, and no scan for known vulnerabilities. **Do not put it on the internet.**
 - One organization, one PostgreSQL without a standby, no second factor. Containers share the kernel, so run only images you trust.
 - Benchmarks are single pilots on one GPU type, not general statements.

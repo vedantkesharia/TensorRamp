@@ -199,5 +199,14 @@ playwright-report/
 blob-report/
 /screenshots/
 /frontend/screenshots/
+
+# Recordings of the demonstration and their raw material. A finished video is published elsewhere, not in Git.
+/recordings/
+*.mov
+*.mp4
+*.m4a
+*.wav
+*.webm
+*.mkv
 .playwright/
 observability/prometheus/targets/worker-server-platform.json

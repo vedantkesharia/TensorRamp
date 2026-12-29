@@ -116,7 +116,7 @@ function Frame({ children }: { children: ReactNode }) {
                 </Dialog.Content>
               </Dialog.Portal>
             </Dialog.Root>
-            <span className="flex min-w-0 items-center gap-2"><span className="hidden text-faint sm:inline">Environment</span><span className={cn("truncate font-medium", fixtures && "text-warn")}>{system.data ? (({ "test-fixtures": "Test fixtures", acceptance: "Acceptance test" } as Record<string, string>)[system.data.environment] ?? "Local development") : "Unknown"}</span></span>
+            <span className="flex min-w-0 items-center gap-2"><span className="hidden text-faint sm:inline">Environment</span><span className={cn("truncate font-medium", fixtures && "text-warn")}>{system.data ? (({ "test-fixtures": "Test fixtures", acceptance: "Acceptance test", demo: "Demonstration", restored: "Restored copy" } as Record<string, string>)[system.data.environment] ?? "Local development") : "Unknown"}</span></span>
             <span className="ml-auto" />{!account.must_change_password && <Connection />}<ThemeToggle /><AccountControls />
           </header>
           {fixtures && <aside aria-label="Environment"><p role="note" className="border-b border-line-strong bg-sunken px-4 py-2 text-[0.8125rem] sm:px-6"><strong className="font-semibold">Test data.</strong> {system.data!.environment_note}</p></aside>}

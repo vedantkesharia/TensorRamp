@@ -287,8 +287,19 @@ def test_imported_and_managed_jobs_do_not_mix(registry):
         assert {row["origin"] for row in ok(registry, f"jobs?origin={origin}&limit=50")["items"]} <= {origin}
     for row in ok(registry, "jobs?origin=imported&limit=50")["items"]:
         assert row["status"] == "imported" and row["attempts"] == 0
-    counts = {row["key"]: row["count"] for row in ok(registry, "overview")["jobs"]}
-    assert counts.get("queued", 0) == ok(registry, "jobs?status=queued")["total"] or ok(registry, "jobs?status=queued")["total_is_minimum"]
+    def agree():  # other tests may add a job to the same database between the two questions
+        counts, listed = {row["key"]: row["count"] for row in ok(registry, "overview")["jobs"]}, ok(registry, "jobs?status=queued")
+        return counts.get("queued", 0) == listed["total"] or listed["total_is_minimum"]
+    assert any(agree() for _ in range(8))
+
+
+def test_events_name_a_gpu_only_by_its_label():
+    from datetime import datetime, timezone
+    from tensorramp import console_queries
+    device = "GPU-60e6f43a-d1a3-4a77-9c53-e4eb89c48076"
+    row = {"id": 1, "sort_key": 1, "job_id": "a", "kind": "resource_admitted", "occurred_at": datetime.now(timezone.utc), "details": {"device_id": device, "vram_bytes": 4}}
+    found = console_queries._event(row)
+    assert found["details"] == {"gpu": console_queries.gpu_label(device), "vram_bytes": 4} and not PRIVATE.search(json.dumps(found["details"]))
 
 
 # Files that belong together
@@ -306,7 +317,7 @@ def test_evidence_is_labelled_and_makes_no_physical_gpu_claim():
     assert not PRIVATE.search(json.dumps(data))
     for record in data["records"]:
         assert record["scope"] in data["scopes"] and record["limitations"] and (ROOT / record["source"]).is_file(), record["id"]
-    assert {record["id"] for record in data["records"] if record["scope"] == "manual_gpu"} == {"vllm-lora", "lora-qlora"}
+    assert {record["id"] for record in data["records"] if record["scope"] == "manual_gpu"} == {"vllm-lora", "lora-qlora", "cuda-resume"}
 
 
 def test_the_recorded_recovery_equals_the_drill_file():

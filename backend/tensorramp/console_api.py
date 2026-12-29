@@ -50,6 +50,7 @@ DASHBOARDS = Path(__file__).resolve().parents[2] / "observability/grafana/dashbo
 ENVIRONMENTS = {
     "development": "Development registry on this machine. It holds manual experiments and no continuous workload.",
     "acceptance": "Isolated trial installation on this machine. It is removed after the acceptance run.",
+    "demo": "Demonstration platform, apart from daily use. Managed jobs here are real and use the CPU; the Kaggle results were made by hand.",
     "restored": "Restored from a backup, next to the original platform. Its data ends at the time of the backup.",
     "kubernetes": "Control plane in a Kubernetes cluster.",
     "test-fixtures": "Test database. Its jobs, workers and tenants were created by automated tests. Nothing here is a real workload.",

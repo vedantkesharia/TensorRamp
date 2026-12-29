@@ -4,8 +4,8 @@ import { axis, Hover, Legend, type Series } from "./frame";
 
 export type Point = Record<string, number | null>;
 
-export function Lines({ label, data, series, x = "step", unit, format, marks = [], height = 260 }: {
-  label: string; data: Point[]; series: Series[]; x?: string; unit: string; format: (value: number) => string; marks?: { x: number; label: string }[]; height?: number;
+export function Lines({ label, data, series, x = "step", unit, format, marks = [], height = 260, fitted = false }: {
+  label: string; data: Point[]; series: Series[]; x?: string; unit: string; format: (value: number) => string; marks?: { x: number; label: string }[]; height?: number; fitted?: boolean;
 }) {
   const dots = data.length <= 16;
   return (
@@ -16,7 +16,7 @@ export function Lines({ label, data, series, x = "step", unit, format, marks = [
           <CartesianGrid vertical={false} stroke="var(--line)" />
           <XAxis dataKey={x} type="number" domain={["dataMin", "dataMax"]} allowDecimals={false} tickCount={dots ? data.length : 7} {...axis}
             label={{ value: "Optimizer step", position: "insideBottom", offset: -10, fill: "var(--faint)", fontSize: 11 }} />
-          <YAxis width={44} tickFormatter={(value: number) => (value === 0 ? "0" : format(value))} domain={[0, "auto"]} {...axis} axisLine={false} />
+          <YAxis width={44} tickFormatter={(value: number) => (value === 0 ? "0" : format(value))} domain={fitted ? ["auto", "auto"] : [0, "auto"]} {...axis} axisLine={false} />
           {marks.map((mark) => <ReferenceLine key={mark.x} x={mark.x} stroke="var(--faint)" strokeDasharray="3 3" label={{ value: mark.label, position: "top", fill: "var(--soft)", fontSize: 11 }} />)}
           <Tooltip cursor={{ stroke: "var(--line-strong)" }} isAnimationActive={false} content={({ active, payload, label: at }) => active && payload?.length ? (
             <Hover title={`Step ${at}`} rows={payload.map((row) => ({ name: String(row.name), value: format(Number(row.value)), color: row.color }))} />) : null} />

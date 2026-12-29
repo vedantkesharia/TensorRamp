@@ -1,5 +1,27 @@
 # Architecture
 
+## Two machines (verified on two AWS machines, 2026-12-29; CPU only)
+
+```mermaid
+flowchart LR
+  subgraph control [Control machine, private address]
+    edge[HTTPS console 3443]
+    server[Worker server 9443<br/>enrollment 9444, closed after joining]
+    db[(PostgreSQL)] --- server
+    store[(Checkpoints)] --- server
+    watch[MLflow, Prometheus, Grafana<br/>this machine only]
+  end
+  subgraph worker [Worker machine, no open port]
+    agent[Agent: own key and credential] --> job[Training container<br/>no network]
+  end
+  agent -- mutual TLS, always opened from here --> server
+  worker -. HTTPS .-> edge
+```
+
+If the connection breaks, the agent ends its container before the lease is over. The control plane then waits for proof and keeps the capacity in quarantine until the worker is back. Measured: `AWS_DISTRIBUTED_PLAN.md`.
+
+**Environments of one installation:** `development` (daily use), `acceptance` (tests), `restored` (a backup beside the original) and `demo` (recordings, `scripts/demo.py`). Each has its own database, ports, files, accounts and monitoring.
+
 ## Operation on one machine (migration 0035, 2026-12-27; local)
 
 ```

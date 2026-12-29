@@ -53,7 +53,10 @@ ENVIRONMENTS = {
                    "tracking": ".local/platform/acceptance/mlflow", "compose": False},
     # the empty place into which a backup is restored to look at it, or to take over
     "restored": {"database": "tensorramp_restored", "api": 8030, "web": 3130, "mlflow": 5130, "prometheus": 9130, "grafana": 3000, "alerts": 9135, "workers": 9643, "enrollment": 9644, "worker_metrics": 9665,
-                 "tracking": ".local/platform/restored/mlflow", "compose": False}}
+                 "tracking": ".local/platform/restored/mlflow", "compose": False},
+    # for demonstrations and recordings: a copy of the registered experiments, then its own accounts, worker and jobs (scripts/demo.py)
+    "demo": {"database": "tensorramp_demo", "api": 8050, "web": 3150, "mlflow": 5150, "prometheus": 9150, "grafana": 3050, "alerts": 9155, "workers": 9743, "enrollment": 9744, "worker_metrics": 9765,
+             "tracking": ".local/platform/demo/mlflow", "compose": False}}
 
 
 class Problem(Exception):

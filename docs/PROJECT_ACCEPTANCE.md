@@ -16,7 +16,7 @@ State on 2026-12-29 UTC. Each line appears once, under the strongest claim that 
 - [x] Job lifecycle, leases, fencing tokens, retries, cancellation
 - [x] Scheduler: quotas, budget, priorities, fairness, preemption at a checkpoint
 - [x] Checkpoints: atomic, hashed, restored; recovery after killed containers, agents and services
-- [x] Remote workers with mutual TLS, enrollment, rotation, revocation. Both ends on one machine
+- [x] Remote workers with mutual TLS, enrollment, rotation, revocation. Also between two machines in AWS (2026-12-29)
 - [x] Restricted database roles; tenants, accounts, roles and audit trail
 - [x] Console: submit, observe, cancel, quotas, targets, checklist
 - [x] MLflow delivery, repeated without duplicates
@@ -56,6 +56,8 @@ These prove the training and serving code, **not** scheduling, isolation, manage
 
 ## 5. Managed GPU, awaiting verification
 
+**On hold since 2026-12-29: no machine with a GPU is available (decision 0042). Nothing here has passed.** The smaller release list is in `RELEASE_PLAN.md` and does not replace these lines.
+
 | | Capability | Session | Accepted when |
 |---|---|---|---|
 | [ ] | Discovery on a real driver | 1 | `host` report passed, source `nvidia-smi` |
@@ -71,10 +73,14 @@ These prove the training and serving code, **not** scheduling, isolation, manage
 | [ ] | GPU pods on Kubernetes | 3 | `GPU_ROADMAP.md`, D |
 | [ ] | Managed vLLM serving, **optional** | 3 | `GPU_ROADMAP.md`, E |
 
+**On two machines (`AWS_DISTRIBUTED_PLAN.md`):**
+
+- [x] Enrollment, training, five faults, quarantine, monitoring with an alert that began and ended, and restore between two real machines, 2026-12-29. CPU only, one sample per fault
+
 ## 6. Needed before anybody else may use it
 
 - [x] TLS and secure cookies for the console, and a decision against an identity provider for now (0040)
-- [x] A tested restore of a backup. On one machine; a second machine is open
+- [x] A tested restore of a backup, also on a second machine (2026-12-29)
 - [ ] Alerts that reach a person: e-mail is implemented; a real provider needs your settings and approval
 - [x] Installation by the written guide on an empty Linux machine
 - [ ] Independent security review: an internal one is done and does not count here. `REVIEW_PACKAGE.md` is ready for the reviewer

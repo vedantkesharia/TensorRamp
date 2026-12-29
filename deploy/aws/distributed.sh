@@ -4,6 +4,7 @@
 #   control machine
 #     stage NAME [VALUE]        a stage of scripts/distributed_acceptance.py
 #     invitation                reads the worker's certificate, prints the invitation encrypted for it
+#     image-id                  the ID of the training image that was approved here
 #     offer image|backup        packs it, serves it on the closed enrollment port for ten minutes, prints its SHA-256
 #   worker machine
 #     key                       a one-time key; prints its certificate
@@ -32,6 +33,7 @@ invitation)
   tar -C "$HOME_" -c invitation | openssl cms -encrypt -aes256 -binary -outform PEM "$HOME_/worker.pem"
   rm -r "$HOME_/invitation"
   ;;
+image-id) docker image inspect -f '{{.Id}}' tensorramp-cpu-worker:lora-py312 ;;
 offer)
   systemctl stop handover 2>/dev/null || true
   rm -rf "$HAND"
@@ -47,7 +49,7 @@ offer)
   fi
   chmod 644 "$HAND/$2"
   systemd-run --quiet --unit=handover --property=RuntimeMaxSec=600 --property=DynamicUser=yes --property=ProtectHome=tmpfs --property=BindReadOnlyPaths="$HAND:/run/handover" \
-    /usr/bin/python3 -m http.server 9444 --bind "$(hostname -I | cut -d' ' -f1)" --directory /run/handover
+    /usr/bin/python3 -m http.server 9444 --bind "$(ip -4 -o route get 169.254.169.254 | grep -o 'src [0-9.]*' | cut -d' ' -f2)" --directory /run/handover
   sha256sum "$HAND/$2" | cut -d' ' -f1
   ;;
 key)

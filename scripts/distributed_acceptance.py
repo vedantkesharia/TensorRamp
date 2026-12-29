@@ -181,6 +181,13 @@ class Trial:
         fired = self.measured('max_over_time(ALERTS{alertname="TensorRampRemoteAgentSilent",alertstate="firing"}[30m])')
         assert [row["value"][1] for row in connected] == ["1"] and fired, "the silent worker must have raised the alert"
         facts = {"mlflow_runs": results, "connected_agents": 1, "alert_fired_while_silent": fired[0]["metric"]["alertname"]}
+        journal = self.platform.home / "alerts/journal.jsonl"
+        def ended():
+            lines = [line for line in map(json.loads, journal.read_text().splitlines()) if line.get("labels", {}).get("alertname") == "TensorRampRemoteAgentSilent"]
+            return [line["at"] for line in lines] if [line["event"] for line in lines[-2:]] == ["firing", "resolved"] else None
+        wait("the end of the alert in the journal", ended, 300)
+        assert not self.measured('ALERTS{alertname="TensorRampRemoteAgentSilent",alertstate="firing"}')
+        facts["alert_began_and_ended"] = ended()[-2:]
         password = ROOT / ".local/observability/grafana-admin-password"
         if self.platform.config["compose"]:
             import base64
@@ -297,7 +304,10 @@ def local(trial):
         assert not report[name]["failed_checks"], report[name]["failed_checks"]
     probe = subprocess.run([sys.executable, "deploy/aws/probe.py", "stale", "--identity", str(place / "identity"), "--server", relay.url, "--authority", json.dumps(trial.notes["ended"])], cwd=ROOT, env=environment, capture_output=True, text=True, timeout=60)
     show("stale", json.loads(probe.stdout))
-    wait("an empty staging folder on the worker", lambda: not list((place / "staging").iterdir()), 15)
+    until = time.monotonic() + 15
+    while (left := [path.name for path in (place / "staging").iterdir()]) and time.monotonic() < until:
+        time.sleep(0.5)
+    assert not left, ("files of ended jobs are left on the worker", left)
     assert probe.returncode == 0
     show("seen", trial.seen())
     show("backup", trial.backup(place / "handover"))

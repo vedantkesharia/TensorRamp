@@ -204,3 +204,16 @@ def test_remote_workers_are_refused_on_public_addresses(platform, tmp_path, caps
     assert begin("remote-workers", "--close-enrollment") == 1
     assert begin("invite", "--output", str(tmp_path / "invitation")) == 1 and not (tmp_path / "invitation").exists()
     capsys.readouterr()
+
+
+def test_the_demo_shares_nothing_with_the_other_environments():
+    import acceptance
+    import demo
+
+    others = [config for name, config in local_platform.ENVIRONMENTS.items() if name != "demo"]
+    mine = local_platform.ENVIRONMENTS["demo"]
+    ports = {value for value in mine.values() if type(value) is int} | {demo.MONITOR["exporter_port"]}
+    assert len(ports) == 10  # nine services and the exporter
+    assert not ports & {value for config in others for value in config.values() if type(value) is int} and acceptance.EXPORTER_PORT not in ports
+    assert mine["database"] not in {config["database"] for config in others} and mine["tracking"].startswith(".local/platform/demo/")
+    assert demo.MONITOR["role"] != acceptance.ROLE and demo.MONITOR["container"] != acceptance.PROMETHEUS

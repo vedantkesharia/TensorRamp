@@ -85,7 +85,7 @@ export default function JobPage() {
           {result && (
             <Panel title="Result" note={`Written by the attempt with fencing token ${result.fencing_token} at step ${result.checkpoint_step ?? "–"}. ${result.tracking ? result.tracking.state === "delivered" ? `In MLflow since ${utc(result.tracking.delivered_at!)}.` : `Delivery to MLflow: ${result.tracking.state}.` : ""}`}>
               <div className="grid gap-x-8 gap-y-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-                {history.length > 1 ? <Lines label="Training loss by step" unit="Training loss" data={history as Record<string, number>[]} series={[{ key: "loss", name: "Training loss", color: "var(--s1)" }]} format={(value) => decimal(value, 3)}
+                {history.length > 1 ? <Lines fitted label="Training loss by step" unit="Training loss. The axis does not start at zero" data={history as Record<string, number>[]} series={[{ key: "loss", name: "Training loss", color: "var(--s1)" }]} format={(value) => decimal(value, 3)}
                   marks={data.checkpoints.filter((item) => item.step < planned).length <= 8 ? data.checkpoints.filter((item) => item.step < planned).map((item) => ({ x: item.step, label: `saved ${item.step}` })) : []} />
                   : <Facts items={values(result.metrics).slice(0, 12).map(([key, value]) => ({ label: key, value: Number.isFinite(Number(value)) && !Number.isInteger(Number(value)) ? decimal(Number(value), 4) : value }))} />}
                 <div className="space-y-5">

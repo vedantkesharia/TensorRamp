@@ -40,24 +40,24 @@ def exists(platform=PLATFORM):
     return platform.psql(f"SELECT 1 FROM pg_database WHERE datname = '{platform.config['database']}'") == "1"
 
 
-def monitoring():
+def monitoring(platform=PLATFORM, role=ROLE, container=PROMETHEUS, exporter_port=EXPORTER_PORT):
     """An exporter with a restricted role and a Prometheus without a volume, both only for this run."""
-    folder = PLATFORM.home / "monitoring"
-    monitoring_role.create(local_platform.CONTAINER, DATABASE, ROLE, folder)
-    address = (folder / f"{ROLE}-url").read_text().strip().replace(f"@{local_platform.CONTAINER}:5432", "@127.0.0.1:55439")
-    PLATFORM.launch("exporter", [sys.executable, "-m", "tensorramp.exporter", "--port", EXPORTER_PORT], PLATFORM.environment(TENSORRAMP_EXPORTER_DATABASE_URL=address),
-                    check=lambda: local_platform.answers(f"http://127.0.0.1:{EXPORTER_PORT}/metrics"), port=EXPORTER_PORT)
+    folder = platform.home / "monitoring"
+    monitoring_role.create(local_platform.CONTAINER, platform.config["database"], role, folder)
+    address = (folder / f"{role}-url").read_text().strip().replace(f"@{local_platform.CONTAINER}:5432", "@127.0.0.1:55439")
+    platform.launch("exporter", [sys.executable, "-m", "tensorramp.exporter", "--port", exporter_port], platform.environment(TENSORRAMP_EXPORTER_DATABASE_URL=address),
+                    check=lambda: local_platform.answers(f"http://127.0.0.1:{exporter_port}/metrics"), port=exporter_port)
     config = (ROOT / "observability/prometheus/prometheus.yml").read_text()
-    for old, new in (("exporter:9464", f"host.docker.internal:{EXPORTER_PORT}"), ("host.docker.internal:8010", f"host.docker.internal:{PLATFORM.config['api']}"),
-                     ("host.docker.internal:9095", f"host.docker.internal:{PLATFORM.config['alerts']}"), ("environment: development", "environment: acceptance"), ("_interval: 15s", "_interval: 5s"), ("scrape_timeout: 12s", "scrape_timeout: 5s")):
+    for old, new in (("exporter:9464", f"host.docker.internal:{exporter_port}"), ("host.docker.internal:8010", f"host.docker.internal:{platform.config['api']}"),
+                     ("host.docker.internal:9095", f"host.docker.internal:{platform.config['alerts']}"), ("environment: development", f"environment: {platform.name}"), ("_interval: 15s", "_interval: 5s"), ("scrape_timeout: 12s", "scrape_timeout: 5s")):
         assert old in config, old
         config = config.replace(old, new)
     linux = sys.platform == "linux"  # there Prometheus uses the network of the host, as in compose.observability.linux.yaml
     if linux:
-        config = config.replace("host.docker.internal:", "127.0.0.1:").replace("localhost:9090", f"localhost:{PLATFORM.config['prometheus']}")
+        config = config.replace("host.docker.internal:", "127.0.0.1:").replace("localhost:9090", f"localhost:{platform.config['prometheus']}")
     (folder / "targets").mkdir(mode=0o755)
-    (folder / "targets/worker-server.json").write_text(json.dumps([{"targets": [f"{'127.0.0.1' if linux else 'host.docker.internal'}:{PLATFORM.config['worker_metrics']}"],
-                                                                    "labels": {"environment": "acceptance"}}] if PLATFORM.remote() else []))
+    (folder / "targets/worker-server.json").write_text(json.dumps([{"targets": [f"{'127.0.0.1' if linux else 'host.docker.internal'}:{platform.config['worker_metrics']}"],
+                                                                    "labels": {"environment": platform.name}}] if platform.remote() else []))
     (folder / "targets").chmod(0o755)
     (folder / "targets/worker-server.json").chmod(0o644)
     (folder / "prometheus.yml").write_text(config)
@@ -65,27 +65,28 @@ def monitoring():
     folder.chmod(0o711)
     compose = (ROOT / "compose.observability.yaml").read_text()
     image = next(line.split("image:")[1].strip() for line in compose.splitlines() if "image: prom/prometheus" in line)
-    local_platform.run("docker", "run", "-d", "--rm", "--pull=never", "--name", PROMETHEUS, "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--tmpfs", "/prometheus:mode=1777",
-                       *(["--network=host"] if linux else ["-p", f"127.0.0.1:{PLATFORM.config['prometheus']}:9090"]), "-v", f"{folder}/targets:/etc/prometheus/targets:ro", "-v", f"{folder}/prometheus.yml:/etc/prometheus/prometheus.yml:ro",
+    local_platform.run("docker", "run", "-d", "--rm", "--pull=never", "--name", container, "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--tmpfs", "/prometheus:mode=1777",
+                       *(["--network=host"] if linux else ["-p", f"127.0.0.1:{platform.config['prometheus']}:9090"]), "-v", f"{folder}/targets:/etc/prometheus/targets:ro", "-v", f"{folder}/prometheus.yml:/etc/prometheus/prometheus.yml:ro",
                        "-v", f"{ROOT}/observability/prometheus/rules.yml:/etc/prometheus/rules.yml:ro", image,
-                       *(["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", f"--web.listen-address=127.0.0.1:{PLATFORM.config['prometheus']}"] if linux else []))
+                       *(["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", f"--web.listen-address=127.0.0.1:{platform.config['prometheus']}"] if linux else []))
 
 
-def discard(platform=PLATFORM):
+def discard(platform=PLATFORM, role=ROLE, containers=(PROMETHEUS,)):
     """Removes the database, roles, container and folder of this environment. All of them exist only for a trial."""
-    assert platform.name in ("acceptance", "restored")
+    assert platform.name in ("acceptance", "restored", "demo")
+    monitored = platform.name != "restored"
     database = platform.config["database"]
     for name in ("agent", *local_platform.SERVICES, "exporter"):
         platform.end(name)
-    if platform is PLATFORM:
-        subprocess.run(["docker", "stop", PROMETHEUS], capture_output=True)
+    if monitored:
+        subprocess.run(["docker", "stop", *containers], capture_output=True)
     if exists(platform):
         left = platform.psql("SELECT coalesce(string_agg(container_id, ' '), '') FROM resource_reservations WHERE state <> 'released' AND container_id IS NOT NULL", database).split()
         for container in left:
             subprocess.run(["docker", "rm", "-f", container], capture_output=True)
         platform.owner("tensorramp.database_roles", "remove")
-        if platform is PLATFORM and platform.psql(f"SELECT 1 FROM pg_roles WHERE rolname = '{ROLE}'") == "1":
-            monitoring_role.remove(local_platform.CONTAINER, database, ROLE, platform.home / "monitoring", False)
+        if monitored and platform.psql(f"SELECT 1 FROM pg_roles WHERE rolname = '{role}'") == "1":
+            monitoring_role.remove(local_platform.CONTAINER, database, role, platform.home / "monitoring", False)
         platform.psql(f"DROP DATABASE {database}")
     if platform.home.exists():
         shutil.rmtree(platform.home)

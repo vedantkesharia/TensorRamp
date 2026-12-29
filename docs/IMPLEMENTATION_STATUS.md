@@ -2,6 +2,37 @@
 
 **Full list by strength of evidence:** `PROJECT_ACCEPTANCE.md`.
 
+## Control plane and worker on two machines (2026-12-29; no migration)
+
+Two CPU machines in AWS, 19 minutes, about $0.07, removed afterwards. **No GPU.** Details: `AWS_DISTRIBUTED_PLAN.md`.
+
+| Capability | Status |
+|---|---|
+| Enrollment, mutual TLS, HTTPS console, quota, scheduling, CPU LoRA, checkpoints between two machines | **Verified on those machines** |
+| Agent killed, container killed, 10 s and 180 s without network, reset of the whole worker machine | **Verified on those machines**, one sample each; every result equal to the undisturbed job |
+| Quarantine, release only after proof, late messages refused | **Verified on those machines** |
+| MLflow without duplicates, alert that began and ended, Grafana | **Verified on those machines** |
+| Backup restored on the other machine | **Verified on those machines** |
+| Schedule in AWS and timers that end a machine | Created and active, also after the reset. They never had to act |
+| Environment `demo` for recordings (`scripts/demo.py`) | Implemented; **locally verified** with a real job, a killed container, MLflow, Prometheus and Grafana |
+| Charts of today on a cluster | **Pending approval** |
+
+## Release without a managed GPU; two machines prepared (2026-12-29; no migration)
+
+*State before the section above.*
+
+**No AWS resource, no GPU, $0.** Decision 0042, `RELEASE_PLAN.md`.
+
+| Capability | Status |
+|---|---|
+| AWS session with a control plane and a separate worker (`AWS_DISTRIBUTED_PLAN.md`) | Tool and drills implemented; **simulated**: the tool against a stand-in for AWS, the drills on one Mac with a relay as network. The script for the Linux machines was checked for syntax only. **Pending approval** |
+| Fault drills between control plane and worker: killed agent, killed container, 10 s and 180 s without network, late messages, alert, restore | **Locally verified** with real processes and CPU containers, second machine simulated |
+| Files of a job whose agent was killed | Fault found by these drills: they stayed on the worker for ever. Fixed, with a test |
+| Full identifier of a GPU in the events of the console | Fault found by the regression. Fixed, with a test |
+| A schedule in AWS that ends each machine from outside | Implemented; tested against the stand-in only |
+| Console and landing page: no managed GPU job, Kaggle runs marked as run by hand | Implemented |
+| Managed GPU execution | **Pending, on hold**; code unchanged |
+
 ## A real Linux machine (2026-12-29 UTC; no change to the application)
 
 One empty Ubuntu 24.04 machine in AWS, removed afterwards; about $0.13. **No GPU, no second machine.** Details: `AWS_CPU_REHEARSAL.md`.
@@ -68,7 +99,7 @@ One empty Ubuntu 24.04 machine in AWS, removed afterwards; about $0.13. **No GPU
 | Database roles on a new PostgreSQL server | Implemented; **locally verified** |
 | Simulated GPU job with crash and foreign process, server under the scheduler role | **Simulated**; no statement refused |
 | Repeated MLflow delivery | **Locally verified** on a copy: 19 records again, no change (`MLFLOW_PROVENANCE.md`) |
-| The GPU session itself | **Pending**: GPU quota, paid account plan, approval |
+| The GPU session itself | **Pending, on hold**: the owner keeps the Free plan (0042) |
 
 ## Operational hardening and daily use (2026-12-27; migration 0035)
 
