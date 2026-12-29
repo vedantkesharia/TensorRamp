@@ -70,18 +70,16 @@ Afterwards every table is compared with the manifest and every registered file w
 
 ## In a cluster
 
-`backup.enabled` in the chart starts a job every night: `pg_dump`, then the checkpoint store, both with SHA-256, on their own volume; the last seven are kept. A failed run is never shown as a backup. **The script was tested with a restore in a PostgreSQL container; the job itself never ran in a cluster.**
+`backup.enabled` in the chart starts a job every night: `pg_dump`, then the checkpoint store, both with SHA-256, on their own volume; the last seven are kept. A failed run is never shown as a backup. The drill `disaster` runs this job, deletes the volumes of database and checkpoints, installs again and restores.
 
-**Not encrypted, and in the same cluster:** copy the backups out and encrypt them. MLflow, passwords and authorities are not included. To restore, into an **empty** installation with API, worker server and publisher scaled to 0:
+**Not encrypted, and in the same cluster:** copy the backups out and encrypt them. MLflow, passwords and authorities are not included; in the drill they survived on their own volume and in the private folder.
 
 ```sh
-sha256sum -c SHA256SUMS
-pg_restore --no-owner --exit-on-error -d tensorramp database.dump
-tar -C /data -xf store.tar
+kubectl -n tensorramp-control create job backup-now --from=cronjob/backup         # one backup now; its log names it
+python scripts/kubernetes_local.py restore --name 20261229T224023Z               # into a newly installed, empty release
 ```
 
-Then revoke the old workers or enroll them again before the services start.
-
+`restore` stops API, worker server, publisher, console and exporter, runs `files/restore.sh` of the chart in the pod of the backup job, and starts them again. It checks the hashes and **refuses when a job or a checkpoint file exists**. Afterwards all sessions are over and all workers are revoked: sign in again, enroll workers again. Restored targets of old workers stay in the list without a worker.
 ## Measured
 
 | | Development data | Drill: running platform with jobs |

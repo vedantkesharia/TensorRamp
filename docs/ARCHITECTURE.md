@@ -62,7 +62,33 @@ Decision 0040.
 
 The browser talks only to the Next.js server on `127.0.0.1:3100`. Its gateway forwards `GET` for a fixed list of sections to `tensorramp.console_api` on `127.0.0.1:8010`, without cookies or headers. That process has only `GET` routes and read-only PostgreSQL sessions. It checks Prometheus, Grafana and MLflow on loopback and never passes on a login. The job API with `POST /jobs` is a different process and cannot be reached through the frontend. The landing page is built from `evidence_catalogue.json` and needs no database. See `FRONTEND.md` and decision 0037.
 
-## Kubernetes deployment (2026-12-27; local, CPU only)
+## Kubernetes deployment (2026-12-27, extended 2026-12-29; local, CPU only)
+
+```mermaid
+flowchart LR
+  person([Browser]) -- HTTPS --> console
+  subgraph c [Namespace tensorramp-control]
+    console[Console: edge, web, API] --> db[(PostgreSQL)]
+    server[Worker server] --> db
+    server --- store[(Checkpoint volume)]
+    mlflow[MLflow and publisher] --> db
+    backup[Nightly backup job] -. reads .-> db & store
+    backup --> copies[(Backup volume)]
+  end
+  subgraph w [Namespace tensorramp-workers, one agent per node]
+    agent1[Agent, node one] --> pod1[Training pod<br/>no network]
+    agent2[Agent, node two] --> pod2[Training pod<br/>no network]
+  end
+  subgraph m [Namespace tensorramp-monitoring]
+    exporter[Exporter] --> prometheus[Prometheus] --> grafana[Grafana]
+    prometheus --> alerts[Alert receiver]
+  end
+  agent1 & agent2 -- mutual TLS --> server
+  exporter --> db
+  alerts -. SMTP, optional .-> operator([Operator])
+```
+
+Every way that is not drawn is closed by network rules. Each service uses its own restricted database account.
 
 Two Helm charts. `tensorramp` holds PostgreSQL, API, worker server, checkpoint volume, MLflow, Prometheus and Grafana in two namespaces, plus the rules of a third namespace for workers. `tensorramp-worker` holds one agent for one node.
 

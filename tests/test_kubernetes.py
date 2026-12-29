@@ -390,6 +390,16 @@ def test_secrets_are_only_named_and_the_authority_key_has_one_reader():
 
 
 @needs_helm
+def test_every_volume_is_bound_from_the_start_and_backups_have_one_reader():
+    """A claim that only a nightly job uses stays pending until the first night, and `helm upgrade --wait` fails."""
+    items = render("tensorramp", *API, *CONSOLE)
+    lasting = [i["spec"]["template"]["spec"] for i in items if i["kind"] in ("Deployment", "StatefulSet")]
+    used = {v["persistentVolumeClaim"]["claimName"] for pod in lasting for v in pod.get("volumes", []) if "persistentVolumeClaim" in v}
+    assert used >= {i["metadata"]["name"] for i in items if i["kind"] == "PersistentVolumeClaim"}
+    assert not [m for pod in lasting for c in pod["containers"] + pod.get("initContainers", []) for m in c.get("volumeMounts", []) if m["name"] == "backups"]
+
+
+@needs_helm
 def test_network_starts_closed_and_agents_have_few_rights():
     items = render("tensorramp", *API)
     policies = [i for i in items if i["kind"] == "NetworkPolicy"]

@@ -7,14 +7,26 @@
     python scripts/kubernetes_drills.py lost-node   frozen node: quarantine, forced deletion proves nothing, release
     python scripts/kubernetes_drills.py reinstall   release removed and installed again with its data
     python scripts/kubernetes_drills.py timings     eight short jobs
+    python scripts/kubernetes_drills.py console     a person in Chrome, over HTTPS: quota, approval, job, lost pod, recovery
+    python scripts/kubernetes_drills.py alerts      an alert begins and ends; both arrive by e-mail at a test server in the cluster
+    python scripts/kubernetes_drills.py disaster    backup, loss of database and checkpoints, new installation, restore
+    python scripts/kubernetes_drills.py client      the way through the console by a program over HTTPS, where no browser is
+    python scripts/kubernetes_drills.py partition   k3s: lost-node with a real network cut between two machines
+    python scripts/kubernetes_drills.py reset       k3s: the second machine loses power (deploy/aws/kubernetes.sh reset on that machine)
     python scripts/kubernetes_drills.py outside     Prometheus, Grafana, MLflow, API and audit of what is left
 
 Run `kubernetes_local.py install` and `worker` for "one" (node control) and "two" (node second) first.
 """
+import base64
 import contextlib
+import hashlib
+import http.client
 import json
+import os
 import re
+import secrets
 import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -24,7 +36,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 import kubernetes_local as local
-from kubernetes_local import CONTROL, MONITORING, NODES, PRIVATE, ROOT, WORKERS, kubectl, server
+from kubernetes_local import CONTROL, MONITORING, NODES, PRIVATE, ROOT, WORKERS, forward, kubectl, server
 
 sys.path[:0] = [str(ROOT / part) for part in ("backend", "ml", "deploy/aws")]
 import control  # noqa: E402  measurements shared with the AWS experiment
@@ -33,32 +45,21 @@ EVIDENCE = local.LOCAL / "evidence"
 TRAINING_LABEL = "app.kubernetes.io/component=training"
 
 
-@contextlib.contextmanager
-def forward(namespace, target, port):
-    """`kubectl port-forward` to one port, on a free loopback port of this machine."""
-    process = subprocess.Popen(["kubectl", "--context", local.CONTEXT, "-n", namespace, "port-forward", "--address", "127.0.0.1", target, f":{port}"],
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=local.ENV)
-    try:
-        line = process.stdout.readline()
-        found = re.search(r"127\.0\.0\.1:(\d+)", line)
-        if not found:
-            raise SystemExit(f"No connection to {target}: {line.strip()}")
-        yield int(found.group(1))
-    finally:
-        process.terminate()
-        process.wait(timeout=10)
-
-
 class Site:
     """The deployment as an operator sees it: the database, the API and kubectl."""
 
-    def __init__(self):
+    @classmethod
+    def bare(cls):
+        """Before any agent is there."""
+        return cls(workers=False)
+
+    def __init__(self, workers=True):
         from sqlalchemy import create_engine
         self.stack = contextlib.ExitStack()
         self.connect()
         self.engine_for = lambda: create_engine(self.url, pool_pre_ping=True)
         self.engine = self.engine_for()
-        self.workers = {name: row for name, row in self._workers()}
+        self.workers = {name: row for name, row in self._workers()} if workers else {}
         self.began = self.one("SELECT now() AS t")["t"]
 
     def connect(self):
@@ -281,7 +282,6 @@ def recovery(checks):
            and [a["worker_id"] for a in attempts] == [site.workers["one"]["worker_id"], site.workers["two"]["worker_id"]],
            {"accepted_checkpoint_step": accepted["step"], "deleted_to_released": round((released - killed).total_seconds(), 2),
             "deleted_to_result": round((result["created_at"] - killed).total_seconds(), 2), **site.timeline(job)})
-    import os
     os.environ["TENSORRAMP_DATABASE_URL"] = site.url
     same = control.compare(reference, job)
     expect(checks, "equal_to_uninterrupted", same["same_manifest"] and same["same_data_order"] and same["largest_loss_difference"] == 0
@@ -352,6 +352,93 @@ def preemption(checks):
     pause("two", NODES["second"], 0)
 
 
+def traffic(change):
+    """k3s: drops everything from and to the second machine, on this one."""
+    address = kubectl("get", "node", NODES["second"], "-o", "jsonpath={.status.addresses[?(@.type=='InternalIP')].address}").stdout
+    for chain, side in (("INPUT", "-s"), ("OUTPUT", "-d"), ("FORWARD", "-s"), ("FORWARD", "-d")):
+        local.run("iptables", "-w", change, chain, side, address, "-j", "DROP", check=change == "-I")
+
+
+def cut():
+    traffic("-I") if local.K3S else local.run("docker", "pause", NODES["second"])
+
+
+def mend():
+    traffic("-D") if local.K3S else local.run("docker", "unpause", NODES["second"])
+
+
+def reset(checks):
+    """The machine is reset by somebody else, about 10 s after the training pod started. Nobody helps afterwards."""
+    site = Site()
+    manifest = llm_manifest()
+    reference = site.submit(manifest, "one")
+    site.finished(reference)
+    boot = lambda: kubectl("get", "node", NODES["second"], "-o", "jsonpath={.status.nodeInfo.bootID}").stdout
+    before = boot()
+    pause("two", NODES["second"], 7.0)
+    job = site.submit(manifest, "two")
+    site.wait(lambda: site.checkpoint(job, 1), "first checkpoint")
+    site.wait(lambda: site.attempts(job)[0]["state"] in ("failed", "expired"), "end of the first attempt", 240)
+    site.finished(job, 300)
+    attempts = site.attempts(job)
+    expect(checks, "machine_really_restarted", boot() != before)
+    expect(checks, "recovered_by_itself", [a["state"] for a in attempts][1:] == ["succeeded"] and attempts[0]["state"] != "succeeded", site.timeline(job))
+    os.environ["TENSORRAMP_DATABASE_URL"] = site.url
+    same = control.compare(reference, job)
+    expect(checks, "equal_to_uninterrupted", same["same_manifest"] and same["largest_loss_difference"] == 0 and all(same["adapter_identical_by_step"].values()) and same["resumed_from_step"] >= 1, same)
+    pause("two", NODES["second"], 0)
+
+
+class Client:
+    """The console over HTTPS as a program uses it. The certificate must be valid for the name; not a browser."""
+
+    def __init__(self, port):
+        self.port, self.cookie, self.token = port, "", ""
+        self.context = ssl.create_default_context(cafile=str(PRIVATE / "console/ca.pem"))
+
+    def ask(self, method, path, body=None, **headers):
+        connection = http.client.HTTPSConnection(local.CONSOLE, 3443, timeout=30)
+        connection.sock = self.context.wrap_socket(socket.create_connection(("127.0.0.1", self.port), timeout=30), server_hostname=local.CONSOLE)
+        host = f"{local.CONSOLE}:3443"
+        connection.request(method, "/api/console/v1/" + path, None if body is None else json.dumps(body),
+                           {"Host": host, "Origin": "https://" + host, "Cookie": self.cookie, "X-CSRF-Token": self.token, "Content-Type": "application/json", **headers})
+        answer = connection.getresponse()
+        content, cookie = json.loads(answer.read() or b"null"), answer.getheader("Set-Cookie")
+        if cookie:
+            assert all(word in cookie.lower() for word in ("__host-", "secure", "httponly", "samesite=strict"))
+            self.cookie = cookie.split(";")[0]
+        connection.close()
+        return answer.status, content
+
+    def must(self, *arguments, **headers):
+        status, content = self.ask(*arguments, **headers)
+        assert status < 300, (arguments[:2], status, content)
+        return content
+
+
+def client(checks):
+    site = Site()
+    with forward(CONTROL, "deploy/console", 3443) as port:
+        person = Client(port)
+        expect(checks, "refused_without_login", person.ask("GET", "jobs")[0] == 401)
+        person.must("POST", "session/login", {"username": "administrator", "password": (PRIVATE / "console-password").read_text()})
+        person.token = person.must("GET", "session")["csrf_token"]
+        tenant = person.must("POST", "tenants", {"name": "Research by program", "limits": {"max_jobs": 1, "max_cpu_millicores": 1000, "max_ram_bytes": 1024**3}})["tenant_id"]
+        target = site.workers["two"]["group_id"]
+        person.must("POST", f"targets/{target}", {"approved": True})
+        offered = lambda: person.must("GET", "submission")
+        site.wait(lambda: any(t["ready"] for t in offered()["targets"]), "the target")
+        fields = next(w for w in offered()["workloads"] if w["id"] == "lora-fixture")["settings"]
+        settings = {name: int(f["default"]) if f["default"] == int(f["default"]) else f["default"] for name, f in fields.items()}
+        body = {"workload": "lora-fixture", "tenant_id": tenant, "target_id": target, "settings": {**settings, "steps": 10}, "seed": 7, "checkpoint_every": 2,
+                "cpu_millicores": 1000, "ram_bytes": 1024**3, "priority": 0, "max_attempts": 3}
+        status, _ = person.ask("POST", "jobs", {**body, "cpu_millicores": 4000}, **{"Idempotency-Key": str(uuid4())})
+        expect(checks, "above_the_quota_refused", status == 422, status)
+        job = person.must("POST", "jobs", body, **{"Idempotency-Key": str(uuid4())})["job_id"]
+        site.finished(job, 120)
+        expect(checks, "job_through_the_console", site.job(job)["state"] == "succeeded", site.timeline(job))
+
+
 def lost_node(checks):
     """Freezing the node's container stops kubelet, agent and workload at once, like a machine behind a broken network."""
     # Shorter limits than the defaults (30 s and 120 s), so that the drill ends soon. The rules are the same.
@@ -362,7 +449,7 @@ def lost_node(checks):
     job = site.submit(cpu_manifest(16), "two")
     site.wait(lambda: site.checkpoint(job, 4), "first checkpoint")
     launch = site.running(job)["launch_id"]
-    local.run("docker", "pause", NODES["second"])
+    cut()
     frozen = time.monotonic()
     try:
         site.wait(lambda: site.attempts(job)[0]["state"] == "expired", "end of authority", 60)
@@ -377,7 +464,7 @@ def lost_node(checks):
         site.wait(lambda: site.reservations(job)[0]["runtime_state"] == "quarantined", "quarantine", 60)
         expect(checks, "capacity_quarantined", site.reservations(job)[0]["state"] == "claimed", {"after": round(time.monotonic() - frozen, 1)})
     finally:
-        local.run("docker", "unpause", NODES["second"])
+        mend()
     back = time.monotonic()
     site.wait(lambda: site.reservations(job)[0]["state"] == "released", "proof after the node's return", 90)
     expect(checks, "released_with_proof", pod_of(launch) is None, {"return_to_released": round(time.monotonic() - back, 1)})
@@ -395,9 +482,12 @@ def outside(checks):
         port = lambda ns, target, number: f"http://127.0.0.1:{stack.enter_context(forward(ns, target, number))}"
         prometheus, grafana = port(MONITORING, "deploy/prometheus", 9090), port(MONITORING, "deploy/grafana", 3000)
         mlflow = port(CONTROL, "deploy/mlflow", 5105)
-        targets = {t["labels"]["job"]: t["health"] for t in control.fetch(prometheus + "/api/v1/targets")["data"]["activeTargets"]}
+        read = lambda: {t["labels"]["job"]: t["health"] for t in control.fetch(prometheus + "/api/v1/targets")["data"]["activeTargets"]}
+        site.wait(lambda: "unknown" not in read().values(), "the first reading of every target", 45)
+        targets = read()
         expect(checks, "prometheus_targets", targets == {n: "up" for n in ("tensorramp", "worker-server", "prometheus")}, targets)
-        expect(checks, "rules", sum(len(g["rules"]) for g in control.fetch(prometheus + "/api/v1/rules")["data"]["groups"]) == 19)
+        expect(checks, "rules", sum(len(g["rules"]) for g in control.fetch(prometheus + "/api/v1/rules")["data"]["groups"])
+               == len(re.findall(r"(?m)^ +- (?:alert|record):", (ROOT / "observability/prometheus/rules.yml").read_text())))
         query = lambda text: control.fetch(prometheus + "/api/v1/query?query=" + quote(text))["data"]["result"]
         expect(checks, "alerts", True, [a["metric"] for a in query("ALERTS")])
         password = (PRIVATE / "grafana-password").read_text()
@@ -416,7 +506,7 @@ def outside(checks):
         "SELECT a.id FROM resource_reservations a JOIN resource_reservations b ON a.worker_id = b.worker_id AND a.id < b.id "
         "AND a.reserved_at < coalesce(b.released_at, now()) AND b.reserved_at < coalesce(a.released_at, now())") == [])
     logs = "".join(kubectl("-n", ns, "logs", "-l", "app.kubernetes.io/part-of=tensorramp", "--all-containers", "--tail=-1", "--prefix").stdout for ns in (CONTROL, WORKERS, MONITORING))
-    hidden = [(PRIVATE / n).read_text().strip() for n in ("database-password", "grafana-password")] + [
+    hidden = [(PRIVATE / n).read_text().strip() for n in ("database-password", "grafana-password", "console-password")] + [p.read_text().split(":")[2].split("@")[0] for p in PRIVATE.glob("*-url") if p.name != "tensorramp_monitor-url"] + [
         (PRIVATE / "tensorramp_monitor-url").read_text().split(":")[2].split("@")[0]]
     expect(checks, "no_secret_in_logs", len(logs) > 1000 and "PRIVATE KEY" not in logs and not any(s in logs for s in hidden), {"characters": len(logs)})
     expect(checks, "versions", True, {"kubernetes": json.loads(kubectl("version", "-o", "json").stdout)["serverVersion"]["gitVersion"],
@@ -445,6 +535,160 @@ def reinstall(checks):
     expect(checks, "agents_reconnected_without_enrollment", site.job(job)["state"] == "succeeded")
 
 
+def console(checks):
+    """The name is only known to this one browser, which accepts exactly the key of this cluster. Nothing on the Mac is told to trust it."""
+    from cryptography.hazmat.primitives import serialization
+    from tensorramp import console_tls
+    pause("one", NODES["control"], 1.5)
+    key = console_tls.certificate((PRIVATE / "console/server.pem").read_bytes()).public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    report = EVIDENCE / "console-browser.json"
+    report.unlink(missing_ok=True)
+    with forward(CONTROL, "deploy/console", 3443, own=3443):
+        environment = {**local.ENV, "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1", "ACCEPTANCE": json.dumps({
+            "web": f"https://{local.CONSOLE}:3443", "name": local.CONSOLE, "spki": base64.b64encode(hashlib.sha256(key).digest()).decode(), "report": str(report),
+            "kubectl": ["--context", local.CONTEXT], "administrator": {"username": "administrator", "password": (PRIVATE / "console-password").read_text()}})}
+        done = subprocess.run(["npx", "--no-install", "playwright", "test", "--config", "playwright.cluster.config.ts"], cwd=ROOT / "frontend", env=environment, capture_output=True, text=True, timeout=200)
+    found = json.loads(report.read_text()) if done.returncode == 0 else {}
+    expect(checks, "browser_over_https", done.returncode == 0, found or done.stdout[-1500:])
+    if found:
+        site = Site()
+        attempts = site.attempts(found["job"])
+        expect(checks, "recovered", [a["state"] for a in attempts] == ["failed", "succeeded"], attempts)
+        expect(checks, "every_service_is_restricted", site.rows("SELECT DISTINCT usename FROM pg_stat_activity WHERE datname = 'tensorramp' AND client_addr IS NOT NULL AND client_addr <> '127.0.0.1' AND usename = 'tensorramp'") == [],
+               [r["usename"] for r in site.rows("SELECT DISTINCT usename FROM pg_stat_activity WHERE datname = 'tensorramp' ORDER BY 1")])
+    pause("one", NODES["control"], 0)
+
+
+MAIL = """
+import json, sys, time
+sys.path.insert(0, "/mail")
+import smtp_receiver
+server, shown = smtp_receiver.Receiver(2525, identity="/mail/server.pem", login=("alerts", open("/mail/mail-password").read()), address="0.0.0.0"), 0
+print("ready", flush=True)
+while True:
+    for sender, recipients, message, encrypted in server.messages[shown:]:
+        shown += 1
+        print(json.dumps({"subject": message["Subject"], "encrypted": encrypted, "text": message.get_content()[:600]}), flush=True)
+    time.sleep(0.2)
+"""
+
+
+def alerts(checks):
+    """Takes the exporter away and gives it back. The mail server is a test pod that delivers nothing to anybody."""
+    from tensorramp import pki
+    folder = PRIVATE / "mail"
+    if not folder.exists():
+        pki.Authority.create(folder)
+        pki.write_private(folder / "server.pem", pki.Authority.load(folder).issue_server(["test-mail"], 7))
+    password, name = secrets.token_urlsafe(24), "test-mail"
+    labels = {"app.kubernetes.io/component": name}
+    kubectl("-n", MONITORING, "delete", "secret", "tensorramp-mail", name, "--ignore-not-found")
+    kubectl("-n", MONITORING, "delete", "pod", name, "--ignore-not-found")
+    local.secret(MONITORING, name, **{"server.pem": (folder / "server.pem").read_bytes(), "mail-password": password, "smtp_receiver.py": (ROOT / "scripts/smtp_receiver.py").read_text(), "run.py": MAIL})
+    local.secret(MONITORING, "tensorramp-mail", **{"mail-password": password, "ca.pem": (folder / "ca.pem").read_bytes(), "mail.json": json.dumps({
+        "host": name, "port": 2525, "security": "starttls", "username": "alerts", "ca_file": "/mail/ca.pem", "sender": "platform@example.invalid", "recipients": ["operator@example.invalid"], "environment": "kubernetes-local"})})
+    pod = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": MONITORING, "labels": labels}, "spec": {
+        "automountServiceAccountToken": False, "nodeSelector": {"kubernetes.io/hostname": NODES["control"]},
+        "securityContext": {"runAsNonRoot": True, "runAsUser": 65532, "fsGroup": 65532, "seccompProfile": {"type": "RuntimeDefault"}},
+        "containers": [{"name": "c", "image": "tensorramp-control:local", "imagePullPolicy": "Never", "command": ["python", "/mail/run.py"], "resources": {"requests": {"cpu": "20m", "memory": "96Mi"}, "limits": {"cpu": "200m", "memory": "96Mi"}},
+                        "securityContext": {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}}, "volumeMounts": [{"name": "mail", "mountPath": "/mail", "readOnly": True}]}],
+        "volumes": [{"name": "mail", "secret": {"secretName": name, "defaultMode": 0o440}}]}}
+    service = {"apiVersion": "v1", "kind": "Service", "metadata": {"name": name, "namespace": MONITORING}, "spec": {"selector": labels, "ports": [{"port": 2525}]}}
+    policy = {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": {"name": name, "namespace": MONITORING}, "spec": {
+        "podSelector": {"matchLabels": labels}, "policyTypes": ["Ingress"], "ingress": [{"from": [{"podSelector": {"matchLabels": {"app.kubernetes.io/component": "alerts"}}}], "ports": [{"port": 2525}]}]}}
+    try:
+        for item in (policy, service, pod):
+            kubectl("apply", "-f", "-", input=json.dumps(item))
+        kubectl("-n", MONITORING, "wait", "--for=condition=Ready", "pod/" + name, "--timeout=60s")
+        address = kubectl("-n", MONITORING, "get", "pod", name, "-o", "jsonpath={.status.podIP}").stdout
+        local.upgrade("--set", f"alerts.mail.enabled=true,alerts.mail.port=2525,alerts.mail.serverCidrs={{{address}/32}}")
+        local.ready(MONITORING, "deployment/alerts", timeout=90)
+        mails = lambda: [json.loads(line) for line in kubectl("-n", MONITORING, "logs", name).stdout.splitlines() if line.startswith("{")]
+        journal = lambda: [json.loads(line) for line in kubectl("-n", MONITORING, "exec", "deploy/alerts", "--", "cat", "/data/alerts/journal.jsonl", check=False).stdout.splitlines()]
+        events = lambda: [(line["event"], line["at"]) for line in journal() if line.get("labels", {}).get("alertname") == "TensorRampExporterDown"]
+
+        def until(condition, what, seconds):
+            end = time.monotonic() + seconds
+            while not condition():
+                if time.monotonic() > end:
+                    raise SystemExit(f"Timed out: {what}. Journal: {events()}, mails: {mails()}")
+                time.sleep(1)
+        before, away = len(events()), datetime.now(timezone.utc)
+        kubectl("-n", MONITORING, "scale", "deployment/exporter", "--replicas=0")
+        until(lambda: any(e == "firing" for e, _ in events()[before:]) and any("ExporterDown" in m["text"] for m in mails()), "the beginning of the alert by mail", 200)
+        kubectl("-n", MONITORING, "scale", "deployment/exporter", "--replicas=1")
+        back = datetime.now(timezone.utc)
+        until(lambda: events()[-1][0] == "resolved" and sum("ExporterDown" in m["text"] for m in mails()) >= 2, "the end of the alert by mail", 300)
+        found, received = events()[before:], mails()
+        seconds = lambda at, since: round((datetime.fromisoformat(at) - since).total_seconds())
+        expect(checks, "began_and_ended", [e for e, _ in found][0] == "firing" and found[-1][0] == "resolved", {"events": found, "gone_to_firing": seconds(found[0][1], away), "back_to_resolved": seconds(found[-1][1], back)})
+        expect(checks, "both_by_encrypted_mail", all(m["encrypted"] for m in received), [m["subject"] for m in received])
+        expect(checks, "password_in_no_log", password not in kubectl("-n", MONITORING, "logs", "deploy/alerts").stdout)
+    finally:
+        kubectl("-n", MONITORING, "scale", "deployment/exporter", "--replicas=1")
+        for kind in ("pod", "service", "networkpolicy", "secret"):
+            kubectl("-n", MONITORING, "delete", kind, name, "--ignore-not-found")
+        local.upgrade()
+        local.ready(MONITORING, "deployment/alerts", "deployment/exporter", timeout=90)
+        kubectl("-n", MONITORING, "delete", "secret", "tensorramp-mail", "--ignore-not-found")
+
+
+SAME = ("training_jobs", "managed_results", "managed_checkpoints", "execution_attempts", "resource_reservations", "tenant_quotas", "tracking_outbox", "console_accounts", "submission_targets")
+
+
+def disaster(checks):
+    """Database and checkpoints are lost with their volumes. Only the backup volume, the secrets and MLflow remain."""
+    site = Site()
+    state = lambda: {**{t: site.one(f"SELECT md5(string_agg(t::text, '' ORDER BY t::text)) AS m FROM {t} t")["m"] for t in SAME},
+                     "jobs": site.one("SELECT count(*) AS n FROM training_jobs")["n"], "checkpoints": site.one("SELECT count(*) AS n FROM managed_checkpoints")["n"]}
+    hashes = lambda: hashlib.sha256(server("sh", "-c", "cd /data/store && find . -type f | sort | xargs sha256sum").stdout.encode()).hexdigest()
+    files = lambda: int(server("sh", "-c", "find /data/store -type f | wc -l").stdout)
+    # A delivery to MLflow between backup and comparison would look like a difference.
+    site.wait(lambda: site.one("SELECT count(*) AS n FROM tracking_outbox WHERE state <> 'delivered'")["n"] == 0, "delivery to MLflow", 40)
+    job = "backup-" + secrets.token_hex(3)
+    text = local.backup(job)
+    name = re.search(r"backup (\S+) ", text).group(1)
+    before = {**state(), "files": files(), "sha256_of_all_files": hashes()}
+    expect(checks, "backup_by_the_nightly_job", before["jobs"] > 0 and before["files"] > 0, text)
+    site.engine.dispose()
+    site.stack.close()
+    for worker in ("one", "two"):  # their identities end with the restore anyway
+        local.helm("uninstall", worker, "-n", WORKERS, "--wait", "--timeout", "90s")
+        kubectl("-n", WORKERS, "delete", "pvc", "-l", "app.kubernetes.io/instance=" + worker, "--ignore-not-found")
+        kubectl("-n", WORKERS, "delete", "pvc", f"identity-agent-{worker}-0", f"staging-agent-{worker}-0", "--ignore-not-found")
+    kubectl("-n", CONTROL, "delete", "job", job)
+    local.helm("uninstall", "tensorramp", "-n", CONTROL, "--wait", "--timeout", "120s")
+    kubectl("-n", CONTROL, "delete", "pvc", "postgres", "checkpoints", "--timeout=60s")
+    lost = time.monotonic()
+    local.install()
+    installed = time.monotonic()
+    site = Site.bare()
+    expect(checks, "really_empty", site.one("SELECT count(*) AS n FROM training_jobs")["n"] == 0 and files() == 0)
+    site.engine.dispose()
+    site.stack.close()
+    said = local.restore(name)
+    done = time.monotonic()
+    site = Site.bare()
+    after = {**state(), "files": files(), "sha256_of_all_files": hashes()}
+    expect(checks, "everything_is_back", after == before, {"said": said, "different": [k for k in before if after[k] != before[k]], "jobs": after["jobs"], "checkpoints": after["checkpoints"], "files": after["files"],
+                                                           "seconds": {"install": round(installed - lost, 1), "restore": round(done - installed, 1)}})
+    open_ = site.one("SELECT (SELECT count(*) FROM console_sessions WHERE ended_at IS NULL) + (SELECT count(*) FROM worker_credentials WHERE revoked_at IS NULL) AS n")["n"]
+    expect(checks, "nobody_is_still_signed_in", open_ == 0)
+    refused = kubectl("-n", CONTROL, "delete", "job", "restore-" + name.lower()) and None
+    try:
+        refused = local.restore(name)
+    except SystemExit as error:
+        refused = "already holds jobs" in str(error)
+    expect(checks, "never_over_existing_data", refused is True)
+    site.reconnect()
+    for worker, node in (("one", "control"), ("two", "second")):
+        local.worker(worker, NODES[node])
+    site = Site()
+    job = site.submit(cpu_manifest(4), "one")
+    site.finished(job)
+    expect(checks, "works_again", site.job(job)["state"] == "succeeded")
+
+
 def timings(checks):
     """Eight short jobs, four per node, without pauses. Database clock; the agent asks for work twice a second."""
     import statistics
@@ -467,7 +711,7 @@ def timings(checks):
     expect(checks, "checkpoint_restore_seconds", True, {"n": len(restores), "max": round(max(restores), 3) if restores else None})
 
 
-DRILLS = {"timings": timings, "reinstall": reinstall, "bounds": bounds, "recovery": recovery, "restarts": restarts, "preemption": preemption, "lost-node": lost_node, "outside": outside}
+DRILLS = {"client": client, "partition": lost_node, "reset": reset, "console": console, "alerts": alerts, "disaster": disaster, "timings": timings, "reinstall": reinstall, "bounds": bounds, "recovery": recovery, "restarts": restarts, "preemption": preemption, "lost-node": lost_node, "outside": outside}
 
 
 def main():
@@ -483,7 +727,7 @@ def main():
         complete = False
     passed = complete and all(c["passed"] for c in checks.values())
     record = {"drill": name, "finished_at": datetime.now(timezone.utc).isoformat(), "seconds": round(time.monotonic() - began, 1),
-              "hardware": "local kind cluster in Docker on one arm64 Mac; CPU only; no GPU, real or simulated", "complete": complete, "passed": passed, "checks": checks}
+              "hardware": ("two x86-64 virtual machines with k3s" if local.K3S else "local kind cluster in Docker on one arm64 Mac") + "; CPU only; no GPU, real or simulated", "complete": complete, "passed": passed, "checks": checks}
     (EVIDENCE / f"{datetime.now(timezone.utc):%Y%m%dT%H%M%S}-{name}.json").write_text(json.dumps(record, indent=1, default=str))
     print(f"{name}: {'passed' if passed else 'FAILED'}, {record['seconds']} s")
     return 0 if passed else 1

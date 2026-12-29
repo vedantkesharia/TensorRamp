@@ -6,7 +6,11 @@
 
 The stage `seen` proved then only that the alert had begun. Its end was read from the receiver's journal by hand; the stage checks it since. **That new check has not run yet.**
 
-REGRESSION_LINES
+**Full regression on the Mac, one complete run: 1,002 passed, 0 failed, 4 skipped** (live drill stack not running), 17 parallel parts, `full-20261229T214304`. It ran before the correction below, which changed only the frontend.
+
+**Browser suite: a first run failed in 1 of 96 tests and showed a real fault.** When two requests were refused at the same moment, the second one took the login page for the way back, and after the login the person landed on *Overview*. Corrected in `components/console/session.tsx`. The extended test failed on the old code and passes since. **Then one complete run on the corrected code: 96 of 96.** Type check and 20 unit tests passed.
+
+**Workflow of the video**, clicked by a script in Chrome in the environment `demo`: passed; the container of the running job was killed. Times: `DEMO_RUNBOOK.md`. The first try stopped at a mistake of that script.
 
 ## Two machines, simulated on one Mac (2026-12-29)
 

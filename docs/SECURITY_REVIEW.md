@@ -79,17 +79,7 @@ Tests: `test_access_review.py`, `test_console_https.py`, `test_console_security.
 Fixed versions: Python by hash (eight lock files), Node.js by `package-lock.json`, installed without install scripts, images by digest. The development environment on macOS has fixed direct versions, but not every version below them.
 
 **No scan for published vulnerabilities was possible:** none of these tools is installed, and all need the network. **Needs approval:**
-
-| Step | Tool | For | Download | Sends out |
-|---|---|---|---|---|
-| 1 | `npm audit` (already here) | `frontend/package-lock.json` | none | Names and versions of packages, to npm |
-| 2 | `pip-audit` in its own folder under `.local` | The Python lock files | about 30 MB | Names and versions, to PyPI |
-| 3 | `gitleaks` | Whole Git history, as a second opinion | about 10 MB | Nothing |
-| 4 | `trivy` | Images, Dockerfiles, Helm charts | about 50 MB, database about 100 MB or more | Nothing |
-
-Sizes are estimates. **Scope:** read only, this folder and the local images; no upload of source, no change of packages without a further decision. Findings are sorted into *reachable*, *not reachable*, *no fix yet*, and every serious one is fixed or explained here.
-
-**Care with `trivy`:** in March 2026 a [malicious version 0.69.4](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23) was spread through its official channels. Use a current version, one file from the release page, with checksum and signature compared before the first start; run it without access to `.env` and `.local`. The same for `gitleaks`. Steps 1 and 2 find most of what matters and do not need either.
+the exact proposal is `SCAN_PLAN.md`.
 
 Python 3.9 on this Mac no longer gets security updates and has no TLS 1.3. The Linux installation uses 3.12.
 

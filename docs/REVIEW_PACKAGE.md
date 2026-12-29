@@ -40,4 +40,24 @@ A control plane that runs training jobs in containers on its own and on remote m
 - **Not allowed without the owner:** cloud accounts, GPU sessions, sending the source elsewhere, changing evidence files or Git history.
 - **Report** for each finding: place, how to repeat it, what an attacker gains, severity, a proposed test. Name what you did not look at.
 
+## Request for Codex, ready to paste
+
+Commit first, so that the review names one exact state. Start a **new** Codex session in read-only mode, without the handoff of earlier sessions as an argument for anything.
+
+> Review this repository as an independent reviewer. You did not write the code; do not trust its documents. Read `AGENTS.md` for the safety rules and `docs/REVIEW_PACKAGE.md` for the scope. Do not read `docs/SECURITY_REVIEW.md` and `docs/PROJECT_HANDOFF.md` until your own findings are written down.
+>
+> Work read-only: change no file, make no commit, use no network, no cloud account and no GPU, and never touch the environment `development`. You may run the tests listed below.
+>
+> 1. For each claim in the table "Where to look", try to disprove it from the code. Name the file and line that decides it.
+> 2. Answer the six questions of the package.
+> 3. Look for races between scheduler, worker server, supervisor and console, above all around leases, fencing tokens and the release of capacity.
+> 4. Compare README, the landing page (`frontend/app/page.tsx`) and `backend/tensorramp/evidence_catalogue.json` with the evidence documents: is anything claimed that was only simulated or run by hand?
+> 5. Check the Helm charts and `deploy/aws/` for rights, open ports and secrets.
+>
+> Report every finding with: place, how to repeat it, what goes wrong, severity (critical, high, medium, low), a proposed test. Separate what you proved from what you suspect. End with what you did not look at. An empty list needs an explanation of what you tried.
+
+Tests that need no database: `.venv/bin/python -m pytest -q tests/test_kubernetes.py tests/test_repository_hygiene.py tests/test_aws_experiment.py`. All others need the variables of `LOCAL_DEVELOPMENT.md`.
+
+**Afterwards:** findings go into a new section of `SECURITY_REVIEW.md` with their source; each is confirmed by a failing test before it is corrected. **Codex is a program: such a review is independent of the author, but it is not a professional security audit and is never called one.**
+
 Nobody has done this review yet.

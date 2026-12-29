@@ -10,3 +10,4 @@
 !frontend/components
 !frontend/lib
 !frontend/server
+!backend/tensorramp/evidence_catalogue.json

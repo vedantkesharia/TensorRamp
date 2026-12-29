@@ -30,7 +30,7 @@ def drill(name):
     path = sorted(DRILLS.glob(f"*-{name}.json"))[-1]
     data = json.loads(path.read_text())
     assert data["complete"] and data["passed"], path
-    return {key: found["value"] for key, found in data["checks"].items()}
+    return {"date": data["finished_at"][:10], **{key: found["value"] for key, found in data["checks"].items()}}
 
 
 def fact(label, value, note=None, number=None):
@@ -69,12 +69,12 @@ def build(engine):
         return next(run for run in detail["runs"] if run["stage"] == name)
     full, small = stage(lora, "uninterrupted"), stage(qlora, "uninterrupted")
     resumed = stage(lora, "resumed")
-    recovery, preemption, lost, timings = (drill(name) for name in ("recovery", "preemption", "lost-node", "timings"))
+    recovery, preemption, lost, timings, console, alerts, disaster = (drill(name) for name in ("recovery", "preemption", "lost-node", "timings", "console", "alerts", "disaster"))
     again = recovery["recovered_on_other_node"]
     equal = recovery["equal_to_uninterrupted"]
     seconds = timings["seconds"]
     return {"scopes": SCOPES, "records": [
-        {"id": "kubernetes-recovery", "title": "Recovery on another node", "scope": "kubernetes_cpu", "date": "2026-12-27",
+        {"id": "kubernetes-recovery", "title": "Recovery on another node", "scope": "kubernetes_cpu", "date": recovery["date"],
          "summary": "A training pod was deleted after its second checkpoint. The job continued on the other node and ended with the same adapter as an uninterrupted run.",
          "facts": [fact("Pod deleted to result", f"{again['deleted_to_result']:.1f} s", "one sample; the workload pauses 2 to 2.5 s after each checkpoint"),
                    fact("Pod deleted to capacity released", f"{again['deleted_to_released']:.1f} s", "same drill"),
@@ -82,23 +82,30 @@ def build(engine):
                    fact("Adapter", "identical" if all(equal["adapter_identical_by_step"].values()) else "different", "file by file, every checkpoint")],
          "limitations": ["Two node containers on one Mac, not two machines", "Small generated LoRA workload with three steps"],
          "source": "docs/BENCHMARKING.md", "timeline": recovery_timeline(again, sorted(map(int, equal["adapter_identical_by_step"])))},
-        {"id": "kubernetes-lost-node", "title": "Lost node", "scope": "kubernetes_cpu", "date": "2026-12-27",
+        {"id": "kubernetes-lost-node", "title": "Lost node", "scope": "kubernetes_cpu", "date": lost["date"],
          "summary": "A node was frozen. Its authority ended with the lease, its capacity was quarantined and became free only after the node proved that the container had ended.",
          "facts": [fact("Authority ended", f"{lost['force_delete_proves_nothing']['authority_ended_after']:.1f} s", "with a 10 s lease; the default is 30 s"),
                    fact("Capacity quarantined", f"{lost['capacity_quarantined']['after']:.1f} s", "with an 8 s limit; the default is 120 s"),
                    fact("Node back to released", f"{lost['released_with_proof']['return_to_released']:.1f} s")],
          "limitations": ["A frozen node container, not a failed machine", "One sample"], "source": "docs/KUBERNETES_RUNBOOK.md"},
-        {"id": "kubernetes-preemption", "title": "Preemption at a checkpoint", "scope": "kubernetes_cpu", "date": "2026-12-27",
+        {"id": "kubernetes-preemption", "title": "Preemption at a checkpoint", "scope": "kubernetes_cpu", "date": preemption["date"],
          "summary": "A more important job took the capacity. The running job stopped at a checkpoint and later resumed from it.",
          "facts": [fact("Request to confirmed end", f"{preemption['paused_at_checkpoint']['request_to_confirmed']:.1f} s", "includes waiting for the next checkpoint"),
                    fact("Resumed from step", str(preemption["resumed"]["restore_step"]))],
          "limitations": ["CPU jobs only; GPU preemption is not enabled", "One sample"], "source": "docs/BENCHMARKING.md"},
-        {"id": "kubernetes-timings", "title": "Dispatch and start", "scope": "kubernetes_cpu", "date": "2026-12-27",
+        {"id": "kubernetes-timings", "title": "Dispatch and start", "scope": "kubernetes_cpu", "date": timings["date"],
          "summary": "Eight short jobs, four per node.",
          "facts": [fact("Reserved to dispatched", f"{seconds['reserved_to_dispatched']['median']:.2f} s", "median of 8"),
                    fact("Pod created to training ready", f"{seconds['pod_created_to_workload_ready']['median']:.2f} s", "median of 8"),
                    fact("Result to capacity free", f"{seconds['result_to_capacity_free']['median']:.2f} s", "median of 8")],
          "limitations": ["Too few samples for percentiles", "Images were already on the nodes"], "source": "docs/BENCHMARKING.md"},
+        {"id": "kubernetes-operation", "title": "Operation: console, alert, loss of all data", "scope": "kubernetes_cpu", "date": disaster["date"],
+         "summary": "A person's way through the console in a real browser over HTTPS, with a deleted training pod; an alert that began and ended by e-mail; database and checkpoints deleted and restored from the backup.",
+         "facts": [fact("Pod deleted to finished job, in the browser", f"{console['browser_over_https']['pod_deleted_to_finished']:.0f} s", "one sample; 1.5 s pause after each checkpoint"),
+                   fact("Fault to alert", f"{alerts['began_and_ended']['gone_to_firing']} s", "of these 60 s are the rule's waiting time"),
+                   fact("Restored", f"{disaster['everything_is_back']['jobs']} jobs, {disaster['everything_is_back']['checkpoints']} checkpoints, {disaster['everything_is_back']['files']} files", "all equal"),
+                   fact("New installation and restore", f"{sum(disaster['everything_is_back']['seconds'].values()):.0f} s", "a small database; images were already on the nodes")],
+         "limitations": ["Test mail server inside the cluster", "The backup was in the same cluster; its volume was not lost", "One sample each"], "source": "docs/TESTING.md"},
         {"id": "vllm-lora", "title": "Cost of serving a LoRA adapter", "scope": "manual_gpu", "date": benchmark["session_started_at"].date().isoformat(),
          "summary": "vLLM 0.23.0 served the base model and our adapter from one server on one Tesla T4.",
          "facts": [fact("Output at concurrency 16, base", f"{level('base', 'output_tokens_per_second'):,.0f} tokens/s", "median of 3 repeats", level("base", "output_tokens_per_second")),

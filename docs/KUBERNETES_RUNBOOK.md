@@ -2,11 +2,7 @@
 
 **Scope: a local test cluster, CPU only.** No GPU, no cloud. Why it works this way: decision 0036. What is still missing for GPUs: `KUBERNETES_PLAN.md`.
 
-> Since 2026-12-28 the job API in the chart is closed (`jobApi.trusted: false`). `values-local.yaml` opens it for the drills. The changed chart was rendered and checked, not installed again.
-
-> Since migration 0035 only the init containers use the owner of the database. API and worker server use the role `scheduler`, the publisher `tracking` (secret `tensorramp-database-roles`). Rendered and checked offline; **not installed on a cluster**. The control-plane image must be rebuilt first.
-
-> Since the evening of 2026-12-28 the chart also has an alert receiver with optional e-mail, a nightly backup, and the console with HTTPS (off by default). **Rendered and checked offline; never installed.** Before an installation: rebuild both images. The console also needs the frontend image, `docker/frontend/Dockerfile`, which was never built (it downloads a Node.js image).
+**Status (2026-12-29): locally verified with the present charts** on Kubernetes 1.36.4: console over HTTPS in a real browser, restricted database accounts, alerts by e-mail, backup and restore, all earlier drills. Results: `TESTING.md`. For two machines in AWS: `AWS_KUBERNETES_PLAN.md`, prepared, not run.
 
 ## Parts
 
@@ -16,7 +12,8 @@
 | `deploy/kubernetes/tensorramp/` | Chart: PostgreSQL, API, worker server, checkpoints, MLflow, Prometheus, Grafana, and the rules for the worker namespace |
 | `deploy/kubernetes/tensorramp-worker/` | Chart: one agent on one node. `values-gpu.yaml` is a GPU profile for review only |
 | `deploy/kubernetes/kind.yaml`, `values-local.yaml` | Local cluster and its settings |
-| `docker/control-plane/`, `docker/mlflow/` | The two new images, built without network |
+| `docker/control-plane/`, `docker/mlflow/` | Two images, built without network |
+| `docker/frontend/` | Console and its HTTPS edge. Building downloads Node.js (80 MB) and packages (124 MB) |
 | `scripts/kubernetes_local.py`, `scripts/kubernetes_drills.py` | Operation and verification |
 
 ## Preparation: 588 MB, once, only with approval
@@ -37,6 +34,7 @@ Everything stays in the ignored folder `.local/k8s`. No global install, no `~/.k
 bash deploy/kubernetes/fetch.sh   # downloads and checks everything above
 docker build --build-context wheels=.local/k8s/wheels/control-plane -f docker/control-plane/Dockerfile -t tensorramp-control:local .
 docker build --build-context wheels=.local/k8s/wheels/mlflow        -f docker/mlflow/Dockerfile        -t tensorramp-mlflow:local .
+docker build -f docker/frontend/Dockerfile -t tensorramp-frontend:local .   # needs the network
 ```
 
 ## Install
@@ -46,16 +44,17 @@ P=.venv/bin/python
 $P scripts/kubernetes_local.py create
 $P scripts/kubernetes_local.py images
 $P scripts/kubernetes_local.py install
+$P scripts/kubernetes_local.py administrator     # password in .local/k8s/private/console-password
 $P scripts/kubernetes_local.py worker --name one --node control
 $P scripts/kubernetes_local.py worker --name two --node second
 $P scripts/kubernetes_local.py status
 ```
 
 - `install` creates passwords and a certificate authority in `.local/k8s/private` and passes them to the cluster as secrets. The charts contain only their names.
-- `worker` creates a one-time invitation, approves one CPU and 1 GiB, starts the agent and deletes the invitation.
+- `worker` creates a one-time invitation, approves one CPU and 1 GiB, starts the agent and deletes the invitation. It also tries the training image and offers the worker as a target; an administrator approves it in the console. **That check needs Docker, so it runs on the operator's machine, not in a pod.**
 - Both can be repeated. An existing secret is never replaced.
 
-**On another cluster:** apply the namespaces, create the six secrets named in `values.yaml`, and set `workers.apiServer` to the addresses behind the `kubernetes` service. The network plugin **must** enforce network policies, and the kubelets need `podPidsLimit`; the `bounds` drill checks both.
+**On another cluster:** apply the namespaces, create the secrets named in `values.yaml`, and set `workers.apiServer` to the addresses behind the `kubernetes` service. The network plugin **must** enforce network policies, and the kubelets need `podPidsLimit`; the `bounds` drill checks both.
 
 ## Look inside
 
@@ -67,6 +66,8 @@ kubectl -n tensorramp-control port-forward deploy/api 8000
 kubectl -n tensorramp-control port-forward deploy/mlflow 5105
 kubectl -n tensorramp-monitoring port-forward deploy/grafana 3001:3000   # user admin, .local/k8s/private/grafana-password
 ```
+
+Console: `kubectl -n tensorramp-control port-forward deploy/console 3443`. The browser must find the name `console.internal` at 127.0.0.1 and trust `.local/k8s/private/console/ca.pem`. The drill `console` does both only for its own browser.
 
 ## Console, alerts, backup
 
@@ -81,10 +82,10 @@ In a cluster the console's *System* page shows Prometheus, Grafana and MLflow as
 ## Verify
 
 ```sh
-for d in bounds recovery restarts preemption lost-node timings reinstall outside; do $P scripts/kubernetes_drills.py $d; done
+for d in bounds recovery restarts preemption lost-node console client alerts disaster reinstall timings outside; do $P scripts/kubernetes_drills.py $d; done
 ```
 
-Each takes under a minute and writes JSON to `.local/k8s/evidence`. `lost-node` freezes the second node's container and always resumes it. Run `outside` last, 30 seconds after the others, so that Prometheus has fresh data.
+Most take under a minute, `alerts` about seven, `disaster` two to three. **`disaster` really deletes database and checkpoints of the test cluster.** Each writes JSON to `.local/k8s/evidence`. `lost-node` freezes the second node's container and always resumes it. Run `outside` last: it judges everything the others left behind.
 
 ## Operate
 

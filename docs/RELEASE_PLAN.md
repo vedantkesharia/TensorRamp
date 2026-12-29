@@ -21,8 +21,8 @@ No earlier criterion was lowered: `PROJECT_ACCEPTANCE.md`, section 5, stays open
 |---|---|---|
 | R1 | Installation by the guide on an empty Linux machine | **Done** 2026-12-29 |
 | R2 | Control plane and worker on two machines, all stages of `AWS_DISTRIBUTED_PLAN.md` | **Done** 2026-12-29 |
-| R3 | The present Helm charts installed, drilled, backed up, restored and removed | **Open; the local part needs approval**, below |
-| R4 | Scan for known vulnerabilities; every serious finding fixed or explained | **Needs approval**, `SECURITY_REVIEW.md` |
+| R3 | The present Helm charts installed, drilled, backed up, restored and removed | **Local part done** 2026-12-29. Two AWS machines: **needs approval**, below |
+| R4 | Scan for known vulnerabilities; every serious finding fixed or explained | **Needs approval**, `SCAN_PLAN.md` |
 | R5 | Review by somebody who did not write the code | **Open**, `REVIEW_PACKAGE.md` |
 | R6 | Full regression and browser suite on the released code | Repeat on the final commit |
 | R7 | README, console and documents name what is simulated or unverified | Done; check again at the end |
@@ -33,17 +33,8 @@ No earlier criterion was lowered: `PROJECT_ACCEPTANCE.md`, section 5, stays open
 
 ## Kubernetes in the cloud (R3)
 
-**Not in the same session as the two machines.** Both runs would want the same ports, disk and memory, a failure could no longer be traced to one of them, and the cluster is not ready:
-
-| Missing | Why it matters |
-|---|---|
-| Images for x86-64 | The locks of `docker/control-plane` and `docker/mlflow` are for ARM64 and Python 3.11. x86-64 locks for Python 3.12 exist and can be used |
-| Frontend image | Never built |
-| The present charts | Console, alerts, backup and restricted roles were rendered, never installed. **Faults should show up on the Mac, where they cost nothing** |
-| Tool | `scripts/kubernetes_local.py` knows only the local cluster |
-
-1. **On the Mac, $0, needs approval.** Exact proposal: `KUBERNETES_PLAN.md`, "Next local run".
-2. **Then one AWS session, separately approved:** two `m7i-flex.large`, self-managed [k3s](https://docs.k3s.io/release-notes/v1.36.X) of the same Kubernetes line (1.36), control plane on one node, agent on the other. No EKS. Expected 2 hours, **about $0.50**; limit 3 hours, $2. Needed between the nodes: [TCP 6443 and UDP 8472](https://docs.k3s.io/installation/requirements), and TCP 10250. To be settled in step 1: whether k3s enforces our network rules and the limit of processes per pod.
+1. **On the Mac: done** on 2026-12-29. Results: `TESTING.md`; use: `KUBERNETES_RUNBOOK.md`.
+2. **Two machines in AWS with k3s: prepared, needs its own approval.** Exact proposal: `AWS_KUBERNETES_PLAN.md`; 3 hours, $2, about $0.50 expected. No EKS. It has to show whether k3s enforces our network rules and the limit of processes per pod.
 
 GPU pods stay unverified whatever these runs show.
 

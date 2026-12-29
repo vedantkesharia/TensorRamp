@@ -22,9 +22,9 @@
 | npm packages exactly as in `package-lock.json`, checked by its hashes | about 190 MB (estimate: 75 MB for what is measured locally, the rest for the Linux builds) |
 | kind 0.33.0, Helm 4.3.3, `kindest/node` 1.36.4, Python packages for both other images | **0, still here** from last time |
 
-**Resources:** one control and two further node containers. The chart requests 3.2 GiB and may use at most 7.6 GiB; Docker has 7.7 GiB and 10 CPUs. So **the development monitoring and the demo are stopped for that time** and started again afterwards. Disk about 5 GB, 330 GB are free. Expected 1 to 2 hours, most of it for repairs of what was never installed.
+**Resources:** one control and two further node containers. With console and two agents the pods request about 4 GiB (3.2 GiB without them); their limits add up to more than the 7.7 GiB that Docker has, so memory is watched during the run. 10 CPUs. So **the development monitoring and the demo are stopped for that time** and started again afterwards. Disk about 5 GB, 330 GB are free. Expected 1 to 2 hours, most of it for repairs of what was never installed.
 
-**Steps:** build three images; create the cluster; install; two workers; console through a forward, with login and a job; alert that begins and ends; backup, then restore into an empty namespace volume; the eight drills; `helm uninstall`, install again with the old data; delete.
+**Steps:** build three images; create the cluster; install; two workers; console through a forward, with login and a job; alert that begins and ends; backup, then a restore into an empty database and volume; the eight drills; `helm uninstall`, install again with the old data; delete.
 
 **Work needed first, no approval needed:** `scripts/kubernetes_local.py` must build and load the console image, create its certificate and account, and get stages for console, alert and backup.
 

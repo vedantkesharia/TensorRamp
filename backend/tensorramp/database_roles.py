@@ -136,7 +136,7 @@ def statements(database, purpose):
         rights.setdefault((table, privilege), []).append(column)
     for (table, privilege), columns in sorted(rights.items()):
         yield f"GRANT {privilege}{'' if privilege == 'DELETE' else ' (' + ', '.join(sorted(columns)) + ')'} ON public.{table} TO {name}"
-    if purpose in ("console_read", "scheduler"):
+    if purpose in ("console_read", "scheduler", "tracking"):  # their services wait for the right schema when they start
         yield f"GRANT SELECT ON public.alembic_version TO {name}"
     if "scheduling_events" in options.get("INSERT", {}):
         yield f"GRANT USAGE ON SEQUENCE public.scheduling_events_id_seq TO {name}"

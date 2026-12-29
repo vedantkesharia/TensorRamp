@@ -133,7 +133,7 @@ It installs, sets up HTTPS, enrolls a worker over mutual TLS, trains a small LoR
 | Claim | Evidence |
 |---|---|
 | Scheduling, fencing, recovery, checkpoints, remote workers, console, backup | **Locally verified:** real processes, PostgreSQL and CPU containers on one Mac |
-| Helm charts with CPU pods, lost node, preemption | **Locally verified** on a local cluster on 2026-12-27; later changes are rendered only |
+| Helm charts: recovery on another node, lost node, preemption, console over HTTPS in a browser, alert by e-mail, loss of all data and restore | **Locally verified** on 2026-12-29 on a cluster of three node containers, CPU only: [KUBERNETES_RUNBOOK.md](docs/KUBERNETES_RUNBOOK.md) |
 | Installation on an empty Linux machine, restart and hard reset during a job | **Verified** on one Ubuntu 24.04 machine in AWS on 2026-12-29: [AWS_CPU_REHEARSAL.md](docs/AWS_CPU_REHEARSAL.md) |
 | Control plane and worker on two machines: five faults, a 3-minute network loss, a machine reset, restore | **Verified** on two AWS machines on 2026-12-29, CPU only: [AWS_DISTRIBUTED_PLAN.md](docs/AWS_DISTRIBUTED_PLAN.md) |
 | Control plane for the GPU session on AWS | Verified there too, without a GPU |

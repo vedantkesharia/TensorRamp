@@ -310,6 +310,60 @@ def test_the_session_sends_no_secret_and_stops_at_a_failure(tmp_path, monkeypatc
         session.call("control", "distributed.sh", "stage; rm")
 
 
+def test_the_cluster_session_opens_only_what_k3s_needs(cloud, tmp_path):
+    from datetime import datetime, timezone
+    (tmp_path / "preflight.json").write_text(json.dumps({**GOOD, "problems": ["gpu machines are not offered on the Free account plan"], "checked_at": datetime.now(timezone.utc).isoformat()}))
+    for role in ("control", "worker"):
+        tool.create(role, rehearsal="kubernetes")
+    with pytest.raises(SystemExit, match="no GPU"):
+        tool.create("gpu", rehearsal="kubernetes")
+    groups = tool.load()["groups"]
+    control, worker = (cloud.groups[groups[role]] for role in ("control", "worker"))
+    opened = lambda rules: sorted((r["IpProtocol"], r["FromPort"], r["ToPort"]) for r in rules if "UserIdGroupPairs" in r)
+    assert opened(control["IpPermissions"]) == [("tcp", 6443, 6443), ("tcp", 9444, 9444), ("udp", 51820, 51820)] == opened(worker["IpPermissionsEgress"])
+    assert opened(worker["IpPermissions"]) == [("udp", 51820, 51820)] == opened(control["IpPermissionsEgress"])
+    for group, other in ((control, "worker"), (worker, "control")):
+        assert all(r.get("UserIdGroupPairs") == [{"GroupId": groups[other]}] and "IpRanges" not in r for r in group["IpPermissions"])
+    with pytest.raises(SystemExit):
+        tool.close_enrollment()
+    assert 0.5 < tool.status()["estimated_if_run_to_the_end_usd"] < 1
+    assert tool.teardown()["passed"] and set(cloud.groups) == {"sg-other"} and not cloud.schedules
+
+
+def test_the_cluster_session_names_real_stages_and_carries_all_files(tmp_path, monkeypatch, capsys):
+    import kubernetes_session as session
+    sent = []
+
+    def run(role, script, **_):
+        sent.append((role, script))
+        answers = {" token": "-----BEGIN CMS-----", " offer": "a" * 64, " images 10": "sha256:" + "b" * 64}
+        return 0, next((value for key, value in answers.items() if key in script), '{"ready": true}'), ""
+    monkeypatch.setattr(tool, "run", run)
+    monkeypatch.setattr(tool, "load", lambda: {"instances": {"control": {"address": "10.0.0.5"}}})
+    monkeypatch.setattr(session, "RECORD", tmp_path / "record.json")
+    monkeypatch.setattr(tool, "push", lambda role: 0)
+    monkeypatch.setattr(tool, "pull", lambda *_: None)
+    assert not session.main([]) and "teardown" in capsys.readouterr().out
+    script = (tool.ROOT / "deploy/aws/kubernetes.sh").read_text()
+    local, drills = ((tool.ROOT / f"scripts/kubernetes_{name}.py").read_text() for name in ("local", "drills"))
+    for _, text in sent:
+        file, stage, *more = text.split()[1:]
+        if file.endswith("kubernetes.sh"):
+            assert re.search(rf"(?m)^{stage}\)", script), stage
+        if stage == "run":
+            assert f'"{more[1]}"' in (local if more[0].endswith("local.py") else drills), more
+    files = tool.bundle_files("kubernetes")
+    for name in ("docker/control-plane/Dockerfile", "docker/mlflow/Dockerfile", "docker/exporter/Dockerfile", "docker/frontend/Dockerfile", "docker/frontend/Dockerfile.dockerignore", "docker/cpu-lora-worker/Dockerfile",
+                 "docker/cuda-worker/host-requirements.lock", "deploy/aws/mlflow.lock", "deploy/aws/control.py", "backend/tensorramp/evidence_catalogue.json", "frontend/package-lock.json",
+                 "observability/monitoring_views.sql", "observability/monitoring_role.sql", "observability/prometheus/rules.yml", "deploy/kubernetes/namespaces.yaml", "deploy/kubernetes/values-local.yaml"):
+        assert name in files, name
+    charts = tool.ROOT / "deploy/kubernetes"
+    assert not [str(path) for path in charts.rglob("*") if path.is_file() and path.name != ".DS_Store" and not path.is_symlink() and path.resolve().relative_to(tool.ROOT).as_posix() not in files]
+    for link in filter(Path.is_symlink, charts.rglob("*")):  # made again on the machine
+        assert f"ln -sfn {link.readlink()} {link.relative_to(tool.ROOT)}" in script
+    assert not [name for name in files if name.startswith(("docs/", ".local", ".env")) or name.endswith((".pem", ".key"))]
+
+
 def test_the_platform_bundle_is_enough_to_install(tmp_path):
     """Every project file that the installer, the platform script and the acceptance name must be in it."""
     files = tool.bundle_files("platform")

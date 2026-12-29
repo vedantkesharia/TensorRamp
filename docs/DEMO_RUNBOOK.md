@@ -1,6 +1,6 @@
 # Demonstration and video: runbook
 
-**Status (2026-12-29): prepared and tried out once by a script. NOT recorded.** Recording comes after the Kubernetes run (R3), the independent review (R5) and the final regression (R6). Release criterion R9 is met only when the video has been **rehearsed, recorded and reviewed**: `RELEASE_PLAN.md`.
+**Status (2026-12-29): prepared and tried out once by a script. NOT recorded.** Recording comes after the independent review (R5) and the final regression (R6), and only with the owner's word. Release criterion R9 is met only when the video has been **rehearsed, recorded and reviewed**: `RELEASE_PLAN.md`.
 
 **One rule above all: what is on the screen happens, or is called a recording.** No cut inside the recovery scene, no invented number, no replayed animation presented as live.
 
@@ -11,7 +11,7 @@
 | **Live, managed by TensorRamp, on a CPU** | The job of the video: real service, real container, real checkpoints. The model is tiny and has random weights: **it shows the path, not model quality** |
 | **Recorded, run by hand on Kaggle GPUs** | LoRA against QLoRA, vLLM benchmark, FP16 recovery. TensorRamp did not start them |
 | **Recorded, AWS, CPU** | Two machines, 2026-12-29 |
-| **Recorded, Kubernetes, CPU** | Local cluster; after R3 the newer run |
+| **Recorded, Kubernetes, CPU** | Local cluster of three node containers, 2026-12-29 |
 | **Simulated** | GPU reservation and quarantine. In the video only as part of the limitations |
 
 ## Environment
@@ -37,8 +37,18 @@ caffeinate -i sh                                   # keeps the Mac awake; leave 
 .venv/bin/python scripts/demo.py prepare           # about 1 minute; asks for a new password for "presenter"
 ```
 
-5. Sign in to Grafana and MLflow in two further tabs, choose the last 15 minutes and the environment `demo`. Do this **before** recording, so that no password is ever filmed.
+5. Sign in to Grafana and MLflow in two further tabs, choose the last 15 minutes and the environment `demo`. Do this **before** recording, so that no password is ever filmed. The Grafana password is in the private file `.local/platform/demo/monitoring/grafana-password`.
 6. `.venv/bin/python scripts/demo.py check` after scene 3 shows whether everything answers.
+
+**Tabs, in this order, open before the recording:**
+
+| Tab | Address | Shows at the start |
+|---|---|---|
+| 1 | `http://127.0.0.1:3150` | Landing page, top. **Reload just before scene 1:** the recovery picture draws itself once |
+| 2 | `http://127.0.0.1:3150/login` | Empty login form |
+| 3 | `http://127.0.0.1:5150` | MLflow, list of experiments |
+| 4 | `http://127.0.0.1:3050` | Grafana, signed in, *Control plane*, last 15 minutes, environment `demo` |
+| 5 | `http://127.0.0.1:3050` | Grafana, *Remote workers* |
 
 **Never in the picture:** passwords, private keys, invitation files, `.env`, `.local`, the folder with your name, e-mail addresses, the AWS console, account numbers, instance IDs. `demo.py` prints none of them.
 
@@ -82,7 +92,7 @@ Calm, about 130 words a minute. Text in brackets is an instruction.
 
 **9.** "These results come from real GPUs, and they were run by hand on Kaggle, not by TensorRamp. LoRA against QLoRA on a Tesla T4: here QLoRA was slower and saved no memory at this small size. And vLLM: serving our adapter cost more than half of the throughput."
 
-**10.** "We also ran control plane and worker on two machines in AWS, on CPUs. We cut the network for three minutes and reset the whole worker. Each time the job ended with exactly the same result. On a local Kubernetes cluster, a deleted pod continued on the other node."
+**10.** "We also ran control plane and worker on two machines in AWS, on CPUs. We cut the network for three minutes and reset the whole worker. Each time the job ended with exactly the same result. On a local Kubernetes cluster, a deleted pod continued on the other node, and we deleted the whole database and brought it back from the backup."
 
 **11.** "And what is missing? TensorRamp has never managed a job on a real GPU. The code for it exists and is tested with simulated GPUs only. That is the next step. Thank you."
 
@@ -95,13 +105,39 @@ Calm, about 130 words a minute. Text in brackets is an instruction.
 | 5 | *New job* → *LoRA on a generated model*. Optimizer steps `100`, Learning rate `0.01`, LoRA rank `16`, LoRA alpha `64`, LoRA dropout `0`, Save a checkpoint every `5`. → *Continue*: 1 core, 1 GiB → *Review* → *Submit job* |
 | 6 | At about 40 of 100: `.venv/bin/python scripts/demo.py kill-container` |
 | 6, longer version | `scripts/demo.py kill-agent` with a second job: the whole worker program is killed and started again |
-| 8 | Reload MLflow and Grafana. MLflow shows the run a few seconds after the job ended, Prometheus reads every 15 s |
+| 8 | Reload MLflow and Grafana. **MLflow opens the empty experiment "Default":** choose `TensorRamp/` with the first characters of the job's ID, which stands under the title of the job page. MLflow shows the run a few seconds after the job ended, Prometheus reads every 15 s |
 
 ## Measured in the rehearsal
 
 A script clicked through scenes 1 to 10 in Chrome on 2026-12-29. **That was no recording and no rehearsal by a person.**
 
-REHEARSAL_TABLE
+| Moment | Seconds after *Submit job* |
+|---|---:|
+| First checkpoint visible | 2.3 |
+| Step 40 of 100, container killed | 18 |
+| Finished, loss curve and MLflow entry visible | 55 |
+| Same job without a failure, checkpoint every 10 steps | about 27 |
+
+- The loss went from 2.63 to 2.47. Its axis does not start at zero, and the page says so.
+- Every page answered in about a second, without an error in the browser. `prepare` took about 30 s, `invite` about 10 s.
+- **So scene 6 has 55 s of real time for 80 s of film: speak first, then submit, or hold longer on the timeline of both attempts.**
+- Scene 3 (`invite`) and scene 4 were tried separately, `kill-agent` not yet.
+
+**Expected on the screen:** `invite` ends with "Agent runs. Capacity offered: 1 core, 2 GiB"; `kill-container` prints "Training container … killed. Last accepted checkpoint: step …". The job page then shows *Failed* for attempt 1, *continues from step …* for attempt 2, and at the end *Succeeded* with two released reservations.
+
+## Highlight, 75 seconds
+
+Cut only from the same recording as the long video. No new claims, no music over the narration, and the caption "CPU, live" or "recorded" stays visible.
+
+| Time | Picture, scene of the long video | Spoken |
+|---|---|---|
+| 0:00–0:08 | Landing page, headline and recovery picture (1) | "Machines fail in the middle of training. TensorRamp loses the worker and keeps the training." |
+| 0:08–0:18 | *Review*, then *Submit job* (5) | "A LoRA job, submitted in the browser. The scheduler reserves a real worker, on the CPU." |
+| 0:18–0:40 | Checkpoints appear; terminal: `kill-container`; attempt 1 fails (6). **Uncut** | "Every mark is a verified checkpoint. Now I kill the container. The core is released only after the container is proven gone." |
+| 0:40–0:52 | Attempt 2, "continues from step …", then *Succeeded* and the loss curve (6, 7). One cut, marked "about 20 seconds later" | "The second attempt continues from the last checkpoint. Late messages of the first are refused." |
+| 0:52–1:02 | MLflow run, Grafana (8) | "One result, in PostgreSQL and in MLflow, watched by Prometheus." |
+| 1:02–1:10 | *Inference* with "Real GPU, run by hand" (9) | "Benchmarks on real GPUs were run by hand on Kaggle." |
+| 1:10–1:15 | Closing picture with the limits (11) | "Managing a physical GPU is still to be shown." |
 
 ## Pictures to keep
 
@@ -133,5 +169,5 @@ The same scenes, plus: `kill-agent`; a job above the quota and its refusal; canc
 
 1. Watch it completely, once without sound (secrets, names, paths) and once with a second person (is anything unclear or overstated?).
 2. Compare every spoken number with its source: `QLORA_COMPARISON_EVIDENCE.md`, `VLLM_KAGGLE_EVIDENCE.md`, `AWS_DISTRIBUTED_PLAN.md`, `KUBERNETES_RUNBOOK.md`.
-3. `scripts/demo.py remove`. Raw material stays in the ignored `recordings/`; video files are ignored everywhere in the repository.
+3. **Clean up:** `.venv/bin/python scripts/demo.py remove` stops the demo and deletes its database, files, containers and passwords, nothing else. `sh scripts/tensorramp.sh status` shows that the daily platform is untouched. End `caffeinate` with `exit`. Raw material stays in the ignored `recordings/`; video files are ignored everywhere in the repository.
 4. The owner decides whether and where it is published.

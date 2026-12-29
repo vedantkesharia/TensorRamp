@@ -7,3 +7,4 @@ imagePullPolicy: Never
 nodeSelector: {tensorramp.org/role: control}
 jobApi: {trusted: true}  # the drills submit through a port forward of the operator
 monitoring: {environment: kubernetes-local}
+console: {enabled: true, name: console.internal}  # reached through a port forward, like everything else

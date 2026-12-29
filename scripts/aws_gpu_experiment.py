@@ -46,6 +46,7 @@ PLATFORM_DISK_GB = 30  # the rehearsal of a complete installation: images, packa
 # Sessions without a GPU: they work on the Free account plan. `True` is the control plane alone.
 SESSIONS = {True: {**REHEARSAL, "roles": ("control",)}, "platform": {**REHEARSAL, "roles": ("control",), "disk_gb": PLATFORM_DISK_GB},
             "distributed": {"hours": 3.0, "stop_hours": 2.6, "usd": 1.0, "disk_gb": PLATFORM_DISK_GB, "roles": ("control", "worker")}}
+SESSIONS["kubernetes"] = SESSIONS["distributed"]  # the same two machines and limits as one k3s cluster; other ports
 LEAST_GPU_HOURS = 1.5  # with less time left, a GPU machine could not finish and be cleaned up
 POLICY = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 HOURS_PER_MONTH = 730
@@ -136,6 +137,11 @@ ALLOWED = {
                  r"deploy/aws/(mlflow\.lock|platform-rehearsal\.sh|distributed\.sh|probe\.py)", r"deploy/linux/tensorramp\.service",
                  r"frontend/(app|components|lib|server)/.+\.(tsx?|css|json|svg|ico)", r"frontend/(package(-lock)?\.json|next\.config\.ts|next-env\.d\.ts|tsconfig\.json|postcss\.config\.mjs|proxy\.ts)",
                  r"scripts/(tensorramp|linux_install)\.sh", r"scripts/(local_platform|platform_recovery|monitoring_role|acceptance|recovery_drill|restart_drill|deployment_acceptance|smtp_receiver|distributed_acceptance|build_cpu_lora_worker|build_llm_cpu_worker)\.py")}
+ALLOWED["kubernetes"] = (r"backend/tensorramp/[a-z_]+\.(py|json)", r"ml/tensorramp_ml/[a-z_]+\.py", r"alembic\.ini", r"migrations/(env\.py|script\.py\.mako|versions/[0-9a-z_]+\.py)",
+                         r"observability/.+\.(sql|ya?ml|json)", r"docker/(control-plane|mlflow|exporter|frontend|cpu-lora-worker)/[A-Za-z.-]+", r"docker/cuda-worker/host-requirements\.lock",
+                         r"deploy/kubernetes/(?!tensorramp/files/).+\.(ya?ml|tpl|sh)", r"deploy/kubernetes/tensorramp/files/[a-z]+\.sh", r"deploy/aws/(mlflow\.lock|platform-rehearsal\.sh|kubernetes\.sh|control\.py)",
+                         r"frontend/(app|components|lib|server)/.+\.(tsx?|css|json|svg|ico)", r"frontend/(package(-lock)?\.json|next\.config\.ts|next-env\.d\.ts|tsconfig\.json|postcss\.config\.mjs|proxy\.ts)",
+                         r"scripts/(kubernetes_local|kubernetes_drills|monitoring_role|smtp_receiver|build_cpu_lora_worker|build_llm_cpu_worker)\.py", r"tests/test_managed_llm_dispatch\.py")
 SECRET = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bA(KI|SI)A[0-9A-Z]{16}\b|\bhf_[A-Za-z0-9]{30,}|postgres(ql)?(\+psycopg)?://[^:\s{}'\"]+:[^@\s{}'\"%]{8,}@")
 
 
@@ -376,9 +382,13 @@ def instance_request(role, state, image, subnet, minutes):
         "TagSpecifications": [entry for kind in ("instance", "volume", "network-interface") for entry in tags(state, kind)]}
 
 
-def group_rules(role, groups):
+def group_rules(role, groups, kind=None):
     """No machine accepts anything from the Internet. Outgoing: packages, Systems Manager, and the worker ports between the two."""
     web = [{"IpProtocol": "tcp", "FromPort": port, "ToPort": port, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]} for port in (80, 443)]
+    if kind == "kubernetes":  # joining and the image transfer go to the control machine; WireGuard between the pods goes both ways
+        rule = lambda name, protocol, port: {"IpProtocol": protocol, "FromPort": port, "ToPort": port, "UserIdGroupPairs": [{"GroupId": groups[name]}]}
+        tunnel, server = [rule("worker" if role == "control" else "control", "udp", 51820)], [rule("worker" if role == "control" else "control", "tcp", port) for port in (6443, 9444)]
+        return {"in": tunnel + (server if role == "control" else []), "out": web + tunnel + (server if role == "worker" else [])}
     if "worker" in groups:  # two machines without a GPU: the console over HTTPS is tried from the other machine too
         ports, other = ((3443, 3443), (9443, 9444)), "worker"
     else:
@@ -410,7 +420,7 @@ def prepare(state, report):
     if not state.get("rules"):
         for role in roles:
             group = state["groups"][role]
-            rules = group_rules(role, state["groups"])
+            rules = group_rules(role, state["groups"], state.get("rehearsal"))
             aws("ec2", "revoke-security-group-egress", payload={"GroupId": group, "IpPermissions": [{"IpProtocol": "-1", "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}]})
             aws("ec2", "authorize-security-group-egress", payload={"GroupId": group, "IpPermissions": rules["out"]})
             if rules["in"]:
@@ -503,7 +513,8 @@ def verify():
 
 
 def push(role):
-    data = bundle("platform" if load().get("rehearsal") in ("platform", "distributed") else role).read_bytes()
+    kind = load().get("rehearsal")
+    data = bundle(kind if kind == "kubernetes" else "platform" if kind in ("platform", "distributed") else role).read_bytes()
     parts = [data[i:i + UP_BYTES] for i in range(0, len(data), UP_BYTES)]
 
     def send(item):
@@ -561,6 +572,8 @@ def status():
 
 def close_enrollment():
     groups = load()["groups"]
+    if load().get("rehearsal") == "kubernetes":
+        raise SystemExit("Not for a cluster: its port 9444 only serves the images for ten minutes")
     rules = group_rules("control", groups)["in"]
     aws("ec2", "revoke-security-group-ingress", payload={"GroupId": groups["control"], "IpPermissions": rules})
     aws("ec2", "authorize-security-group-ingress", payload={"GroupId": groups["control"], "IpPermissions": [{**rule, "ToPort": rule["FromPort"]} for rule in rules]})
@@ -640,6 +653,7 @@ def main(argv=None):
             command.add_argument("--rehearsal", action="store_true", help="control plane alone: 2 hours, $1, small disk, no GPU")
             command.add_argument("--platform", action="store_true", help="the same limits, for installing the whole platform: docs/AWS_CPU_REHEARSAL.md")
             command.add_argument("--distributed", action="store_true", help="control and worker without a GPU: 3 hours, $1; docs/AWS_DISTRIBUTED_PLAN.md")
+            command.add_argument("--kubernetes", action="store_true", help="the same two machines as one k3s cluster: 3 hours, $1; docs/AWS_KUBERNETES_PLAN.md")
         if name == "run":
             command.add_argument("--timeout", type=int, default=600)
             command.add_argument("script", help="shell text, or - to read it from standard input")
@@ -653,7 +667,7 @@ def main(argv=None):
         if o.command == "create":
             if not o.approved:
                 parser.error("creating a machine needs an approved session and --approved")
-            return create(o.role, "distributed" if o.distributed else "platform" if o.platform else o.rehearsal, o.zone)
+            return create(o.role, "kubernetes" if o.kubernetes else "distributed" if o.distributed else "platform" if o.platform else o.rehearsal, o.zone)
         if o.command == "run":
             code, out, error = run(o.role, sys.stdin.read() if o.script == "-" else o.script, timeout=o.timeout)
             print(out, end="")

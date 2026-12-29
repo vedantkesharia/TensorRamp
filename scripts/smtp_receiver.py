@@ -14,14 +14,14 @@ import threading
 class Receiver(socketserver.ThreadingTCPServer):
     daemon_threads, allow_reuse_address = True, True
 
-    def __init__(self, port=0, *, identity=None, implicit=False, login=None):
+    def __init__(self, port=0, *, identity=None, implicit=False, login=None, address="127.0.0.1"):
         """identity: PEM file with certificate and key; implicit: TLS from the first byte; login: (name, password), only taken under TLS."""
         self.context, self.implicit, self.login = None, implicit, login
         if identity:
             self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             self.context.load_cert_chain(identity)
         self.messages, self.commands, self.refused, self.script = [], [], set(), "take"  # messages: (sender, recipients, message, encrypted)
-        super().__init__(("127.0.0.1", port), Handler)
+        super().__init__((address, port), Handler)
         self.port = self.server_address[1]
         threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 

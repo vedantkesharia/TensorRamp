@@ -13,13 +13,19 @@ data:
     from sqlalchemy.exc import SQLAlchemyError
     head = ScriptDirectory.from_config(Config("/opt/tensorramp/alembic.ini")).get_current_head()
     engine = create_engine(os.environ["TENSORRAMP_DATABASE_URL"], hide_parameters=True, connect_args={"connect_timeout": 3})
+    said = None
     while True:
         try:
             with engine.connect() as connection:
-                if connection.scalar(text("SELECT version_num FROM alembic_version")) == head:
-                    break
-        except SQLAlchemyError:
-            pass
+                found = connection.scalar(text("SELECT version_num FROM alembic_version"))
+            if found == head:
+                break
+            reason = f"the schema is {found}, needed is {head}"
+        except SQLAlchemyError as error:
+            reason = type(getattr(error, "orig", None) or error).__name__  # never the message: it can name the account
+        if reason != said:
+            print("waiting:", reason, flush=True)
+            said = reason
         time.sleep(1)
 ---
 # The API has no authentication, so no policy lets anything in. Operators use `kubectl port-forward`.
@@ -163,4 +169,8 @@ spec:
         - {name: roles, secret: {secretName: {{ .Values.secrets.databaseRoles }}, defaultMode: 0440}}
         - {name: keys, emptyDir: {medium: Memory, sizeLimit: 1Mi}}
         - {name: checkpoints, persistentVolumeClaim: {claimName: checkpoints}}
+        {{- if .Values.backup.enabled }}
+        # Mounted by no container here. Named, so that the volume exists from the start: `helm upgrade --wait` waits for every claim.
+        - {name: backups, persistentVolumeClaim: {claimName: backups}}
+        {{- end }}
         - {name: tmp, emptyDir: {sizeLimit: 1Gi}}

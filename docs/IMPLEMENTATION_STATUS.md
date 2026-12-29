@@ -15,6 +15,7 @@ Two CPU machines in AWS, 19 minutes, about $0.07, removed afterwards. **No GPU.*
 | Backup restored on the other machine | **Verified on those machines** |
 | Schedule in AWS and timers that end a machine | Created and active, also after the reset. They never had to act |
 | Environment `demo` for recordings (`scripts/demo.py`) | Implemented; **locally verified** with a real job, a killed container, MLflow, Prometheus and Grafana |
+| Way back to the same page after an expired session | Fault found by the browser suite. Fixed, with a test |
 | Charts of today on a cluster | **Pending approval** |
 
 ## Release without a managed GPU; two machines prepared (2026-12-29; no migration)

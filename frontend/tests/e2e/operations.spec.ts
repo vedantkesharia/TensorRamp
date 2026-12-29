@@ -159,7 +159,15 @@ test("an expired session leads to the login and back to the same page", async ({
   await page.goto(url("/console/scheduler?view=pools"));
   await expect(page.getByRole("heading", { level: 1, name: "Scheduler" })).toBeVisible();
   sql(`UPDATE console_sessions SET last_active_at = now() - interval '31 minutes' WHERE ended_at IS NULL AND account_id = (SELECT id FROM console_accounts WHERE username = '${username}')`);
+  // Two refusals arrive one after the other: the later one must not take the login page for the way back.
+  await page.evaluate(() => {
+    const send = window.fetch;
+    let sent = 0;
+    window.fetch = async (...request) => { const answer = await send(...request), body = await answer.text(); if (sent++) await new Promise((done) => setTimeout(done, 400)); return new Response(body, answer); };
+  });
+  await page.evaluate(() => { document.querySelectorAll<HTMLButtonElement>("button[aria-label='Refresh']").forEach((button) => button.click()); }).catch(() => {});
   await page.getByRole("button", { name: "Refresh" }).first().click({ timeout: 2000 }).catch(() => {});  // unless a refresh in the background was faster
+  await page.waitForTimeout(800);
   await expect(page.getByText(/Your session has ended/)).toBeVisible();
   await signIn();
   await expect(page).toHaveURL(url("/console/scheduler?view=pools"));
