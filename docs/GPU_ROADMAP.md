@@ -1,6 +1,6 @@
 # Remaining GPU work
 
-**A plan for review, written 2026-12-27. Nothing here is approved or started.** Every step needs its own approval. Blocker for all of them: the AWS quota for G instances is 0 vCPU (4 needed) and the account is on the Free plan, whose list has no GPU machine.
+**A plan for review, written 2026-12-27. Nothing here is approved or started.** Every step needs its own approval. **The GPU quota of 4 vCPU in `us-east-2` is active** (checked on 2026-12-29 UTC). **Remaining blocker: the account is on the Free plan,** whose [list of machines](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-free-tier-usage.html) has no GPU. If that stays so: *Fallbacks*, below.
 
 | Step | Depends on | GPU machine time | Expected cost | Hard limit to ask for |
 |---|---|---:|---:|---:|
@@ -57,7 +57,7 @@ These questions need no new GPU session. The runs were manual, so they say nothi
 | Pretrained LoRA and QLoRA: memory and speed | Answered on Kaggle; again only if the model or the packages change |
 | Memory for a larger QLoRA model (C) | Kaggle, before paying for it |
 
-**Budget:** $15 to 20 for all remaining sessions (set by the user on 2026-12-28), each approved separately. The quota of 4 vCPU was requested and is not granted yet. The three sessions cost about $8 to 10 together, which leaves room to repeat one.
+**Budget:** $15 to 20 for all remaining sessions (set by the user on 2026-12-28), each approved separately. The three sessions cost about $8 to 10 together, which leaves room to repeat one.
 
 **Done on 2026-12-28: the free Kaggle run of the validation job passed** (`CUDA_FIXTURE_EVIDENCE.md`). It gave the four answers above. No further notebook run is needed before session 1. For Colab Pro, check first that the university's terms allow it.
 
@@ -67,8 +67,8 @@ Details: `AWS_GPU_VALIDATION_PLAN.md`. The control plane part was rehearsed in A
 
 | | |
 |---|---|
-| Still to implement | Nothing known. The control plane setup was rehearsed offline in a Linux container on 2026-12-28; faults found and fixed: `AWS_GPU_RUNBOOK.md` |
-| Prerequisites | GPU quota of 4 vCPU in `us-east-2`; a paid account plan; sign-in by you; about 4 GB of packages on the worker |
+| Still to implement | Nothing known. The control plane setup passed 19 of 19 checks on a real machine on 2026-12-29; `AWS_CPU_REHEARSAL.md` |
+| Prerequisites | A paid account plan; sign-in by you; about 4 GB of packages on the worker. The GPU quota is there |
 | Hardware | One `g4dn.xlarge` (T4, 16 GB), one `m7i-flex.large` |
 | Accepted when | One approved GPU is found by UUID and visible to one container only. The small job finishes in FP16. After a killed agent, a killed container and a lost connection the job continues on the same GPU with a new fencing token. No GPU is released without proof. A stale token is refused. Both machines are gone at the end |
 | Main risks | Quota refused; the agent does not see or match GPU processes on the real host; the Docker build fails. FP16 is no longer one of them |
@@ -122,14 +122,45 @@ Background: `KUBERNETES_PLAN.md`. **Recommendation: a single-node cluster on the
 
 | | |
 |---|---|
-| Still to implement | TLS for the console and `Secure` cookies; an identity provider or a decision against it; the control plane as a normal service with backups and a tested restore; alert delivery to a person |
+| Still to implement | Nothing known. HTTPS, backup with restore, and e-mail exist and are tested on one machine. The installation passed without a GPU: `AWS_CPU_REHEARSAL.md` |
 | Prerequisites | Steps A to E as far as they are kept; the uncommitted work committed and reviewed |
 | Hardware | One `m7i-flex.large`; the GPU machine for at most one hour |
 | Accepted when | Installation from an empty account by the written guide only. An outside port scan finds nothing unplanned. Database roles have exactly their planned rights. A restored backup continues a job. Revoked workers and people are refused. Cost alarms and the shutdown timers fire |
 | Not a replacement for | An independent security review, which is needed before anybody else uses it |
 
+## Fallbacks if no GPU machine is possible in AWS
+
+**Neither is approved. No attempt is made to get around the refusal,** such as other accounts or regions chosen for that purpose. You may answer AWS Support or ask again.
+
+### A. Finish without a managed GPU, no further cost
+
+1. **Done:** `AWS_CPU_REHEARSAL.md`, the complete platform on an independent Linux machine.
+2. Keep the Kaggle results as what they are: real GPU evidence of the training and serving code, by hand.
+3. Name in README and acceptance list: *reservation, isolation, recovery and release of a physical GPU are simulated only.*
+
+An honest end for a portfolio. The central claim about GPUs stays open.
+
+### B. A plain Linux GPU machine from another provider, about $3 to 5 for step A
+
+**What it must be:** a full virtual machine with root, systemd, own Docker with the NVIDIA toolkit, and exactly one GPU. **Rented containers and notebooks do not work:** they hide the host's processes, and the proof of release needs them.
+
+| | Google Compute Engine | Lambda |
+|---|---|---|
+| GPU | T4, 16 GB, as in all earlier runs | A10, 24 GB |
+| Price found on 2026-12-28 | T4 $0.35/h on the [price list](https://cloud.google.com/compute/gpus-pricing); its machine about $0.19/h more (not confirmed) | [$0.75/h](https://lambda.ai/service/gpu-cloud/pricing); trackers name [$1.29/h](https://getdeploying.com/gpus/nvidia-a10) |
+| 4 hours of GPU | about $2.20 | $3.00 to $5.20 |
+| Control plane | Small second machine, about $0.40 | No small machine known: both parts on one, so **no real network between them** |
+| With disk and address | **about $3** | **about $3 to 5** |
+| Hurdle | New projects usually need a GPU quota there too | Often sold out |
+
+**Recommendation: Google,** because the T4 stays comparable and a real second machine is possible. Limits to ask for: 4 hours, $10.
+
+**Still to do before B, locally and free:** `scripts/aws_gpu_experiment.py` creates, guards and removes machines on AWS only. `control-plane.sh` and `worker.sh` run on any Ubuntu 24.04, but another provider needs its own transfer (SSH), its own automatic shutdown and its own check that nothing remains. An A10 also needs a review of the values that assume a T4.
+
+**From you:** account, payment method, approval of provider, machines and limit. AWS credits do not apply.
+
 ## Before the first step
 
-1. You request the quota and change the account plan. No agent does this.
+1. You change the account plan. No agent does this. The quota is active.
 2. Approve step A again on the day, with prices checked: the earlier approval ended with its session.
 3. Approve copying the current source to the two machines.

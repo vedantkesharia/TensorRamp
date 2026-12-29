@@ -1,0 +1,13 @@
+# The console's web server and its HTTPS edge, one image with two commands. For x86-64 and ARM64. NOT BUILT SO FAR: the base image and
+# the packages are a download that needs approval. The same packages and commands run on the development machine and in all browser tests.
+#   docker build -f docker/frontend/Dockerfile -t tensorramp-frontend:local .
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
+WORKDIR /app
+ENV NEXT_TELEMETRY_DISABLED=1
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY frontend/ ./
+RUN node_modules/.bin/next build && rm -rf .next/cache && mkdir .next/cache
+ENV NODE_ENV=production
+USER 65532:65532
+CMD ["node", "node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", "3100"]

@@ -9,7 +9,7 @@ import re
 from datetime import timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, or_, select, true
+from sqlalchemy import func, or_, select, true, update
 from sqlalchemy.orm import Session
 
 from . import admission, gpu_pools, leases, managed_results, preemption, resources, worker_dispatch, worker_metrics
@@ -21,6 +21,7 @@ from .models import (Dispatch, GPURelease, Job, LatestCheckpoint, LocalCPUPool, 
 from .physical_cpu import finish_termination
 from .resource_contracts import HardwareInventory
 from .worker_checkpoint_transfer import _authorized_attempt
+from .worker_runtime import ARCHITECTURES
 
 ENVIRONMENT = "remote-agent-cpu"
 HEARTBEAT_FRESH_SECONDS = 10
@@ -49,10 +50,11 @@ def enroll_pool(engine, agent_id, *, cpu_millicores, ram_bytes, image_id, store,
     environment = (gpu_pools.SIMULATED_ENVIRONMENT if simulated else gpu_pools.ENVIRONMENT) if devices else ENVIRONMENT
     devices = gpu_pools.approved_devices(devices) if devices else []
     with Session(engine) as session, session.begin():
-        if session.get(WorkerIdentity, agent_id, with_for_update=True) is None:
+        # The agent first, as in every request of a running agent. The other order can end in a deadlock with its heartbeat.
+        if session.get(WorkerAgent, agent_id, with_for_update=True) is None or session.get(WorkerIdentity, agent_id, with_for_update=True) is None:
             raise ValueError("Unknown remote worker")
         resources.report_inventory(session, HardwareInventory(
-            worker_id=worker_id, execution_environment=environment, architecture="x86_64" if devices else "arm64",
+            worker_id=worker_id, execution_environment=environment, architecture="x86_64" if devices else "unreported",
             classification="physical", health="unhealthy", devices=devices, cpu_millicores=cpu_millicores, ram_bytes=ram_bytes, generation=1))
         session.add(LocalCPUPool(worker_id=worker_id, daemon_id="agent:" + agent_id, socket="", agent_id=agent_id,
                                  detected_cpu_millicores=cpu_millicores, detected_ram_bytes=ram_bytes))
@@ -74,13 +76,16 @@ def refresh_capacity(session, agent_id, report):
     # Worker before inventory, as in report_inventory.
     row = session.get(WorkerInventory, pool.worker_id, populate_existing=True)
     gpus = row.report["execution_environment"] in gpu_pools.SOURCES
+    # The first good report settles the processor family; the image of the group is for that one.
+    known, reported = row.report["architecture"], ARCHITECTURES.get(report.architecture)
     healthy = (report.health == "healthy" and report.classification == "physical"
                and report.execution_environment == ENVIRONMENT
-               and report.architecture in (gpu_pools.ARCHITECTURES if gpus else ("arm64", "aarch64"))
+               and (reported == "amd64" if gpus else reported is not None and known in ("unreported", *(name for name, family in ARCHITECTURES.items() if family == reported)))
                and report.cpu_millicores >= row.report["cpu_millicores"] and report.ram_bytes >= row.report["ram_bytes"])
     pool.detected_cpu_millicores, pool.detected_ram_bytes = report.cpu_millicores, report.ram_bytes
     resources.report_inventory(session, HardwareInventory.model_validate({
-        **row.report, "health": "healthy" if healthy else "unhealthy", "generation": row.report["generation"] + 1,
+        **row.report, "health": "healthy" if healthy else "unhealthy",
+        "architecture": report.architecture if healthy and known == "unreported" else known, "generation": row.report["generation"] + 1,
         "devices": gpu_pools.with_availability(session, row.report["devices"], _now(session))}))
 
 
@@ -328,14 +333,22 @@ def control_step(engine, *, startup_seconds=30, quarantine_seconds=QUARANTINE_SE
                     _quarantine(session, row)
     with Session(engine) as session:
         # A silent agent gets no new work. Otherwise its unanswered launches would use up a job's attempts.
-        groups = list(session.scalars(select(SupervisorGroup.id).join(
+        waiting = select(SupervisedJob.job_id).join(Job, Job.id == SupervisedJob.job_id).where(
+            SupervisedJob.group_id == SupervisorGroup.id, Job.state == "queued").exists()
+        found = session.execute(select(SupervisorGroup.id, waiting, SupervisorGroup.scheduler_poll_until).join(
             LocalCPUPool, LocalCPUPool.worker_id == SupervisorGroup.scheduler_pool_id)
             .join(WorkerAgent, WorkerAgent.id == LocalCPUPool.agent_id)
             .join(WorkerIdentity, WorkerIdentity.agent_id == WorkerAgent.id).where(
             chosen, SupervisorGroup.runtime.in_((CPU_RUNTIME, GPU_RUNTIME) if enable_gpu else (CPU_RUNTIME,)),
             WorkerIdentity.revoked_at.is_(None), WorkerIdentity.confirmed_at.is_not(None),
-            WorkerAgent.heartbeat_at > func.clock_timestamp() - timedelta(seconds=HEARTBEAT_FRESH_SECONDS),
-            select(SupervisedJob.job_id).join(Job, Job.id == SupervisedJob.job_id).where(
-                SupervisedJob.group_id == SupervisorGroup.id, Job.state == "queued").exists())))
+            WorkerAgent.heartbeat_at > func.clock_timestamp() - timedelta(seconds=HEARTBEAT_FRESH_SECONDS))).all()
+        groups, now = [group for group, queued, _ in found if queued], _now(session)
+        idle = [group for group, queued, until in found if not queued and (until is None or until < now + timedelta(seconds=2))]
+    if idle:
+        # Without a job there is nothing to rank. But whoever wants to submit one must see that these workers are being served.
+        with Session(engine) as session, session.begin():
+            session.execute(update(SupervisorGroup).where(SupervisorGroup.id.in_(
+                select(SupervisorGroup.id).where(SupervisorGroup.id.in_(idle)).order_by(SupervisorGroup.id).with_for_update(skip_locked=True)))
+                .values(scheduler_poll_until=func.clock_timestamp() + timedelta(seconds=5)).execution_options(synchronize_session=False))
     return [launch for launch in (reserve_next(engine, group, startup_seconds, durable_dispatch=True)
                                   for group in groups) if launch]

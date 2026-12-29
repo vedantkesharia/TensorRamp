@@ -51,7 +51,7 @@ const stack = [["Control plane", "Python, FastAPI, SQLAlchemy, PostgreSQL 17"], 
 
 export default function LandingPage() {
   const find = evidence();
-  const recovery = find("kubernetes-recovery"), lost = find("kubernetes-lost-node"), preemption = find("kubernetes-preemption"), vllm = find("vllm-lora"), tuning = find("lora-qlora"), aws = find("aws-control-plane"), simulated = find("gpu-scheduling"), timings = find("kubernetes-timings");
+  const recovery = find("kubernetes-recovery"), lost = find("kubernetes-lost-node"), preemption = find("kubernetes-preemption"), vllm = find("vllm-lora"), tuning = find("lora-qlora"), aws = find("aws-installation"), resumed = find("cuda-resume"), simulated = find("gpu-scheduling"), timings = find("kubernetes-timings");
   const timeline = recordedLanes(recovery.timeline!);
   const steps = [
     ["The lease runs out", fact(lost, "Authority ended"), "The control plane stops trusting the worker. A new attempt gets a higher fencing token, and every late message with the old one is refused."],
@@ -142,7 +142,7 @@ export default function LandingPage() {
         <Section id="evidence">
           <h2 id="evidence-title" className={title}>What has been shown, and where</h2>
           <div className="mt-8 divide-y divide-line border-y border-line">
-            {[recovery, lost, tuning, vllm, aws, simulated].map((record) => (
+            {[recovery, lost, tuning, vllm, resumed, aws, simulated].map((record) => (
               <div key={record.id} className="grid gap-x-8 gap-y-1.5 py-4 md:grid-cols-[13rem_1fr_13rem]"><h3 className="font-semibold">{record.title}</h3><p className="max-w-[68ch] text-soft">{record.summary}</p><p className="md:text-right"><Scope value={record.scope} /></p></div>))}
           </div>
           <div className="mt-5 grid gap-x-8 gap-y-1.5 md:grid-cols-[13rem_1fr]"><h3 className="font-semibold">Not shown yet</h3><p className="max-w-[72ch] text-soft">Training on several physical machines, GPU jobs under TensorRamp’s own scheduler, GPUs in Kubernetes, and load beyond these small tests.</p></div>

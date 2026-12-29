@@ -1,6 +1,7 @@
 """Worker launch boundary for restricted local CPU processes."""
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -10,6 +11,10 @@ from typing import IO, Dict, Protocol
 from uuid import uuid4
 
 from .nvidia import UUID
+
+
+# What kernels, Docker and people call the two supported processor families, and what an image calls them.
+ARCHITECTURES = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "amd64", "amd64": "amd64"}
 
 
 def sandbox_profile(workspace: Path, staging: Path, store: Path):
@@ -138,7 +143,8 @@ class MacSandboxRuntime:
 
 
 class LinuxContainerRuntime:
-    architecture, label, module = "arm64", "cpu-worker-v1", "tensorramp_ml.local_worker"
+    # Only an image for this very machine: emulation would change speed and, for training, results.
+    architecture, label, module = ARCHITECTURES.get(platform.machine(), "unsupported"), "cpu-worker-v1", "tensorramp_ml.local_worker"
     allowed_env = {"PATH", "LANG", "GPG_KEY", "PYTHON_VERSION", "PYTHON_SHA256", "PYTHONPATH",
                    "PYTHONDONTWRITEBYTECODE", "HF_HUB_OFFLINE", "HF_DATASETS_OFFLINE"}
 

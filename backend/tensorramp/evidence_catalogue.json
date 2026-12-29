@@ -4,7 +4,7 @@
   "local_cpu": "Real training processes and containers on one Mac. CPU only.",
   "kubernetes_cpu": "Real pods in a local Kubernetes cluster of three node containers on one Mac. CPU only.",
   "simulated_gpu": "Real scheduler and database, invented GPUs. No GPU was used.",
-  "aws_rehearsal": "The control plane on one real AWS machine for about five minutes. No training and no GPU."
+  "aws_rehearsal": "One real AWS machine without a GPU, removed afterwards. Control plane and worker shared it."
  },
  "records": [
   {
@@ -356,6 +356,38 @@
    "source": "docs/QLORA_COMPARISON_EVIDENCE.md"
   },
   {
+   "id": "cuda-resume",
+   "title": "GPU training killed and resumed",
+   "scope": "manual_gpu",
+   "date": "2026-12-28",
+   "summary": "The GPU worker's own small FP16 job, killed after step 6 of 12 and continued by a new process. Every adapter value and loss equals the uninterrupted run.",
+   "facts": [
+    {
+     "label": "Checks",
+     "value": "23 of 23 passed",
+     "note": null,
+     "number": null
+    },
+    {
+     "label": "Largest difference",
+     "value": "0",
+     "note": "between interrupted and uninterrupted run",
+     "number": 0
+    },
+    {
+     "label": "Hardware",
+     "value": "Tesla T4, one visible",
+     "note": null,
+     "number": null
+    }
+   ],
+   "limitations": [
+    "A tiny generated model; the earlier run with Qwen was not equal bit by bit",
+    "No scheduler, agent or container of TensorRamp was involved"
+   ],
+   "source": "docs/CUDA_FIXTURE_EVIDENCE.md"
+  },
+  {
    "id": "gpu-scheduling",
    "title": "Exclusive GPU scheduling",
    "scope": "simulated_gpu",
@@ -370,8 +402,8 @@
     },
     {
      "label": "Physical status",
-     "value": "waiting for an AWS GPU quota",
-     "note": null,
+     "value": "never run on a GPU",
+     "note": "implemented; no machine with a GPU is available to it",
      "number": null
     }
    ],
@@ -411,6 +443,38 @@
     "No training, no GPU"
    ],
    "source": "docs/AWS_GPU_VALIDATION_PLAN.md"
+  },
+  {
+   "id": "aws-installation",
+   "title": "Installed on an empty Linux machine",
+   "scope": "aws_rehearsal",
+   "date": "2026-12-29",
+   "summary": "The whole platform by the written guide on Ubuntu 24.04 in AWS: training on the CPU, a killed worker, a restart and a hard reset in the middle of a job, backup and restore.",
+   "facts": [
+    {
+     "label": "Whole chain",
+     "value": "151 s",
+     "note": "the second run; the first needed one correction",
+     "number": null
+    },
+    {
+     "label": "Result after an interruption",
+     "value": "equal to the undisturbed job",
+     "note": null,
+     "number": null
+    },
+    {
+     "label": "Estimated cost",
+     "value": "about $0.13",
+     "note": "by list prices",
+     "number": null
+    }
+   ],
+   "limitations": [
+    "Worker and control plane shared one machine",
+    "No GPU"
+   ],
+   "source": "docs/AWS_CPU_REHEARSAL.md"
   }
  ]
 }

@@ -6,6 +6,8 @@
 
 > Since migration 0035 only the init containers use the owner of the database. API and worker server use the role `scheduler`, the publisher `tracking` (secret `tensorramp-database-roles`). Rendered and checked offline; **not installed on a cluster**. The control-plane image must be rebuilt first.
 
+> Since the evening of 2026-12-28 the chart also has an alert receiver with optional e-mail, a nightly backup, and the console with HTTPS (off by default). **Rendered and checked offline; never installed.** Before an installation: rebuild both images. The console also needs the frontend image, `docker/frontend/Dockerfile`, which was never built (it downloads a Node.js image).
+
 ## Parts
 
 | Path | Content |
@@ -66,6 +68,16 @@ kubectl -n tensorramp-control port-forward deploy/mlflow 5105
 kubectl -n tensorramp-monitoring port-forward deploy/grafana 3001:3000   # user admin, .local/k8s/private/grafana-password
 ```
 
+## Console, alerts, backup
+
+| Value | Effect |
+|---|---|
+| `console.enabled`, `console.name`, `console.allowedCidrs` | Console over HTTPS under this name, only for these addresses. Needs a secret with certificate and key, named in `values.yaml` |
+| `alerts.mail.enabled`, `serverCidrs`, `port` | E-mail; settings and password come from a secret. The receiver itself always runs with monitoring |
+| `backup.enabled`, `backup.schedule`, `backup.keep` | Nightly dump and checkpoint copy. Limits and restore: `BACKUP_AND_RECOVERY.md` |
+
+In a cluster the console's *System* page shows Prometheus, Grafana and MLflow as unreachable, because network rules forbid the way. Its own metrics are not collected.
+
 ## Verify
 
 ```sh
@@ -101,4 +113,4 @@ Each takes under a minute and writes JSON to `.local/k8s/evidence`. `lost-node` 
 - One Mac, one Docker, three node containers: two nodes are separate kubelets, not separate machines.
 - The volumes are directories of one node. On network storage a volume can get a new device number, and TensorRamp then refuses the registered store. This must be solved before cloud use.
 - PostgreSQL traffic inside the cluster is limited by network policy but not encrypted. Worker traffic uses mutual TLS.
-- PostgreSQL is a single instance without backup.
+- PostgreSQL is a single instance. Its nightly backup stays in the same cluster and is not encrypted.

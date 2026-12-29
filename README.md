@@ -1,79 +1,161 @@
 # TensorRamp
-Train. Evaluate. Optimize. Deploy.
 
-TensorRamp is an early-stage local control plane for reproducible open-weight model experiments. Phase 1 local database and API verification passed. Phase 2 runs deterministic CPU training with checkpoint recovery. A Phase 3 personal Kaggle GPU LoRA pilot completed at limited scope. Phase 4 demonstrates fenced CPU checkpoint and result publication, natural lease-expiry recovery, and broker restart using macOS workers and an ARM64 Linux container on Docker Desktop. Phase 5 adds transactional exclusive simulated GPU admission and real resource-backed local CPU container execution, confirmed container reclamation, logical tenant quotas, estimated-budget accounting and durable scheduling events, with persistent FIFO/priority/aging/weighted tenant ordering, independent placement policies and opt-in cooperative checkpoint-aware CPU preemption. The seeded placement comparison remains a simulation. Physical GPU scheduling, production isolation, distributed workers, cloud execution and serving remain future work.
+**A small, self-hosted control plane for training and evaluating open-weight language models.** It decides which job may use which processor or GPU, starts it in an isolated container, keeps its checkpoints, recovers it after a failure, and records what happened.
 
-## Local setup
-Once installed, `sh scripts/tensorramp.sh setup` and `start` run the whole platform; the console then shows what is missing.
+> **State, 2026-12-29.** Everything on CPU is verified on one development Mac and on one empty Linux machine. LoRA, QLoRA and vLLM were measured on real GPUs, but **by hand on Kaggle, outside TensorRamp's control. TensorRamp has not yet managed a job on a physical GPU.** See [What is verified](#what-is-verified) and [Limits](#limits).
 
-Follow [local development](docs/LOCAL_DEVELOPMENT.md) to start the dedicated PostgreSQL 17 Compose service, migrate both databases and run verification. API documentation is available at `/docs`. This API has no login: its job routes answer only if the process has `TENSORRAMP_TRUSTED_JOB_API=1`; for daily use there is the console. Submit a manifest to `POST /jobs` with an optional `Idempotency-Key` header. `GET /jobs/{id}/manifest` exports it. Keep the unauthenticated development server bound to localhost.
+| | |
+|---|---|
+| Backend | Python, FastAPI, PostgreSQL 17, SQLAlchemy, Alembic |
+| Training | PyTorch, Transformers, PEFT (LoRA), bitsandbytes (QLoRA, manual runs) |
+| Frontend | Next.js, React, TypeScript |
+| Operation | Docker, Helm, MLflow, Prometheus, Grafana |
 
-AWS and Bedrock are disabled placeholders. No external execution exists. See docs/IMPLEMENTATION_STATUS.md for limitations.
+## Architecture
 
-See [Phase 2 experiment evidence](docs/PHASE_2_EXPERIMENT.md), the [Phase 3 Kaggle pilot summary](docs/PHASE_3_KAGGLE_EVIDENCE.md), the [validated LoRA/QLoRA comparison summary](docs/QLORA_COMPARISON_EVIDENCE.md), and the [vLLM base-versus-LoRA serving benchmark](docs/VLLM_KAGGLE_EVIDENCE.md). GPU experiments are manual and require the approvals and resource checks in their runbooks.
-
-## Fresh clone and local verification
-
-Use Python supported by `pyproject.toml`, Docker Desktop/Compose, and the instructions in [local development](docs/LOCAL_DEVELOPMENT.md). That guide creates an ignored project-local `.env` with a random password and the required variables: `TENSORRAMP_POSTGRES_PASSWORD`, `TENSORRAMP_POSTGRES_PORT`, `TENSORRAMP_DATABASE_URL`, and `TENSORRAMP_TEST_DATABASE_URL`. `.env.example` contains placeholders only; replace them locally and never commit `.env`. The ignore rules also exclude local AWS/Kaggle/SSH credential directories and private-key files.
-
-From the project root, after creating `.venv`, installing `.[test]`, and setting up `.env` as documented:
-
-```sh
-set -a
-source .env
-set +a
-docker compose -f compose.yaml up -d --wait --wait-timeout 120
-.venv/bin/alembic upgrade head
-TENSORRAMP_DATABASE_URL="$TENSORRAMP_TEST_DATABASE_URL" .venv/bin/alembic upgrade head
-HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 .venv/bin/python -m pytest -q -rs
+```mermaid
+flowchart LR
+  person([Browser]) -- HTTPS --> edge[HTTPS server]
+  edge --> web[Next.js console] --> api[Console API<br/>login, roles, tenants]
+  api --> db[(PostgreSQL<br/>only authority)]
+  scheduler[Scheduler and<br/>worker server] --> db
+  agent1[Worker agent] -- mutual TLS + credential --> scheduler
+  agent1 --> box1[Training container<br/>no network, no secrets]
+  scheduler --> store[(Checkpoint store)]
+  db --> publisher[Publisher] --> mlflow[MLflow]
+  exporter[Exporter] --> db
+  prometheus[Prometheus] --> exporter
+  prometheus --> grafana[Grafana]
+  prometheus --> receiver[Alert receiver] -- SMTP, optional --> operator([Operator])
 ```
 
-The project is **not fully reproducible from Git alone**: Python packages and the PostgreSQL image are external dependencies, and manual Kaggle experiments require separately obtained model/data assets, platform access, and approval. Curated evidence summaries and limitations in `docs/` are intended for version control; raw benchmark JSON, checkpoints, model weights, executed notebooks, Kaggle ZIPs and downloaded evidence remain local and ignored. The summaries do not replace those raw artifacts.
+PostgreSQL decides. MLflow, Prometheus and the console only show; if they fail, jobs go on. More: [ARCHITECTURE.md](docs/ARCHITECTURE.md) and 41 [decision records](docs/decisions).
 
-## Monitoring
+## Scheduling and resources
 
-A read-only metrics exporter, JSON logs, alert rules and Grafana dashboards are in `backend/tensorramp/exporter.py`, `backend/tensorramp/oplog.py` and `observability/`. They run locally with Docker Compose, on loopback only. Setup, access, results and limits: `docs/OBSERVABILITY.md`.
+- **Admission in one transaction:** capacity, tenant quota and estimated budget are checked and reserved together, so two jobs can never get the same capacity.
+- **Order:** priorities, aging against starvation, and fair shares between tenants. Placement is a separate, exchangeable policy.
+- **Preemption** only at a checkpoint, and only for jobs that support it.
+- **Exclusive GPUs:** a GPU is reserved by its UUID. It is given back only with proof that the container and its processes ended; otherwise it stays in quarantine. *Shown with simulated GPUs.*
 
-Remote CPU workers connect over mutual TLS with a second, separate credential and run as their own process: `docs/REMOTE_WORKERS.md`. Tested on one machine; no GPU.
+## Checkpoints and recovery
 
-Helm charts for the whole system, with workers that run training as Kubernetes pods: `docs/KUBERNETES_RUNBOOK.md`. Verified on a local CPU cluster only.
-
-## Frontend
-
-A landing page and an operations console: training and inference analytics, login with roles, submitting, cancelling and repeating CPU jobs. Local only. `docs/FRONTEND.md`, `docs/CONSOLE_SECURITY.md`.
-
-## Operation
-
-HTTPS for a private network: `docs/CONSOLE_SECURITY.md`. Backup and restore: `docs/BACKUP_AND_RECOVERY.md`. Linux: `docs/LINUX_INSTALLATION.md`. Internal security review: `docs/SECURITY_REVIEW.md`.
-
-## Pre-push review
-
-This workspace is a Git repository on branch `main` with an `origin` remote. Commits and pushes are made manually. Before pushing, review status and both staged/unstaged diffs; run a redacted secret scan and inspect large-file candidates:
-
-```sh
-git status --short --branch
-git diff --check
-git diff --stat
-git diff
-git diff --cached --check
-git diff --cached
-gitleaks dir --redact .
-find . -type f -size +10M -not -path './.git/*' -print
+```mermaid
+sequenceDiagram
+  participant S as Scheduler
+  participant A as Worker, attempt 1
+  participant B as Worker, attempt 2
+  S->>A: start, fencing token 1
+  A->>S: checkpoint step 2, 4 (hashed, atomic)
+  Note over A: worker is killed
+  S->>S: lease ends, container proven gone
+  S->>B: start from step 4, fencing token 2
+  A--xS: late message with token 1 is refused
+  B->>S: result, accepted once
 ```
 
-The reviewed notebook allowlist is `phase3_colab_pilot.ipynb`, `phase3_kaggle_cpu_check.ipynb`, `phase3_kaggle_pilot.ipynb`, `cuda_comparison_kaggle_t4x2_approved_45m.ipynb`, `qlora_comparison_kaggle_v4.ipynb`, `vllm_lora_benchmark_kaggle_v1.ipynb`, and `vllm_lora_benchmark_kaggle_v2.ipynb`. Stage only reviewed source, tests, migrations, configuration templates, setup documentation, and those notebooks; do not stage `.env`, `artifacts/`, `.local/`, `output_*`, or raw experiment results. After reviewing the staged diff and confirming the secret/large-file scans, commit and push manually:
+Leases find a lost worker. A fencing token makes its late messages worthless. Each checkpoint holds model, optimizer, random state and data position, so a resumed job reaches the **same final adapter bytes** as an undisturbed one (12 of 12 losses equal, CPU). The FP16 training program showed the same on a real T4, run by hand.
+
+## Training, tracking and serving benchmarks
+
+Manual runs on one Tesla T4, `Qwen2.5-0.5B-Instruct`:
+
+| LoRA against QLoRA, 8 steps, one run each | LoRA (FP16) | QLoRA (NF4) |
+|---|---:|---:|
+| Input tokens per second | 3,200 | 2,362 |
+| GPU memory reserved | 6.04 GiB | 5.97 GiB |
+| Run with evaluation | 125 s | 221 s |
+
+**For a model this small QLoRA saves almost nothing and is slower.** Eight steps say nothing about training quality.
+
+| vLLM 0.23.0, 2,640 requests, all successful | Base | With LoRA adapter |
+|---|---:|---:|
+| Output tokens/s, 1 request at a time | 147 | 46 |
+| Output tokens/s, 16 at a time | 1,082 | 416 |
+| p95 latency, 1 at a time | 884 ms | 2,807 ms |
+| p95 latency, 16 at a time | 1,875 ms | 4,851 ms |
+
+**Serving the adapter cost 62 to 69% of the throughput** on this GPU and version. Median of three repeats, 128 output tokens, closed loop. Methods and limits: [vLLM](docs/VLLM_KAGGLE_EVIDENCE.md), [LoRA and QLoRA](docs/QLORA_COMPARISON_EVIDENCE.md), [FP16 job of the CUDA worker](docs/CUDA_FIXTURE_EVIDENCE.md).
+
+Every result goes to MLflow through an outbox in the database: it arrives late rather than never, and a repeated delivery changes nothing.
+
+## Console, monitoring, security
+
+- **Console:** login with roles, tenants, quotas, submitting and cancelling jobs, live state, analytics of the runs above. [FRONTEND.md](docs/FRONTEND.md)
+- **Monitoring:** 26 alert rules and Grafana dashboards. The receiver tells *ended* from *no data*: missing telemetry is reported as `UNKNOWN`, never as an all-clear. Optional e-mail over standard SMTP. [OBSERVABILITY.md](docs/OBSERVABILITY.md)
+- **Security:** HTTPS with `__Host-` cookies, Argon2id, mutual TLS plus a revocable credential for workers, six restricted database roles, containers without network or rights, encrypted secrets in backups. Reviewed internally only. [SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md)
+- **Backup and restore** of the whole platform into an empty environment, with every table and file compared. [BACKUP_AND_RECOVERY.md](docs/BACKUP_AND_RECOVERY.md)
+
+![Grafana dashboard of the control plane](docs/images/observability/tensorramp-control-plane.png)
+
+## Set up
+
+You need Docker with Compose, Python, Node.js 22.18 or newer, 8 GB of memory and about 15 GB of disk. No GPU.
+
+**Linux** (verified on an empty Ubuntu 24.04 machine, see [LINUX_INSTALLATION.md](docs/LINUX_INSTALLATION.md)):
 
 ```sh
-git add .gitignore .env.example AGENTS.md .github README.md alembic.ini compose.yaml configs docker docs migrations backend ml scripts tests pyproject.toml
-git add notebooks/phase3_colab_pilot.ipynb notebooks/phase3_kaggle_cpu_check.ipynb notebooks/phase3_kaggle_pilot.ipynb notebooks/cuda_comparison_kaggle_t4x2_approved_45m.ipynb notebooks/qlora_comparison_kaggle_v4.ipynb notebooks/vllm_lora_benchmark_kaggle_v1.ipynb notebooks/vllm_lora_benchmark_kaggle_v2.ipynb
-git status --short
-git diff --cached --check
-git diff --cached
-gitleaks dir --redact .
-git commit
-git push origin main
+sh scripts/linux_install.sh check       # says what is missing, changes nothing
+sh scripts/linux_install.sh node        # only if Node.js is missing or old
+sh scripts/linux_install.sh packages    # locked Python and Node.js packages
+sh scripts/linux_install.sh images      # pinned images; builds the training image
 ```
 
-Run the pre-push large-file check above before committing and investigate anything over 10 MiB. Do not treat `.gitignore` as protection for files already tracked or present in Git history. No full secret scan of the Git history has been recorded; `gitleaks` was not installed at the last audit.
+**macOS:** follow [LOCAL_DEVELOPMENT.md](docs/LOCAL_DEVELOPMENT.md) for packages and images.
 
-A native CUDA worker for one exclusive NVIDIA GPU is implemented and off by default: `docs/CUDA_WORKER.md`. It has only run against a simulated GPU host.
+**Then, on both:**
+
+```sh
+sh scripts/tensorramp.sh setup
+sh scripts/tensorramp.sh create-administrator --username NAME
+sh scripts/tensorramp.sh start          # console: http://127.0.0.1:3100/console
+sh scripts/tensorramp.sh worker --name "Local CPU" --cpu 2 --memory-gib 2
+```
+
+The console then lists what is still missing until the first job can run. Everything listens on this machine only.
+
+**Try the whole path** in a separate, empty environment (about 2 minutes; it removes only what it created):
+
+```sh
+.venv/bin/python scripts/deployment_acceptance.py --discard
+```
+
+It installs, sets up HTTPS, enrolls a worker over mutual TLS, trains a small LoRA model, kills the worker, compares the recovered result, checks MLflow, metrics and mail, makes a backup, and restores it elsewhere.
+
+| More | |
+|---|---|
+| Workers on other machines | [REMOTE_WORKERS.md](docs/REMOTE_WORKERS.md) |
+| Kubernetes and Helm | [KUBERNETES_RUNBOOK.md](docs/KUBERNETES_RUNBOOK.md) |
+| Tests | `.venv/bin/python -m pytest -q` with the variables of [LOCAL_DEVELOPMENT.md](docs/LOCAL_DEVELOPMENT.md); results in [TESTING.md](docs/TESTING.md) |
+
+## What is verified
+
+| Claim | Evidence |
+|---|---|
+| Scheduling, fencing, recovery, checkpoints, remote workers, console, backup | **Locally verified:** real processes, PostgreSQL and CPU containers on one Mac |
+| Helm charts with CPU pods, lost node, preemption | **Locally verified** on a local cluster on 2026-12-27; later changes are rendered only |
+| Installation on an empty Linux machine, restart and hard reset during a job | **Verified** on one Ubuntu 24.04 machine in AWS on 2026-12-29: [AWS_CPU_REHEARSAL.md](docs/AWS_CPU_REHEARSAL.md) |
+| Control plane for the GPU session on AWS | Verified there too, without a GPU |
+| Reservation, isolation and release of GPUs | **Simulated** |
+| LoRA, QLoRA, vLLM, FP16 recovery on a T4 | **GPU-verified by hand**, not managed by TensorRamp |
+
+The complete list: [PROJECT_ACCEPTANCE.md](docs/PROJECT_ACCEPTANCE.md).
+
+## Limits
+
+- **No managed GPU job yet.** Pretrained LoRA, QLoRA and vLLM serving are not available as managed jobs. Next steps, cost and fallbacks: [GPU_ROADMAP.md](docs/GPU_ROADMAP.md).
+- Worker, HTTPS and restore were never tried between two machines.
+- No independent security review, and no scan for known vulnerabilities. **Do not put it on the internet.**
+- One organization, one PostgreSQL without a standby, no second factor. Containers share the kernel, so run only images you trust.
+- Benchmarks are single pilots on one GPU type, not general statements.
+
+## Repository
+
+| Folder | Content |
+|---|---|
+| `backend/`, `ml/`, `frontend/` | Control plane and agents, training and evaluation, console |
+| `migrations/`, `tests/` | Database schema, tests |
+| `deploy/`, `docker/`, `observability/` | Helm charts, AWS and Linux files, images, alert rules and dashboards |
+| `notebooks/`, `docs/` | Reviewed Kaggle notebooks without outputs, documents |
+
+Secrets, model weights, checkpoints, raw results, backups and executed notebooks are ignored by Git, so the evidence documents hold their hashes instead. Before a push: `git status`, `git diff --cached`, and `pytest tests/test_repository_hygiene.py`. An ignore rule does not protect a file that is already tracked.

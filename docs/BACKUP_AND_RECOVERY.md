@@ -18,9 +18,9 @@ The platform may keep running. **Write down two things in another place:** the p
 | Checkpoints | All of the registered store |
 | Registered evidence files | Each one named by the database; `--without-evidence` leaves them out and lists them |
 | MLflow | Its database, copied while it runs, and its files |
-| Settings | Worker offer, HTTPS |
+| Settings | Worker offer, HTTPS, remote workers, mail server |
 | Passwords and keys: `.env`, role files, console certificates, Grafana | One file, encrypted with the passphrase (Argon2id, AES-256-GCM). Without a passphrase they are left out |
-| Authority of remote workers | Only with `--secret-folder FOLDER` |
+| Authority of remote workers | Included and encrypted when set up with `remote-workers`; from another folder with `--secret-folder FOLDER` |
 
 **Not included:** Prometheus history, Grafana's own database (dashboards are in Git), logs, alert journal, Docker images, the source code.
 
@@ -65,7 +65,22 @@ Afterwards every table is compared with the manifest and every registered file w
 | Newer schema than the code | Refused |
 | Other MLflow version | Refused, because MLflow changes its database itself |
 | PostgreSQL | Tested with 17 to 17 |
-| Kubernetes and AWS installations | **No integration.** Copy the database with `pg_dump` and the volumes by hand. The AWS experiment is thrown away after its evidence is copied |
+| Kubernetes | Own nightly job, see below |
+| AWS experiment | None: it is thrown away after its evidence is copied |
+
+## In a cluster
+
+`backup.enabled` in the chart starts a job every night: `pg_dump`, then the checkpoint store, both with SHA-256, on their own volume; the last seven are kept. A failed run is never shown as a backup. **The script was tested with a restore in a PostgreSQL container; the job itself never ran in a cluster.**
+
+**Not encrypted, and in the same cluster:** copy the backups out and encrypt them. MLflow, passwords and authorities are not included. To restore, into an **empty** installation with API, worker server and publisher scaled to 0:
+
+```sh
+sha256sum -c SHA256SUMS
+pg_restore --no-owner --exit-on-error -d tensorramp database.dump
+tar -C /data -xf store.tar
+```
+
+Then revoke the old workers or enroll them again before the services start.
 
 ## Measured
 

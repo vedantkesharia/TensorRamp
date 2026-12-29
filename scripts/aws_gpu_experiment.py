@@ -2,7 +2,7 @@
 
 preflight            read-only: identity, quota, offers, prices, images, network, leftovers; writes the cost estimate
 bundle               the reviewed source files for both machines, with hashes; uploads nothing
-create control|gpu   one instance with its own security group, automatic shutdown and tags
+create ROLE          one instance with its own security group, automatic shutdown and tags: control, gpu, or worker (a second machine without a GPU)
 run ROLE -- COMMAND  a shell command through Systems Manager
 verify               run every check on the control plane; only if all pass may a GPU machine be created
 push ROLE            transfer the bundle and check every hash on the machine
@@ -42,6 +42,10 @@ QUOTAS = {"control": ("L-1216C47A", 2), "gpu": ("L-DB2E81BA", 4)}  # On-Demand v
 MAX_HOURS, REVIEW_USD, LIMIT_USD = 4.0, 5.0, 10.0
 STOP_HOURS = {"control": 3.75, "gpu": 3.5}  # after the first billable resource; the machine removes itself then
 REHEARSAL = {"hours": 2.0, "stop_hours": 1.75, "usd": 1.0, "disk_gb": 16}  # control plane alone; a GPU machine is refused
+PLATFORM_DISK_GB = 30  # the rehearsal of a complete installation: images, packages and a training image need about 15 GB
+# Sessions without a GPU: they work on the Free account plan. `True` is the control plane alone.
+SESSIONS = {True: {**REHEARSAL, "roles": ("control",)}, "platform": {**REHEARSAL, "roles": ("control",), "disk_gb": PLATFORM_DISK_GB},
+            "distributed": {"hours": 3.0, "stop_hours": 2.6, "usd": 1.0, "disk_gb": PLATFORM_DISK_GB, "roles": ("control", "worker")}}
 LEAST_GPU_HOURS = 1.5  # with less time left, a GPU machine could not finish and be cleaned up
 POLICY = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 HOURS_PER_MONTH = 730
@@ -51,11 +55,16 @@ UP_BYTES, DOWN_BYTES = 30_000, 17_400
 
 # --- limits: plain arithmetic, no cloud access ---------------------------------------------------------------------
 
+def like(role):
+    """A worker without a GPU is the same kind of machine as the control plane."""
+    return "control" if role == "worker" else role
+
+
 def cost(prices, hours, transfer_gb=1.0, disks=None):
     """Estimate in USD. `hours`: {role: hours}. Volumes are charged for as long as their machine exists."""
     parts = {}
     for role, value in hours.items():
-        parts[role + "_instance"] = prices[TYPES[role]] * value
+        parts[role + "_instance"] = prices[TYPES[like(role)]] * value
         parts[role + "_disk"] = prices["gp3_gb_month"] * (disks or DISK_GB)[role] * value / HOURS_PER_MONTH
         parts[role + "_address"] = prices["ipv4_hour"] * value
     parts["transfer_out"] = prices["transfer_out_gb"] * transfer_gb if hours else 0.0
@@ -71,15 +80,29 @@ def hours_used(state, now, *, until=None):
     return result
 
 
+def session(state):
+    """Limits of a session without a GPU."""
+    return SESSIONS[state["rehearsal"]]
+
+
+def disks(state):
+    return dict.fromkeys(session(state)["roles"], session(state)["disk_gb"]) if state.get("rehearsal") else None
+
+
 def may_create(role, state, prices, now):
     """Why this machine must not be created now, or None."""
     if role in state["instances"]:
         return "this machine was already created once"
     if state.get("rehearsal"):
-        if role != "control":
-            return "a rehearsal has no GPU machine"
-        planned = cost(prices, {role: REHEARSAL["hours"]}, disks={role: REHEARSAL["disk_gb"]})["total"]
-        return "the projected cost reaches the rehearsal limit" if planned >= REHEARSAL["usd"] else None
+        limits = session(state)
+        if role not in limits["roles"]:
+            return "a rehearsal has no GPU machine" if role == "gpu" else "this session has one machine"
+        if now - (state.get("first_billable_at") or now) > (limits["stop_hours"] - 1) * 3600:
+            return "too little time is left"
+        planned = cost(prices, dict.fromkeys(limits["roles"], limits["hours"]), disks=disks(state))["total"]
+        return "the projected cost reaches the rehearsal limit" if planned >= limits["usd"] else None
+    if role not in TYPES:
+        return "this session has no second machine without a GPU"
     started = state.get("first_billable_at") or now
     remaining = started + STOP_HOURS[role] * 3600 - now
     if role == "gpu":
@@ -106,7 +129,13 @@ ALLOWED = {
                        r"observability/monitoring_[a-z_]+\.sql", r"observability/prometheus/rules\.yml",
                        r"observability/grafana/(dashboards/[a-z-]+\.json|provisioning/dashboards/tensorramp\.yml)",
                        r"scripts/monitoring_role\.py", r"deploy/aws/(compose\.yaml|prometheus\.yml|mlflow\.lock|grafana/datasource\.yml)"),
-    "gpu": BOTH + (r"docker/cuda-worker/[A-Za-z.-]+", r"scripts/build_(cuda|llm_cpu)_worker\.py")}
+    "gpu": BOTH + (r"docker/cuda-worker/[A-Za-z.-]+", r"scripts/build_(cuda|llm_cpu)_worker\.py"),
+    # what a person needs who installs the whole platform on one Linux machine, without documents, tests and notebooks
+    "platform": (r"backend/tensorramp/[a-z_]+\.(py|json)", r"ml/tensorramp_ml/[a-z_]+\.py", r"alembic\.ini", r"migrations/(env\.py|script\.py\.mako|versions/[0-9a-z_]+\.py)", r"pyproject\.toml",
+                 r"compose(\.observability(\.linux)?)?\.yaml", r"observability/.+\.(sql|ya?ml|json)", r"docker/(exporter|postgres|cpu-lora-worker)/[A-Za-z.-]+", r"docker/cuda-worker/host-requirements\.lock",
+                 r"deploy/aws/(mlflow\.lock|platform-rehearsal\.sh|distributed\.sh|probe\.py)", r"deploy/linux/tensorramp\.service",
+                 r"frontend/(app|components|lib|server)/.+\.(tsx?|css|json|svg|ico)", r"frontend/(package(-lock)?\.json|next\.config\.ts|next-env\.d\.ts|tsconfig\.json|postcss\.config\.mjs|proxy\.ts)",
+                 r"scripts/(tensorramp|linux_install)\.sh", r"scripts/(local_platform|platform_recovery|monitoring_role|acceptance|recovery_drill|restart_drill|deployment_acceptance|smtp_receiver|distributed_acceptance|build_cpu_lora_worker|build_llm_cpu_worker)\.py")}
 SECRET = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bA(KI|SI)A[0-9A-Z]{16}\b|\bhf_[A-Za-z0-9]{30,}|postgres(ql)?(\+psycopg)?://[^:\s{}'\"]+:[^@\s{}'\"%]{8,}@")
 
 
@@ -222,6 +251,7 @@ def leftovers():
         found[name] = [item[identifier] for item in aws("ec2", command, payload={"Filters": by_tag, **extra})[key]]
     found["instances"] = [i["InstanceId"] for r in aws("ec2", "describe-instances", payload={"Filters": by_tag})["Reservations"]
                           for i in r["Instances"] if i["State"]["Name"] != "terminated"]
+    found["schedules"] = [s["Name"] for s in aws("scheduler", "list-schedules", "--name-prefix", "trgpu-")["Schedules"]]
     found["roles"] = [r["RoleName"] for r in aws("iam", "list-roles", "--path-prefix", "/tr-experiment/")["Roles"]]
     found["profiles"] = [p["InstanceProfileName"] for p in aws("iam", "list-instance-profiles", "--path-prefix", "/tr-experiment/")["InstanceProfiles"]]
     return found
@@ -297,15 +327,47 @@ def network():
 
 
 def user_data(minutes):
-    """Two timers on the machine itself. Powering off terminates it, whether or not anybody is connected."""
+    """Three timers on the machine itself. Powering off terminates it, whether or not anybody is connected. The first two live in memory
+    and would be lost if the machine restarted, planned or not, so the third is on its disk and names a fixed time."""
     return (f"#!/bin/bash\nshutdown -P +{minutes}\n"
-            f"systemd-run --on-active={minutes + 3}min --unit=experiment-deadline /usr/bin/systemctl poweroff --force\n")
+            f"systemd-run --on-active={minutes + 3}min --unit=experiment-deadline /usr/bin/systemctl poweroff --force\n"
+            f"end=$(date -u -d '+{minutes} minutes' '+%Y-%m-%d %H:%M:%S UTC')\n"
+            "cat >/etc/systemd/system/experiment-end.service <<X\n[Unit]\nDescription=End of the experiment\n[Service]\nType=oneshot\nExecStart=/usr/bin/systemctl poweroff --force\nX\n"
+            "cat >/etc/systemd/system/experiment-end.timer <<X\n[Unit]\nDescription=End of the experiment\n[Timer]\nOnCalendar=$end\nPersistent=true\n[Install]\nWantedBy=timers.target\nX\n"
+            "systemctl daemon-reload\nsystemctl enable --now experiment-end.timer\nsync\n")
+
+
+def schedule_end(role, state, at):
+    """A schedule in AWS that terminates the machine even if its own timers fail and nobody is connected. Its role can end machines
+    with this experiment's tag and do nothing else."""
+    name = f"{state['id']}-end"
+    if not state.get("end_role"):
+        trust = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "scheduler.amazonaws.com"}, "Action": "sts:AssumeRole"}]}
+        arn = aws("iam", "create-role", payload={"RoleName": name, "Path": "/tr-experiment/", "AssumeRolePolicyDocument": json.dumps(trust), "Tags": tags(state)})["Role"]["Arn"]
+        state["end_role"] = arn
+        store(state)
+        aws("iam", "put-role-policy", payload={"RoleName": name, "PolicyName": "end", "PolicyDocument": json.dumps({"Version": "2012-10-17", "Statement": [
+            {"Effect": "Allow", "Action": "ec2:TerminateInstances", "Resource": f"arn:aws:ec2:{REGION}:*:instance/*", "Condition": {"StringEquals": {f"ec2:ResourceTag/{TAG}": state["id"]}}}]})})
+    request = {"Name": f"{state['id']}-{role}", "ScheduleExpression": f"at({datetime.fromtimestamp(at, timezone.utc):%Y-%m-%dT%H:%M:%S})", "ScheduleExpressionTimezone": "UTC",
+               "FlexibleTimeWindow": {"Mode": "OFF"}, "ActionAfterCompletion": "DELETE",
+               "Target": {"Arn": "arn:aws:scheduler:::aws-sdk:ec2:terminateInstances", "RoleArn": state["end_role"], "Input": json.dumps({"InstanceIds": [state["instances"][role]["id"]]})}}
+    for retry in range(12):
+        try:
+            aws("scheduler", "create-schedule", payload=request)
+            break
+        except AwsError as error:
+            if "assume" not in str(error) or retry == 11:
+                raise SystemExit(f"The schedule that ends the machine was not created: {error}. Run teardown now")
+            time.sleep(5)  # a new role needs a few seconds to become visible
+    found = aws("scheduler", "get-schedule", "--name", request["Name"])
+    if found["State"] != "ENABLED" or found["ScheduleExpression"] != request["ScheduleExpression"]:
+        raise SystemExit("The schedule that ends the machine is not active. Run teardown now")
 
 
 def instance_request(role, state, image, subnet, minutes):
-    disk = REHEARSAL["disk_gb"] if state.get("rehearsal") else DISK_GB[role]
+    disk = (disks(state) or DISK_GB)[role]
     return {
-        "ImageId": image["id"], "InstanceType": TYPES[role], "MinCount": 1, "MaxCount": 1, "ClientToken": f"{state['id']}-{role}-{subnet[-8:]}",
+        "ImageId": image["id"], "InstanceType": TYPES[like(role)], "MinCount": 1, "MaxCount": 1, "ClientToken": f"{state['id']}-{role}-{subnet[-8:]}",
         "InstanceInitiatedShutdownBehavior": "terminate", "IamInstanceProfile": {"Name": state["role"]},
         "MetadataOptions": {"HttpTokens": "required", "HttpPutResponseHopLimit": 1, "HttpEndpoint": "enabled", "InstanceMetadataTags": "disabled"},
         "NetworkInterfaces": [{"DeviceIndex": 0, "SubnetId": subnet, "Groups": [state["groups"][role]], "AssociatePublicIpAddress": True, "DeleteOnTermination": True}],
@@ -317,8 +379,12 @@ def instance_request(role, state, image, subnet, minutes):
 def group_rules(role, groups):
     """No machine accepts anything from the Internet. Outgoing: packages, Systems Manager, and the worker ports between the two."""
     web = [{"IpProtocol": "tcp", "FromPort": port, "ToPort": port, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]} for port in (80, 443)]
-    peer = lambda other: [{"IpProtocol": "tcp", "FromPort": 9443, "ToPort": 9444, "UserIdGroupPairs": [{"GroupId": groups[other]}]}]
-    return {"in": peer("gpu") if role == "control" else [], "out": web + (peer("control") if role == "gpu" else [])}
+    if "worker" in groups:  # two machines without a GPU: the console over HTTPS is tried from the other machine too
+        ports, other = ((3443, 3443), (9443, 9444)), "worker"
+    else:
+        ports, other = ((9443, 9444),), "gpu"
+    peer = lambda name: [{"IpProtocol": "tcp", "FromPort": low, "ToPort": high, "UserIdGroupPairs": [{"GroupId": groups[name]}]} for low, high in ports]
+    return {"in": peer(other) if role == "control" and groups.get(other) else [], "out": web + (peer("control") if role == other else [])}
 
 
 def prepare(state, report):
@@ -334,7 +400,7 @@ def prepare(state, report):
         aws("iam", "add-role-to-instance-profile", "--instance-profile-name", state["id"], "--role-name", state["id"])
         state["role"] = state["id"]
         store(state)
-    roles = ("control",) if state.get("rehearsal") else tuple(TYPES)
+    roles = session(state)["roles"] if state.get("rehearsal") else tuple(TYPES)
     for role in roles:
         if role not in state["groups"]:
             created = aws("ec2", "create-security-group", payload={
@@ -344,7 +410,7 @@ def prepare(state, report):
     if not state.get("rules"):
         for role in roles:
             group = state["groups"][role]
-            rules = {**group_rules(role, {"gpu": None, **state["groups"]}), **({"in": []} if state.get("rehearsal") else {})}
+            rules = group_rules(role, state["groups"])
             aws("ec2", "revoke-security-group-egress", payload={"GroupId": group, "IpPermissions": [{"IpProtocol": "-1", "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}]})
             aws("ec2", "authorize-security-group-egress", payload={"GroupId": group, "IpPermissions": rules["out"]})
             if rules["in"]:
@@ -356,7 +422,7 @@ def prepare(state, report):
 def create(role, rehearsal=False, zone=None):
     report, state, now = json.loads((FOLDER / "preflight.json").read_text()), load(), time.time()
     age = now - datetime.fromisoformat(report["checked_at"]).timestamp()
-    if state["id"] and bool(state.get("rehearsal")) != rehearsal:
+    if state["id"] and (state.get("rehearsal") or False) != rehearsal:
         raise SystemExit("Refused: another experiment is recorded; finish it and move its record away")
     state["rehearsal"] = rehearsal
     if rehearsal:
@@ -368,12 +434,13 @@ def create(role, rehearsal=False, zone=None):
         raise SystemExit(f"Refused: {reason}")
     prepare(state, report)
     zones = [state["zone"]] if state.get("zone") else sorted(set(report["network"]["zones"]) & set(report["zones"]["gpu"]) & set(report["zones"]["control"]))
-    if zone and (zone not in report["network"]["zones"] or zone not in report["zones"][role]):
+    if zone and (zone not in report["network"]["zones"] or zone not in report["zones"][like(role)]):
         raise SystemExit("Refused: this zone does not offer the machine")
     zone = zone or zones[0]
     now = time.time()
+    stop_hours = session(state)["stop_hours"] if rehearsal else STOP_HOURS[role]
     first = state.get("first_billable_at") or now
-    request = instance_request(role, state, report["images"][role], report["network"]["zones"][zone], int((first + (REHEARSAL["stop_hours"] if rehearsal else STOP_HOURS[role]) * 3600 - now) / 60))
+    request = instance_request(role, state, report["images"][like(role)], report["network"]["zones"][zone], int((first + (stop_hours) * 3600 - now) / 60))
     for retry in range(6):
         try:
             made, = aws("ec2", "run-instances", payload=request)["Instances"]
@@ -383,8 +450,9 @@ def create(role, rehearsal=False, zone=None):
                 raise
             time.sleep(5)  # a new profile needs a few seconds to become visible to EC2
     state.update(first_billable_at=first, zone=state.get("zone") or zone)
-    state["instances"][role] = {"id": made["InstanceId"], "address": made["PrivateIpAddress"], "created_at": now, "image": report["images"][role]["id"]}
+    state["instances"][role] = {"id": made["InstanceId"], "address": made["PrivateIpAddress"], "created_at": now, "image": report["images"][like(role)]["id"]}
     store(state)
+    schedule_end(role, state, first + (stop_hours) * 3600 + 360)  # after the machine's own timers
     began = time.time()
     aws("ec2", "wait", "instance-running", "--instance-ids", made["InstanceId"])
     behavior = aws("ec2", "describe-instance-attribute", "--instance-id", made["InstanceId"], "--attribute", "instanceInitiatedShutdownBehavior")
@@ -397,7 +465,10 @@ def create(role, rehearsal=False, zone=None):
         if time.time() - began > 420:
             raise SystemExit("Systems Manager does not reach the machine. Do not open SSH; run teardown")
         time.sleep(5)
-    print(json.dumps({"role": role, "zone": zone, "volumes": len(volumes), "encrypted": all(v["Encrypted"] for v in volumes), "reachable_after_seconds": round(time.time() - began)}))
+    code, out, _ = run(role, "cloud-init status --wait >/dev/null; systemctl is-active experiment-end.timer && systemctl list-timers experiment-end.timer --no-legend", timeout=300)
+    if code:
+        raise SystemExit("The deadline that survives a restart was not set. Run teardown now")
+    print(json.dumps({"role": role, "zone": zone, "deadline_on_disk": " ".join(out.split()[1:5]), "volumes": len(volumes), "encrypted": all(v["Encrypted"] for v in volumes), "reachable_after_seconds": round(time.time() - began)}))
 
 
 def run(role, script, *, timeout=600, quiet=False):
@@ -432,7 +503,7 @@ def verify():
 
 
 def push(role):
-    data = bundle(role).read_bytes()
+    data = bundle("platform" if load().get("rehearsal") in ("platform", "distributed") else role).read_bytes()
     parts = [data[i:i + UP_BYTES] for i in range(0, len(data), UP_BYTES)]
 
     def send(item):
@@ -480,20 +551,19 @@ def pull(role, remote, local):
 def status():
     state, prices, now = load(), json.loads((FOLDER / "preflight.json").read_text())["prices_usd"], time.time()
     first = state.get("first_billable_at")
-    end = first and first + (REHEARSAL["hours"] if state.get("rehearsal") else MAX_HOURS) * 3600
-    disks = {"control": REHEARSAL["disk_gb"]} if state.get("rehearsal") else None
+    end = first and first + (session(state)["hours"] if state.get("rehearsal") else MAX_HOURS) * 3600
     return {"experiment": state["id"], "elapsed_hours": first and round((now - first) / 3600, 3),
             "latest_end_utc": end and (datetime.fromtimestamp(end, timezone.utc) + timedelta()).isoformat(timespec="seconds"),
-            "estimated_so_far_usd": cost(prices, hours_used(state, now), 0.0, disks)["total"],
-            "estimated_if_run_to_the_end_usd": cost(prices, hours_used(state, now, until=end), disks=disks)["total"],
+            "estimated_so_far_usd": cost(prices, hours_used(state, now), 0.0, disks(state))["total"],
+            "estimated_if_run_to_the_end_usd": cost(prices, hours_used(state, now, until=end), disks=disks(state))["total"],
             "machines": {role: "ended" if item.get("ended_at") else "created" for role, item in state["instances"].items()}}
 
 
 def close_enrollment():
     groups = load()["groups"]
-    aws("ec2", "revoke-security-group-ingress", payload={"GroupId": groups["control"], "IpPermissions": group_rules("control", groups)["in"]})
-    aws("ec2", "authorize-security-group-ingress", payload={"GroupId": groups["control"], "IpPermissions": [
-        {"IpProtocol": "tcp", "FromPort": 9443, "ToPort": 9443, "UserIdGroupPairs": [{"GroupId": groups["gpu"]}]}]})
+    rules = group_rules("control", groups)["in"]
+    aws("ec2", "revoke-security-group-ingress", payload={"GroupId": groups["control"], "IpPermissions": rules})
+    aws("ec2", "authorize-security-group-ingress", payload={"GroupId": groups["control"], "IpPermissions": [{**rule, "ToPort": rule["FromPort"]} for rule in rules]})
     print("Port 9444 closed")
 
 
@@ -546,6 +616,10 @@ def teardown():
     step("profile", lambda: aws("iam", "delete-instance-profile", "--instance-profile-name", name))
     step("policy", lambda: aws("iam", "detach-role-policy", "--role-name", name, "--policy-arn", POLICY))
     step("role", lambda: aws("iam", "delete-role", "--role-name", name))
+    for schedule in aws("scheduler", "list-schedules", "--name-prefix", name)["Schedules"]:
+        step("schedule", lambda: aws("scheduler", "delete-schedule", "--name", schedule["Name"]))
+    step("end policy", lambda: aws("iam", "delete-role-policy", "--role-name", name + "-end", "--policy-name", "end"))
+    step("end role", lambda: aws("iam", "delete-role", "--role-name", name + "-end"))
     remaining = leftovers()
     state["removed_at"] = time.time() if not any(remaining.values()) else None
     store(state)
@@ -559,11 +633,13 @@ def main(argv=None):
         commands.add_parser(name)
     for name in ("bundle", "create", "run", "push", "pull"):
         command = commands.add_parser(name)
-        command.add_argument("role", choices=tuple(TYPES))
+        command.add_argument("role", choices=(*TYPES, "platform" if name == "bundle" else "worker"))
         if name == "create":
             command.add_argument("--approved", action="store_true", help="this session was approved to create billable machines")
             command.add_argument("--zone", help="another zone, if the first one has no capacity; traffic between zones costs $0.01 per GB each way")
             command.add_argument("--rehearsal", action="store_true", help="control plane alone: 2 hours, $1, small disk, no GPU")
+            command.add_argument("--platform", action="store_true", help="the same limits, for installing the whole platform: docs/AWS_CPU_REHEARSAL.md")
+            command.add_argument("--distributed", action="store_true", help="control and worker without a GPU: 3 hours, $1; docs/AWS_DISTRIBUTED_PLAN.md")
         if name == "run":
             command.add_argument("--timeout", type=int, default=600)
             command.add_argument("script", help="shell text, or - to read it from standard input")
@@ -571,11 +647,13 @@ def main(argv=None):
             command.add_argument("remote")
             command.add_argument("local", type=Path)
     o = parser.parse_args(argv)
+    if sys.platform == "darwin":  # a sleeping Mac stops watching while the machines go on
+        subprocess.Popen(["/usr/bin/caffeinate", "-is", "-w", str(os.getpid())], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         if o.command == "create":
             if not o.approved:
                 parser.error("creating a machine needs an approved session and --approved")
-            return create(o.role, o.rehearsal, o.zone)
+            return create(o.role, "distributed" if o.distributed else "platform" if o.platform else o.rehearsal, o.zone)
         if o.command == "run":
             code, out, error = run(o.role, sys.stdin.read() if o.script == "-" else o.script, timeout=o.timeout)
             print(out, end="")

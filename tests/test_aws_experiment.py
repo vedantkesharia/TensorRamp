@@ -30,7 +30,7 @@ class Cloud:
         self.instances = {"i-other": {"InstanceId": "i-other", "State": {"Name": "running"}, "Tags": other}}
         self.groups = {"sg-other": {"GroupId": "sg-other", "Tags": other, "IpPermissions": [], "IpPermissionsEgress": []}}
         self.volumes = {"vol-other": {"VolumeId": "vol-other", "Tags": other}}
-        self.iam, self.calls, self.launched, self.fail = set(), [], [], set()
+        self.iam, self.calls, self.launched, self.fail, self.schedules, self.policies = set(), [], [], set(), {}, {}
 
     def __call__(self, service, action, *rest, payload=None, region=None):
         self.calls.append(action)
@@ -64,10 +64,23 @@ class Cloud:
             assert not self.groups[rest[1]]["IpPermissions"], "a group that is still named by a rule cannot be deleted"
             del self.groups[rest[1]]
             return {}
+        if service == "scheduler":
+            if action == "create-schedule":
+                self.schedules[payload["Name"]] = {**payload, "State": "ENABLED"}
+            elif action == "delete-schedule":
+                del self.schedules[rest[1]]
+            return self.schedules.get(rest[1]) if action == "get-schedule" else {"Schedules": list(self.schedules.values())}
+        if action == "put-role-policy":
+            self.policies[payload["RoleName"]] = json.loads(payload["PolicyDocument"])
+            return {}
+        if action == "delete-role-policy":
+            self.policies.pop(rest[1], None)
+            return {}
         if service == "iam":
             kind = "profile" if "profile" in action else "role"
             if action.startswith("create"):
                 self.iam.add((kind, payload.get("RoleName") or payload.get("InstanceProfileName")))
+                return {"Role": {"Arn": "arn:role/" + payload.get("RoleName", "")}}
             elif action in ("delete-role", "delete-instance-profile"):
                 self.iam.discard((kind, rest[1]))
             elif action.startswith("list"):
@@ -95,6 +108,7 @@ def cloud(tmp_path, monkeypatch):
     fake = Cloud()
     monkeypatch.setattr(tool, "aws", fake)
     monkeypatch.setattr(tool, "FOLDER", tmp_path)
+    monkeypatch.setattr(tool, "run", lambda *_, **__: (0, "active\nTue 2026-12-29 01:53:57 UTC 1h left", ""))
     (tmp_path / "preflight.json").write_text(json.dumps({**GOOD, "checked_at": datetime.now(timezone.utc).isoformat()}))
     return fake
 
@@ -157,7 +171,7 @@ def test_machines_are_private_bounded_and_removed_without_touching_others(cloud)
         volume, = request["BlockDeviceMappings"]
         assert volume["Ebs"] == {"VolumeSize": disk, "VolumeType": "gp3", "Encrypted": True, "DeleteOnTermination": True}
         minutes = [int(value) for value in re.findall(r"\+(\d+)|=(\d+)min", request["UserData"]) for value in value if value]
-        assert len(minutes) == 2 and max(minutes) < tool.MAX_HOURS * 60
+        assert len(minutes) == 3 and max(minutes) < tool.MAX_HOURS * 60
         assert {entry["ResourceType"] for entry in request["TagSpecifications"]} == {"instance", "volume", "network-interface"}
     groups = tool.load()["groups"]
     inbound = {role: cloud.groups[group]["IpPermissions"] for role, group in groups.items()}
@@ -193,10 +207,139 @@ def test_rehearsal_has_one_closed_machine_and_never_a_gpu(cloud, tmp_path):
     assert cloud.instances["i-other"]["State"]["Name"] == "running" and set(cloud.volumes) == {"vol-other"}
 
 
+def test_platform_rehearsal_differs_only_in_disk_and_files(cloud, tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    (tmp_path / "preflight.json").write_text(json.dumps({**GOOD, "problems": ["gpu quota is 0 vCPU, 4 needed"], "checked_at": datetime.now(timezone.utc).isoformat()}))
+    tool.create("control", rehearsal="platform")
+    request, = cloud.launched
+    assert request["BlockDeviceMappings"][0]["Ebs"]["VolumeSize"] == 30 and request["InstanceType"] == "m7i-flex.large"
+    assert max(int(v) for v in re.findall(r"(?:\+|=)(\d+)", request["UserData"])) < 120
+    assert cloud.groups[tool.load()["groups"]["control"]]["IpPermissions"] == [] and tool.status()["estimated_if_run_to_the_end_usd"] < 0.5
+    for other in (True, False):
+        with pytest.raises(SystemExit, match="another experiment"):
+            tool.create("control", rehearsal=other)
+    asked = []
+    monkeypatch.setattr(tool, "bundle", lambda name: asked.append(name) or (_ for _ in ()).throw(SystemExit))
+    with pytest.raises(SystemExit):
+        tool.push("control")
+    assert asked == ["platform"] and tool.teardown()["passed"]
+
+
+def test_a_restart_does_not_lose_the_deadline(cloud, monkeypatch):
+    """Seen on the first real machine: after a restart both timers in memory were gone."""
+    text = tool.user_data(100)
+    assert text.index("shutdown -P +100") < text.index("OnCalendar=$end") < text.index("enable --now experiment-end.timer") and "Persistent=true" in text and "WantedBy=timers.target" in text
+    assert subprocess.run(["bash", "-n"], input=text, text=True).returncode == 0
+    script = (tool.ROOT / "deploy/aws/platform-rehearsal.sh").read_text()
+    restart = script[script.index("\nreboot|crash)"):script.index("\nafter)")]
+    assert restart.index("is-active -q experiment-end.timer") < restart.index("systemctl reboot") < restart.index("sysrq-trigger") and "Not restarted" in restart
+    monkeypatch.setattr(tool, "run", lambda *_, **__: (3, "inactive", ""))
+    with pytest.raises(SystemExit, match="teardown"):
+        tool.create("control")
+    assert tool.load()["instances"] and tool.teardown()["passed"]
+
+
+def test_aws_ends_the_machines_even_if_they_do_not_end_themselves(cloud):
+    from datetime import datetime, timezone
+    tool.create("control")
+    tool.store({**tool.load(), "control_verified": True})
+    tool.create("gpu")
+    state = tool.load()
+    for role in tool.TYPES:
+        schedule = cloud.schedules[f"{state['id']}-{role}"]
+        assert json.loads(schedule["Target"]["Input"]) == {"InstanceIds": [state["instances"][role]["id"]]} and schedule["Target"]["Arn"].endswith(":ec2:terminateInstances")
+        end = datetime.strptime(schedule["ScheduleExpression"], "at(%Y-%m-%dT%H:%M:%S)").replace(tzinfo=timezone.utc).timestamp() - state["first_billable_at"]
+        assert tool.STOP_HOURS[role] * 3600 < end < tool.MAX_HOURS * 3600
+    rule, = cloud.policies[state["id"] + "-end"]["Statement"]
+    assert rule["Action"] == "ec2:TerminateInstances" and rule["Condition"] == {"StringEquals": {"ec2:ResourceTag/" + tool.TAG: state["id"]}}
+    assert tool.teardown()["passed"] and not cloud.schedules and not cloud.policies and not cloud.iam
+    cloud.fail = {"create-schedule"}
+    tool.store({"id": None, "instances": {}, "groups": {}, "role": None})
+    with pytest.raises(SystemExit, match="teardown"):
+        tool.create("control")
+
+
+def test_two_machines_without_a_gpu_see_only_each_other(cloud, tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    (tmp_path / "preflight.json").write_text(json.dumps({**GOOD, "problems": ["gpu machines are not offered on the Free account plan"], "checked_at": datetime.now(timezone.utc).isoformat()}))
+    for role in ("control", "worker"):
+        tool.create(role, rehearsal="distributed")
+    with pytest.raises(SystemExit, match="no GPU"):
+        tool.create("gpu", rehearsal="distributed")
+    assert [r["InstanceType"] for r in cloud.launched] == ["m7i-flex.large"] * 2 and all(r["BlockDeviceMappings"][0]["Ebs"]["Encrypted"] for r in cloud.launched)
+    assert all(max(int(v) for v in re.findall(r"(?:\+|=)(\d+)", r["UserData"])) < 180 for r in cloud.launched) and len(cloud.schedules) == 2
+    groups = tool.load()["groups"]
+    control, worker = (cloud.groups[groups[role]] for role in ("control", "worker"))
+    assert worker["IpPermissions"] == [] and all(rule["UserIdGroupPairs"] == [{"GroupId": groups["worker"]}] and "IpRanges" not in rule for rule in control["IpPermissions"])
+    assert [(rule["FromPort"], rule["ToPort"]) for rule in control["IpPermissions"]] == [(3443, 3443), (9443, 9444)]
+    assert all("UserIdGroupPairs" not in rule for rule in control["IpPermissionsEgress"]), "the control plane never connects to a worker"
+    tool.close_enrollment()
+    assert [(rule["FromPort"], rule["ToPort"]) for rule in control["IpPermissions"]] == [(3443, 3443), (9443, 9443)]
+    asked = []
+    monkeypatch.setattr(tool, "bundle", lambda name: asked.append(name) or (_ for _ in ()).throw(SystemExit))
+    with pytest.raises(SystemExit):
+        tool.push("worker")
+    assert asked == ["platform"] and 0.5 < tool.status()["estimated_if_run_to_the_end_usd"] < 1
+    assert tool.teardown()["passed"] and set(cloud.groups) == {"sg-other"} and not cloud.iam and not cloud.schedules
+
+
+def test_the_session_sends_no_secret_and_stops_at_a_failure(tmp_path, monkeypatch, capsys):
+    import distributed_session as session
+    sent = []
+
+    def run(role, script, **_):
+        sent.append((role, script))
+        answers = {" invitation": "-----BEGIN CMS-----", " offer ": "a" * 64, " image ": "sha256:" + "b" * 64}
+        return (0, next((value for key, value in answers.items() if key in script), '{"authority_of_ended_attempt": {"epoch": 1}}'), "")
+    monkeypatch.setattr(tool, "run", run)
+    monkeypatch.setattr(tool, "load", lambda: {"instances": {"control": {"address": "10.0.0.5"}}})
+    monkeypatch.setattr(session, "RECORD", tmp_path / "record.json")
+    monkeypatch.setattr(tool, "push", lambda role: 0)
+    monkeypatch.setattr(tool, "pull", lambda *_: None)
+    assert not session.main([]) and "teardown" in capsys.readouterr().out
+    script = (tool.ROOT / "deploy/aws/distributed.sh").read_text() + (tool.ROOT / "deploy/aws/platform-rehearsal.sh").read_text()
+    for role, text in sent:
+        name, stage = re.match(r"bash /opt/tensorramp/src/deploy/aws/([a-z-]+\.sh) ([a-z]+)", text).groups()
+        assert re.search(rf"(?m)^(?:\w+ ?\| ?)*{stage}(?: ?\| ?\w+)*\)", script), stage
+    order = [text.split()[2] + " " + " ".join(text.split()[3:5]) for _, text in sent]
+    assert order.index("stage close") < next(i for i, name in enumerate(order) if name.startswith("offer image"))  # both use the same port
+    monkeypatch.setattr(tool, "run", lambda *_, **__: (1, "", "broken"))
+    with pytest.raises(SystemExit, match="broken"):
+        session.main(["--from", "baseline"])
+    with pytest.raises(AssertionError):
+        session.call("control", "distributed.sh", "stage; rm")
+
+
+def test_the_platform_bundle_is_enough_to_install(tmp_path):
+    """Every project file that the installer, the platform script and the acceptance name must be in it."""
+    files = tool.bundle_files("platform")
+    named = set()
+    for name in ("scripts/linux_install.sh", "scripts/tensorramp.sh", "scripts/local_platform.py", "scripts/acceptance.py", "deploy/aws/platform-rehearsal.sh", "docker/exporter/Dockerfile"):
+        named |= set(re.findall(r"(?<![\w./-])((?:scripts|deploy|docker|observability|backend|frontend)/[\w./-]+\.\w+|compose[\w.]*\.yaml|alembic\.ini)", files[name].decode()))
+    optional = {"scripts/build_llm_cpu_worker.py", "frontend/server/edge.ts"}
+    assert {name for name in named if (tool.ROOT / name).is_file()} - optional <= set(files), {name for name in named if (tool.ROOT / name).is_file()} - set(files)
+    for name, data in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(data)
+    done = subprocess.run([sys.executable, "-c", "import sys; sys.path[:0] = ['scripts', 'backend', 'ml']; import deployment_acceptance, build_cpu_lora_worker as b, pathlib; "
+                           "pathlib.Path('context').mkdir(); b.fill(pathlib.Path('context')); import tensorramp.console_api, tensorramp.remote_server, tensorramp.worker_agent, tensorramp.alert_receiver"],
+                          cwd=tmp_path, capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)})
+    assert done.returncode == 0, done.stderr[-1500:]
+
+
+def test_verification_waits_for_services_that_are_starting(monkeypatch):
+    answers = [{"passed": False}, {"passed": False}, {"passed": True}]
+    monkeypatch.setattr(control, "verify", lambda *_: answers.pop(0))
+    monkeypatch.setattr(control.time, "sleep", lambda _: None)
+    assert control.verified("a", "b")["passed"] and answers == []
+    monkeypatch.setattr(control, "verify", lambda *_: {"passed": False})
+    assert not control.verified("a", "b", seconds=0)["passed"]
+
+
 def test_only_a_passed_verification_opens_the_way_to_a_gpu(cloud, monkeypatch):
     tool.create("control")
     answers = [(1, json.dumps({"passed": False, "checks": {"migration": {"passed": False}, "python": {"passed": True}}}), ""), (0, '{"checks": {}}', "")]
-    monkeypatch.setattr(tool, "run", lambda role, script: answers.pop(0))
+    monkeypatch.setattr(tool, "run", lambda role, script, **_: (0, "active", "") if "experiment-end" in script else answers.pop(0))
     assert tool.verify() == {"passed": False, "failed": ["migration"]}
     with pytest.raises(SystemExit, match="verified"):
         tool.create("gpu")
@@ -215,12 +358,12 @@ def test_teardown_reports_what_it_could_not_remove(cloud):
     assert tool.load()["removed_at"] is None
 
 
-@pytest.mark.parametrize("role", tuple(tool.TYPES))
+@pytest.mark.parametrize("role", (*tool.TYPES, "platform"))
 def test_bundle_holds_only_reviewed_source(role):
     files = tool.bundle_files(role)
-    assert sum(map(len, files.values())) < 2_000_000
+    assert sum(map(len, files.values())) < 3_000_000
     assert not [n for n in files if n.startswith((".", "docs/", "tests/", "notebooks/", "artifacts/")) or n.endswith((".pem", ".key", ".dump", ".zip", ".safetensors"))]
-    assert "deploy/aws/control.py" in files and ("migrations/versions/0033_physical_gpus.py" in files) == (role == "control")
+    assert ("deploy/aws/control.py" in files) == (role != "platform") and ("migrations/versions/0033_physical_gpus.py" in files) == (role != "gpu")
     assert ("docker/cuda-worker/Dockerfile" in files) == (role == "gpu")
 
 
@@ -271,14 +414,15 @@ def test_linux_stack_is_reachable_only_from_the_machine_itself():
     local = yaml.safe_load((ROOT / "compose.observability.yaml").read_text())["services"]
     assert all(compose["services"][name]["image"] == local[name]["image"] for name in ("prometheus", "grafana"))
     config = yaml.safe_load((ROOT / "deploy/aws/prometheus.yml").read_text())
-    assert set(config) == {"global", "rule_files", "scrape_configs"}
+    assert set(config) == {"global", "rule_files", "scrape_configs", "alerting"}
+    assert config["alerting"]["alertmanagers"][0]["static_configs"] == [{"targets": ["127.0.0.1:9095"]}] and 9095 in control.LOOPBACK_PORTS
     assert all(target.startswith("127.0.0.1:") for job in config["scrape_configs"] for entry in job["static_configs"] for target in entry["targets"])
     setup = (ROOT / "deploy/aws/control-plane.sh").read_text()
     assert set(re.findall(r"--host (\S+?)[ \"]", setup)) == {"127.0.0.1", "$1"} and "0.0.0.0" not in setup
     units = dict(re.findall(r"^\s*(?:server_unit\(\).*\n\s*)?unit ([a-z]+) (env-[a-z]+) ", setup, re.M))
-    assert units == {"server": "env-scheduler", "exporter": "env-exporter", "api": "env-scheduler", "mlflow": "env-none", "publisher": "env-tracking"}
+    assert units == {"server": "env-scheduler", "exporter": "env-exporter", "api": "env-scheduler", "alerts": "env-none", "mlflow": "env-none", "publisher": "env-tracking"}
     assert "InaccessiblePaths=$BASE-root" in setup and "> \"$BASE/env" not in setup, "no service can read the owner's database address"
-    for name in ("control-plane.sh", "worker.sh"):
+    for name in ("control-plane.sh", "worker.sh", "distributed.sh", "platform-rehearsal.sh"):
         assert subprocess.run(["bash", "-n", ROOT / "deploy/aws" / name]).returncode == 0
 
 

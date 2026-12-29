@@ -8,7 +8,6 @@ import shutil
 import subprocess
 import tempfile
 
-from packaging.utils import canonicalize_name, parse_wheel_filename
 
 ROOT = Path(__file__).resolve().parents[1]
 PARENT = "sha256:515f5ee05f4d403e338b9c283ef20aeab715937563e749bcc7b4ee977a938bf6"
@@ -44,6 +43,7 @@ REQUIREMENT = re.compile(
 
 
 def _lock_entries():
+    from packaging.utils import canonicalize_name  # here, because other builders import this file without having the package
     entries = {}
     for line in LOCK.read_text().splitlines():
         if not line or line.startswith("#"):
@@ -62,6 +62,7 @@ def _lock_entries():
 
 
 def _verify_wheelhouse():
+    from packaging.utils import canonicalize_name, parse_wheel_filename
     if WHEELHOUSE.is_symlink() or not WHEELHOUSE.is_dir():
         raise ValueError("Local LLM wheelhouse is unavailable")
     entries = _lock_entries()

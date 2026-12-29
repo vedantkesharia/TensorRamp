@@ -52,21 +52,30 @@ def monitoring():
                      ("host.docker.internal:9095", f"host.docker.internal:{PLATFORM.config['alerts']}"), ("environment: development", "environment: acceptance"), ("_interval: 15s", "_interval: 5s"), ("scrape_timeout: 12s", "scrape_timeout: 5s")):
         assert old in config, old
         config = config.replace(old, new)
+    linux = sys.platform == "linux"  # there Prometheus uses the network of the host, as in compose.observability.linux.yaml
+    if linux:
+        config = config.replace("host.docker.internal:", "127.0.0.1:").replace("localhost:9090", f"localhost:{PLATFORM.config['prometheus']}")
+    (folder / "targets").mkdir(mode=0o755)
+    (folder / "targets/worker-server.json").write_text(json.dumps([{"targets": [f"{'127.0.0.1' if linux else 'host.docker.internal'}:{PLATFORM.config['worker_metrics']}"],
+                                                                    "labels": {"environment": "acceptance"}}] if PLATFORM.remote() else []))
+    (folder / "targets").chmod(0o755)
+    (folder / "targets/worker-server.json").chmod(0o644)
     (folder / "prometheus.yml").write_text(config)
     (folder / "prometheus.yml").chmod(0o644)
     folder.chmod(0o711)
     compose = (ROOT / "compose.observability.yaml").read_text()
     image = next(line.split("image:")[1].strip() for line in compose.splitlines() if "image: prom/prometheus" in line)
     local_platform.run("docker", "run", "-d", "--rm", "--pull=never", "--name", PROMETHEUS, "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--tmpfs", "/prometheus:mode=1777",
-                       "-p", f"127.0.0.1:{PLATFORM.config['prometheus']}:9090", "-v", f"{folder}/prometheus.yml:/etc/prometheus/prometheus.yml:ro",
-                       "-v", f"{ROOT}/observability/prometheus/rules.yml:/etc/prometheus/rules.yml:ro", image)
+                       *(["--network=host"] if linux else ["-p", f"127.0.0.1:{PLATFORM.config['prometheus']}:9090"]), "-v", f"{folder}/targets:/etc/prometheus/targets:ro", "-v", f"{folder}/prometheus.yml:/etc/prometheus/prometheus.yml:ro",
+                       "-v", f"{ROOT}/observability/prometheus/rules.yml:/etc/prometheus/rules.yml:ro", image,
+                       *(["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", f"--web.listen-address=127.0.0.1:{PLATFORM.config['prometheus']}"] if linux else []))
 
 
 def discard(platform=PLATFORM):
     """Removes the database, roles, container and folder of this environment. All of them exist only for a trial."""
     assert platform.name in ("acceptance", "restored")
     database = platform.config["database"]
-    for name in (*local_platform.SERVICES, "exporter"):
+    for name in ("agent", *local_platform.SERVICES, "exporter"):
         platform.end(name)
     if platform is PLATFORM:
         subprocess.run(["docker", "stop", PROMETHEUS], capture_output=True)

@@ -34,6 +34,8 @@ The console adds no way to execute anything. A submission creates the same rows 
 
 Decision 0040.
 
+**Added the same day (decision 0041):** the receiver may also send e-mail over SMTP; remote workers belong to the one-command platform (`worker-server`, own port, mutual TLS); the CPU training image can be built on x86-64 and ARM64; the charts have console, receiver and nightly backup; MLflow answers only to this machine's names.
+
 ## Frontend and reading (2026-12-27; login added 2026-12-28, see above)
 
 The browser talks only to the Next.js server on `127.0.0.1:3100`. Its gateway forwards `GET` for a fixed list of sections to `tensorramp.console_api` on `127.0.0.1:8010`, without cookies or headers. That process has only `GET` routes and read-only PostgreSQL sessions. It checks Prometheus, Grafana and MLflow on loopback and never passes on a login. The job API with `POST /jobs` is a different process and cannot be reached through the frontend. The landing page is built from `evidence_catalogue.json` and needs no database. See `FRONTEND.md` and decision 0037.

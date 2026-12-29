@@ -22,7 +22,7 @@ SCOPES = {
     "local_cpu": "Real training processes and containers on one Mac. CPU only.",
     "kubernetes_cpu": "Real pods in a local Kubernetes cluster of three node containers on one Mac. CPU only.",
     "simulated_gpu": "Real scheduler and database, invented GPUs. No GPU was used.",
-    "aws_rehearsal": "The control plane on one real AWS machine for about five minutes. No training and no GPU.",
+    "aws_rehearsal": "One real AWS machine without a GPU, removed afterwards. Control plane and worker shared it.",
 }
 
 
@@ -118,14 +118,22 @@ def build(engine):
                    fact("Trainable parameters", f"{full['trainable_parameters']:,}", f"of {full['total_parameters']:,} in the LoRA run"),
                    fact("Checkpoint restore, LoRA", f"{resumed['restore_seconds']:.2f} s", f"verified: {', '.join(resumed['restore_verified'])}")],
          "limitations": [item[0].upper() + item[1:] for item in lora["limitations"]], "source": "docs/QLORA_COMPARISON_EVIDENCE.md"},
+        {"id": "cuda-resume", "title": "GPU training killed and resumed", "scope": "manual_gpu", "date": "2026-12-28",
+         "summary": "The GPU worker's own small FP16 job, killed after step 6 of 12 and continued by a new process. Every adapter value and loss equals the uninterrupted run.",
+         "facts": [fact("Checks", "23 of 23 passed"), fact("Largest difference", "0", "between interrupted and uninterrupted run", 0), fact("Hardware", "Tesla T4, one visible")],
+         "limitations": ["A tiny generated model; the earlier run with Qwen was not equal bit by bit", "No scheduler, agent or container of TensorRamp was involved"], "source": "docs/CUDA_FIXTURE_EVIDENCE.md"},
         {"id": "gpu-scheduling", "title": "Exclusive GPU scheduling", "scope": "simulated_gpu", "date": "2026-12-27",
          "summary": "Admission by exact GPU identity, exclusive use, and release only with proof, against stand-ins for nvidia-smi and the NVIDIA runtime.",
-         "facts": [fact("GPU used", "none"), fact("Physical status", "waiting for an AWS GPU quota")],
+         "facts": [fact("GPU used", "none"), fact("Physical status", "never run on a GPU", "implemented; no machine with a GPU is available to it")],
          "limitations": ["Says nothing about a real GPU, driver or CUDA container"], "source": "docs/CUDA_WORKER.md"},
         {"id": "aws-control-plane", "title": "Control plane on AWS", "scope": "aws_rehearsal", "date": "2026-12-27",
          "summary": "Installation, migrations, monitoring, encrypted enrollment and automatic shutdown on one m7i-flex.large. Everything was removed afterwards.",
          "facts": [fact("Checks", "19 of 19 passed"), fact("Transport", "TLS 1.3"), fact("Estimated cost", "about $0.01", "the bill was not checked")],
          "limitations": ["Worker tools and control plane ran on the same machine", "No training, no GPU"], "source": "docs/AWS_GPU_VALIDATION_PLAN.md"},
+        {"id": "aws-installation", "title": "Installed on an empty Linux machine", "scope": "aws_rehearsal", "date": "2026-12-29",
+         "summary": "The whole platform by the written guide on Ubuntu 24.04 in AWS: training on the CPU, a killed worker, a restart and a hard reset in the middle of a job, backup and restore.",
+         "facts": [fact("Whole chain", "151 s", "the second run; the first needed one correction"), fact("Result after an interruption", "equal to the undisturbed job"), fact("Estimated cost", "about $0.13", "by list prices")],
+         "limitations": ["Worker and control plane shared one machine", "No GPU"], "source": "docs/AWS_CPU_REHEARSAL.md"},
     ]}
 
 

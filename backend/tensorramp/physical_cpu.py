@@ -16,7 +16,7 @@ from .models import Job, LocalCPUPool, ResourceReservation, WorkerInventory, Sup
 from .resource_contracts import HardwareInventory
 from .resources import active_for_job, report_inventory, release
 from .admission import event
-from .worker_runtime import LinuxContainerRuntime, remove_owned_container, reserved_container_arguments
+from .worker_runtime import ARCHITECTURES, LinuxContainerRuntime, remove_owned_container, reserved_container_arguments
 
 
 def _docker_env():
@@ -69,8 +69,8 @@ def _report(session, worker_id, info, cpu, ram):
         raise ValueError("Allocatable capacity exceeds detected local Docker capacity")
     if not all(info[key] for key in ("MemoryLimit", "SwapLimit", "CPUCfsQuota")) or info["CgroupVersion"] != "2":
         raise ValueError("CPU pool requires supported cgroup v2 CPU, memory and swap limits")
-    if info["OSType"] != "linux" or info["Architecture"] not in ("aarch64", "arm64"):
-        raise ValueError("Only the approved ARM64 Linux CPU runtime is supported")
+    if info["OSType"] != "linux" or info["Architecture"] not in ARCHITECTURES:
+        raise ValueError("Only Linux containers on ARM64 or x86-64 are supported")
     row = session.get(WorkerInventory, worker_id)
     report_inventory(session, HardwareInventory(worker_id=worker_id, execution_environment="local-docker-cpu",
         architecture=info["Architecture"], classification="physical", health="healthy",

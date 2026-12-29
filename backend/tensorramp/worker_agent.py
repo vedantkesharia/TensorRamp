@@ -18,7 +18,7 @@ import threading
 import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from . import oplog, pki
 from . import nvidia
@@ -200,6 +200,16 @@ class RemoteAttempt(LocalWorker):
         pass  # reported once by the agent, for failures inside and outside this loop
 
 
+def _ours(name):
+    """Whether this is the name of a folder that an agent makes: one per job, or one for a transfer."""
+    if name.startswith(("agent-upload-", "agent-download-")):
+        return True
+    try:
+        return str(UUID(name)) == name
+    except ValueError:
+        return False
+
+
 class Lease:
     """Authority for one attempt as this agent can prove it: bounded by its own clock, never extended by silence."""
 
@@ -266,6 +276,7 @@ class Agent:
                 raise ValueError("A worker agent must not be given database access")
         self.identity, self.client = identity, Client(identity, url)
         self.staging = pki.private_directory(staging, create=True).resolve()
+        self.left = [path for path in self.staging.iterdir() if path.is_dir() and not path.is_symlink() and _ours(path.name)]
         self.docker = runtime or DockerRuntime(identity.directory)
         self.status = status  # directory for the files that health probes look at
         self.images = tuple(images)
@@ -501,6 +512,9 @@ class Agent:
                 self.client.call("POST", f"/worker/dispatches/{item['dispatch_id']}/failure",
                                  {**{name: item[name] for name in AUTHORITY}, "reason": "agent_restarted"})
                 return
+        if not waiting:  # every container of an earlier process is proven gone, so nobody uses its files any more
+            while self.left:
+                self.discard(self.left.pop())
         for item in self.client.call("GET", "/worker/dispatches")["dispatches"]:
             if (item["state"] in ("pending", "claimed") and item["dispatch_id"] not in own
                     and len(own) < MAX_WORKLOADS and not self.stop.is_set()):

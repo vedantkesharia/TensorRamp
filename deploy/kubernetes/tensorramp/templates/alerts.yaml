@@ -1,0 +1,58 @@
+{{- if .Values.monitoring.enabled }}
+{{- $n := .Values.namespaces.monitoring }}
+{{- $mail := .Values.alerts.mail }}
+# Writes down which alerts began, ended or became unknown because metrics are missing, and sends that by mail if it is set up.
+apiVersion: v1
+kind: Service
+metadata: {name: alerts, namespace: {{ $n }}}
+spec:
+  selector: {app.kubernetes.io/component: alerts}
+  ports: [{port: 9095}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alerts
+  namespace: {{ $n }}
+  labels: {{- include "tr.labels" (dict "root" . "component" "alerts") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app.kubernetes.io/component: alerts}}
+  template:
+    metadata:
+      labels: {{- include "tr.labels" (dict "root" . "component" "alerts") | nindent 8 }}
+    spec:
+      {{- include "tr.pod" (dict "root" . "component" "alerts" "uid" 65532) | nindent 6 }}
+      terminationGracePeriodSeconds: 20
+      containers:
+        - name: alerts
+          image: {{ include "tr.image" .Values.images.control }}
+          {{- include "tr.container" . | nindent 10 }}
+          command: [python, -m, tensorramp.alert_receiver, serve]
+          args:
+            - --directory=/data/alerts
+            - --prometheus=http://prometheus:9090
+            - --port=9095
+            - --address=$(POD_ADDRESS)
+            - --private-network
+            {{- if $mail.enabled }}
+            - --mail=/mail/mail.json
+            {{- end }}
+          env: [{name: POD_ADDRESS, valueFrom: {fieldRef: {fieldPath: status.podIP}}}]
+          ports: [{name: http, containerPort: 9095}]
+          startupProbe: &ready {httpGet: {path: /-/ready, port: http, httpHeaders: [{name: Host, value: alerts}]}, periodSeconds: 2, failureThreshold: 60}
+          readinessProbe: {<<: *ready, periodSeconds: 10, failureThreshold: 3}
+          livenessProbe: {<<: *ready, periodSeconds: 30, timeoutSeconds: 5, failureThreshold: 4}
+          resources: {requests: {cpu: 20m, memory: 96Mi}, limits: {cpu: 500m, memory: 192Mi}}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            {{- if $mail.enabled }}
+            - {name: mail, mountPath: /mail, readOnly: true}
+            {{- end }}
+      volumes:
+        - {name: data, persistentVolumeClaim: {claimName: alerts}}
+        {{- if $mail.enabled }}
+        - {name: mail, secret: {secretName: {{ .Values.secrets.mail }}, defaultMode: 0440}}
+        {{- end }}
+{{- end }}

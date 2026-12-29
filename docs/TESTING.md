@@ -1,5 +1,38 @@
 # Testing
 
+## Rehearsal on a real Linux machine (2026-12-29 UTC)
+
+One Ubuntu 24.04 machine in AWS without a GPU. Results, faults and limits: `AWS_CPU_REHEARSAL.md`. The application (`backend/`, `ml/`, `frontend/`, migrations) did not change, so the full regression of 2026-12-28 was not repeated.
+
+| Run | Result |
+|---|---|
+| Installation, whole chain, restart during a job | First run **failed** (missing package) and was completed after a correction; second run from an empty state **passed** |
+| Hard reset during a job | Passed |
+| First evaluation of the restart drill | **Failed through a fault of the drill:** it looked for the adapter of step 12 in a job of 100 steps. Losses and evaluation were equal. Corrected, then passed three times |
+| Control plane script of the GPU session | First `verify` failed because it came too early; then 19 of 19 |
+| Focused tests on the Mac: AWS tool, Linux installation, repository, platform | 58 passed |
+| Simulated GPU workers | 27 passed |
+| CUDA validation, NVIDIA parser | 81 passed |
+
+## Deployment on other machines (2026-12-28 UTC, evening)
+
+Separate runs; the numbers must not be added. **No GPU, no AWS, no real Linux machine, no real mail server.**
+
+| Run | Result |
+|---|---|
+| **Full regression**, one run, 17 parallel parts | **994 passed, 0 failed, 4 skipped** (live drill stack not running), 998 tests |
+| One test added afterwards: a restart must not lose the AWS deadline | 26 of 26 in `test_aws_experiment.py` |
+| Browser suite | 96 of 96. A first call ended at once, because its database variables were missing |
+| **Whole chain** (`scripts/deployment_acceptance.py --discard`) | Passed twice, 122 s and 68 s. The five runs before failed: two through faults of the platform, three through faults of the script |
+| Acceptance over HTTPS (`acceptance.py --https`) | 15 of 15 steps |
+| Recovery drill, alert drill, Linux rehearsal in containers | Passed in 87 s, 169 s and 20 s |
+| AWS control plane in Linux containers, now with the alert receiver | 18 of 19 checks; the last asks for Python 3.12, the local image has 3.11 |
+| Frontend unit tests, type check | 20 passed; no error |
+
+**Faults of the platform found by the chain, all fixed:** a remote worker was never "ready" before its first job; approval of capacity could end in a deadlock. Found by reading: the CPU image could be built only on the first machine, x86-64 CPU workers were refused.
+
+**Never run:** `linux_install.sh` beyond its checks, the new images, the service file, the new chart parts in a cluster, `platform-rehearsal.sh`.
+
 ## Release readiness (2026-12-28 UTC)
 
 Separate runs; the numbers must not be added. **No GPU and no AWS.**

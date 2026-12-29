@@ -257,6 +257,8 @@ def test_agent_crash_restart_and_control_plane_restart(site, client):
     site.wait(lambda: all(r.state == "released" for r in site.reservations(job)), "final reclamation")
     attempts = site.attempts(job)
     assert [(a.fencing_token, a.state) for a in attempts] == [(1, attempts[0].state), (2, "succeeded")]
+    # What the killed agent left on its disk is gone too, or every crash would keep the files of a job for ever.
+    site.wait(lambda: not [path for folder in site.root.rglob("staging*") if folder.is_dir() for path in folder.iterdir()], "an empty staging folder", 15)
     with Session(site.engine) as session:
         steps = session.scalars(select(ManagedCheckpoint).where(ManagedCheckpoint.job_id == job).order_by(ManagedCheckpoint.step)).all()
         assert [c.step for c in steps] == [4, 8, 12] and [c.fencing_token for c in steps][-1] == 2

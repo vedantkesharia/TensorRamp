@@ -200,3 +200,4 @@ blob-report/
 /screenshots/
 /frontend/screenshots/
 .playwright/
+observability/prometheus/targets/worker-server-platform.json

@@ -808,7 +808,7 @@ def test_prometheus_is_local_and_collects_only_known_services():
     targets = {target for job in config["scrape_configs"] for entry in job.get("static_configs", ()) for target in entry["targets"]}
     assert targets == {"exporter:9464", "localhost:9090", "host.docker.internal:8010"}
     listed, = [entry["files"] for job in config["scrape_configs"] for entry in job.get("file_sd_configs", ())]
-    assert listed == ["/etc/prometheus/targets/worker-server.json"]
+    assert listed == ["/etc/prometheus/targets/worker-server*.json"]
     assert json.loads((ROOT / "observability/prometheus/targets/worker-server.json").read_text()) == []  # nothing by default
 
 

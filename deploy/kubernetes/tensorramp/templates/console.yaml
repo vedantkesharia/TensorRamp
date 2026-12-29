@@ -1,0 +1,99 @@
+{{- if .Values.console.enabled }}
+{{- $n := .Values.namespaces.control }}
+{{- $c := .Values.console }}
+{{- $open := gt (len $c.allowedCidrs) 0 }}
+{{- $host := printf "%s%s" (required "console.name is required: the name people type into the browser" $c.name) (ternary "" (printf ":%d" (int $c.port)) (eq (int $c.port) 443)) }}
+# API, web server and HTTPS edge share one pod, so that the first two listen on its loopback only, as on a single machine.
+# The page "System" shows Prometheus, Grafana and MLflow as not reachable here: the API asks only its own loopback.
+apiVersion: v1
+kind: Service
+metadata: {name: console, namespace: {{ $n }}}
+spec:
+  selector: {app.kubernetes.io/component: console}
+  ports: [{name: https, port: {{ $c.port }}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: console
+  namespace: {{ $n }}
+  labels: {{- include "tr.labels" (dict "root" . "component" "console") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app.kubernetes.io/component: console}}
+  template:
+    metadata:
+      labels: {{- include "tr.labels" (dict "root" . "component" "console") | nindent 8 }}
+    spec:
+      {{- include "tr.pod" (dict "root" . "component" "console" "uid" 65532) | nindent 6 }}
+      terminationGracePeriodSeconds: 20
+      initContainers:
+        - name: wait-for-schema
+          image: {{ include "tr.image" .Values.images.control }}
+          {{- include "tr.container" . | nindent 10 }}
+          command: [python, /config/wait-for-schema.py]
+          env: {{- include "tr.databaseRole" (dict "root" . "role" "console_read") | nindent 12 }}
+          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: "1", memory: 384Mi}}
+          volumeMounts: [{name: config, mountPath: /config}]
+        - name: keys  # the edge insists on a file that only its owner can read
+          image: {{ include "tr.image" .Values.images.control }}
+          {{- include "tr.container" . | nindent 10 }}
+          command: [sh, -c, "umask 077; cat /certificate/server.pem >/keys/server.pem"]
+          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: "1", memory: 384Mi}}
+          volumeMounts: [{name: certificate, mountPath: /certificate, readOnly: true}, {name: keys, mountPath: /keys}]
+      containers:
+        - name: api
+          image: {{ include "tr.image" .Values.images.control }}
+          {{- include "tr.container" . | nindent 10 }}
+          command: [python, -m, tensorramp.console_api, --port, "8010", --environment, kubernetes, --origin, {{ printf "https://%s" $host | quote }}]
+          env:
+            {{- range $purpose := list "read" "auth" "changes" }}
+            - name: TENSORRAMP_CONSOLE_{{ upper $purpose }}_DATABASE_URL
+              valueFrom: {secretKeyRef: {name: {{ $.Values.secrets.databaseRoles }}, key: console_{{ $purpose }}-url}}
+            {{- end }}
+          startupProbe: &api {exec: {command: [python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8010/health', timeout=3)"]}, periodSeconds: 2, timeoutSeconds: 5, failureThreshold: 60}
+          readinessProbe: {exec: {command: [python, -c, "import re, urllib.request as u; found = re.findall(r'^tensorramp_console_database_up.* (.)', u.urlopen('http://127.0.0.1:8010/metrics', timeout=4).read().decode(), re.M); assert found and set(found) == {'1'}"]}, periodSeconds: 10, timeoutSeconds: 5}
+          livenessProbe: {<<: *api, periodSeconds: 30, failureThreshold: 4}
+          resources: {requests: {cpu: 50m, memory: 192Mi}, limits: {cpu: "1", memory: 512Mi}}
+        - name: web
+          image: {{ include "tr.image" .Values.images.frontend }}
+          {{- include "tr.container" . | nindent 10 }}
+          command: [node, node_modules/next/dist/bin/next, start, --hostname, 127.0.0.1, --port, "3100"]
+          env:
+            - {name: TENSORRAMP_CONSOLE_API, value: "http://127.0.0.1:8010"}
+            - {name: TENSORRAMP_PUBLIC_ORIGIN, value: {{ printf "https://%s" $host | quote }}}
+          startupProbe: &web {exec: {command: [node, -e, {{ printf "require('http').get({host:'127.0.0.1',port:3100,path:'/login',headers:{host:'%s'},timeout:3000},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))" $host | quote }}]}, periodSeconds: 2, timeoutSeconds: 5, failureThreshold: 60}
+          readinessProbe: {<<: *web, periodSeconds: 10, failureThreshold: 3}
+          livenessProbe: {<<: *web, periodSeconds: 30, failureThreshold: 4}
+          resources: {requests: {cpu: 50m, memory: 256Mi}, limits: {cpu: "1", memory: 512Mi}}
+          volumeMounts: [{name: cache, mountPath: /app/.next/cache}, {name: tmp, mountPath: /tmp}]
+        - name: edge
+          image: {{ include "tr.image" .Values.images.frontend }}
+          {{- include "tr.container" . | nindent 10 }}
+          command: [node, server/edge.ts]
+          args:
+            - --name={{ $c.name }}
+            - --port={{ $c.port }}
+            - --upstream=http://127.0.0.1:3100
+            - --identity=/keys/server.pem
+            {{- if $open }}
+            - --address=$(POD_ADDRESS)
+            - --private-network
+            {{- else }}
+            - --address=127.0.0.1
+            {{- end }}
+          env: [{name: POD_ADDRESS, valueFrom: {fieldRef: {fieldPath: status.podIP}}}]
+          ports: [{name: https, containerPort: {{ $c.port }}}]
+          startupProbe: &edge {exec: {command: [node, -e, {{ printf "require('tls').connect({host:%s,port:%d,rejectUnauthorized:false,timeout:3000},()=>process.exit(0)).on('error',()=>process.exit(1))" (ternary "process.env.POD_ADDRESS" "'127.0.0.1'" $open) (int $c.port) | quote }}]}, periodSeconds: 2, timeoutSeconds: 5, failureThreshold: 60}
+          readinessProbe: {<<: *edge, periodSeconds: 10, failureThreshold: 3}
+          livenessProbe: {<<: *edge, periodSeconds: 30, failureThreshold: 4}
+          resources: {requests: {cpu: 50m, memory: 96Mi}, limits: {cpu: "1", memory: 256Mi}}
+          volumeMounts: [{name: keys, mountPath: /keys, readOnly: true}]
+      volumes:
+        - {name: config, configMap: {name: control-plane}}
+        - {name: certificate, secret: {secretName: {{ .Values.secrets.consoleCertificate }}, defaultMode: 0440}}
+        - {name: keys, emptyDir: {medium: Memory, sizeLimit: 1Mi}}
+        - {name: cache, emptyDir: {sizeLimit: 128Mi}}
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+{{- end }}

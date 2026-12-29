@@ -17,6 +17,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -24,7 +25,7 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
 PROMETHEUS, GRAFANA, API, MLFLOW = (f"http://127.0.0.1:{port}" for port in (9090, 3000, 8000, 5105))
-LOOPBACK_PORTS = {3000, 5105, 8000, 9090, 9464, 9465, 55439}
+LOOPBACK_PORTS = {3000, 5105, 8000, 9090, 9095, 9464, 9465, 55439}
 
 
 def fetch(url, body=None, password=None):
@@ -101,6 +102,14 @@ def verify(address, private):
     check("private_services_on_loopback", lambda: LOOPBACK_PORTS <= set(sockets) and not exposed(sockets, address))
     checks["exposed_sockets"] = {"passed": not exposed(sockets, address), "value": [port for port, _ in exposed(sockets, address)]}
     return {"passed": all(item["passed"] for item in checks.values()), "checks": checks}
+
+
+def verified(address, private, seconds=90):
+    """Repeats the checks while services are still starting. Monitoring needs one full round of measurements, about 15 seconds."""
+    until = time.monotonic() + seconds
+    while not (found := verify(address, private))["passed"] and time.monotonic() < until:
+        time.sleep(3)
+    return found
 
 
 def tls_version(address, port, context):
@@ -256,7 +265,7 @@ def main(argv=None):
     parser.add_argument("--job")
     parser.add_argument("--other")
     o = parser.parse_args(argv)
-    value = {"verify": lambda: verify(o.address, o.private), "tenant": tenant, "state": state, "authority": lambda: authority(o.job),
+    value = {"verify": lambda: verified(o.address, o.private), "tenant": tenant, "state": state, "authority": lambda: authority(o.job),
              "timeline": lambda: timeline(o.job), "compare": lambda: compare(o.job, o.other), "observe": lambda: observe(o.private)}[o.command]()
     print(json.dumps(value, default=str, indent=1))
     return 0 if value.get("passed", True) else 1

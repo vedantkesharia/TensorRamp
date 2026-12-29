@@ -15,6 +15,8 @@ Everything listens on `127.0.0.1` only. Nothing is downloaded, deleted or replac
 | Complete backup, asks for a passphrase | `sh scripts/tensorramp.sh backup` (`BACKUP_AND_RECOVERY.md`) |
 | Alerts so far | `sh scripts/tensorramp.sh alerts` |
 | HTTPS for a private network | `sh scripts/tensorramp.sh https --name NAME` (`CONSOLE_SECURITY.md`) |
+| Alerts by e-mail | `sh scripts/tensorramp.sh mail --host HOST --from A --to B` (`OBSERVABILITY.md`) |
+| Workers on other machines | `sh scripts/tensorramp.sh remote-workers`, `invite`, `approve-worker` (`REMOTE_WORKERS.md`) |
 
 On an empty Linux machine follow `LINUX_INSTALLATION.md`.
 

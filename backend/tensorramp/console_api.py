@@ -48,9 +48,10 @@ MAX_PROBE_BYTES = 2_000_000
 CATALOGUE = Path(__file__).with_name("evidence_catalogue.json")
 DASHBOARDS = Path(__file__).resolve().parents[2] / "observability/grafana/dashboards"
 ENVIRONMENTS = {
-    "development": "Development registry on this Mac. It holds manual experiments and no continuous workload.",
-    "acceptance": "Isolated trial installation on this Mac. It is removed after the acceptance run.",
+    "development": "Development registry on this machine. It holds manual experiments and no continuous workload.",
+    "acceptance": "Isolated trial installation on this machine. It is removed after the acceptance run.",
     "restored": "Restored from a backup, next to the original platform. Its data ends at the time of the backup.",
+    "kubernetes": "Control plane in a Kubernetes cluster.",
     "test-fixtures": "Test database. Its jobs, workers and tenants were created by automated tests. Nothing here is a real workload.",
 }
 SERVICES = {"prometheus": "http://127.0.0.1:9090", "grafana": "http://127.0.0.1:3000", "mlflow": "http://127.0.0.1:5105"}

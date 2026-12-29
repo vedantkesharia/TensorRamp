@@ -1,6 +1,6 @@
 {{- $n := .Values.namespaces }}
 {{- $accounts := list (list "postgres" $n.control) (list "api" $n.control) (list "worker-server" $n.control) (list "mlflow" $n.control)
-      (list "exporter" $n.monitoring) (list "prometheus" $n.monitoring) (list "grafana" $n.monitoring) (list "tensorramp-training" $n.workers) }}
+      (list "exporter" $n.monitoring) (list "prometheus" $n.monitoring) (list "grafana" $n.monitoring) (list "alerts" $n.monitoring) (list "backup" $n.control) (list "console" $n.control) (list "tensorramp-training" $n.workers) }}
 {{- range $accounts }}
 apiVersion: v1
 kind: ServiceAccount

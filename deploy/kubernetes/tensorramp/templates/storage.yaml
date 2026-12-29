@@ -11,4 +11,10 @@
 {{ include "tr.claim" (dict "root" . "name" "prometheus" "namespace" $n.monitoring "size" .Values.storage.metrics) }}
 ---
 {{ include "tr.claim" (dict "root" . "name" "grafana" "namespace" $n.monitoring "size" .Values.storage.grafana) }}
+---
+{{ include "tr.claim" (dict "root" . "name" "alerts" "namespace" $n.monitoring "size" .Values.storage.alerts) }}
+{{- end }}
+{{- if .Values.backup.enabled }}
+---
+{{ include "tr.claim" (dict "root" . "name" "backups" "namespace" $n.control "size" .Values.storage.backups) }}
 {{- end }}

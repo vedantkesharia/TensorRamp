@@ -332,17 +332,21 @@ def render(chart, *options, ok=True):
 
 
 API = ("--set", "workers.apiServer.cidrs={10.0.0.1/32}")
+CONSOLE = ("--set", "console.enabled=true,console.name=console.internal")
 WORKER = ("--set", f"node=n,training.imageId={IMAGE}")
 
 
 def templates(items):
-    return {i["metadata"]["name"]: i["spec"]["template"]["spec"] for i in items if i["kind"] in ("Deployment", "StatefulSet")}
+    return {i["metadata"]["name"]: (i["spec"]["jobTemplate"]["spec"] if i["kind"] == "CronJob" else i["spec"])["template"]["spec"]
+            for i in items if i["kind"] in ("Deployment", "StatefulSet", "CronJob")}
 
 
 @needs_helm
 def test_every_container_is_restricted_bounded_and_probed():
-    pods = {**templates(render("tensorramp", *API)), **templates(render("tensorramp-worker", *WORKER))}
-    assert set(pods) == {"postgres", "api", "worker-server", "mlflow", "exporter", "prometheus", "grafana", "agent-one"}
+    usual = {"postgres", "api", "worker-server", "mlflow", "exporter", "prometheus", "grafana", "alerts", "backup"}
+    assert set(templates(render("tensorramp", *API))) == usual
+    pods = {**templates(render("tensorramp", *API, *CONSOLE)), **templates(render("tensorramp-worker", *WORKER))}
+    assert set(pods) == usual | {"console", "agent-one"}
     for name, pod in pods.items():
         assert pod["securityContext"]["runAsNonRoot"] and pod["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"}
         assert pod["automountServiceAccountToken"] is (name == "agent-one") and pod["serviceAccountName"] != "default"
@@ -352,7 +356,7 @@ def test_every_container_is_restricted_bounded_and_probed():
             assert container["securityContext"] == {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}}
             assert set(container["resources"]["limits"]) == {"cpu", "memory"} == set(container["resources"]["requests"])
         for container in pod["containers"]:
-            if container["name"] != "publisher":  # a loop without a port; a failure is visible in the outbox metrics
+            if container["name"] not in ("publisher", "backup"):  # a loop without a port, and a job that ends
                 assert {"startupProbe", "readinessProbe", "livenessProbe"} <= set(container), container["name"]
     server = pods["worker-server"]["containers"][0]
     assert server["livenessProbe"]["httpGet"]["path"] == "/healthz" and server["readinessProbe"]["httpGet"]["path"] == "/ready"
@@ -360,7 +364,7 @@ def test_every_container_is_restricted_bounded_and_probed():
 
 @needs_helm
 def test_secrets_are_only_named_and_the_authority_key_has_one_reader():
-    items = render("tensorramp", *API) + render("tensorramp-worker", *WORKER)
+    items = render("tensorramp", *API, *CONSOLE) + render("tensorramp-worker", *WORKER)
     assert not [i for i in items if i["kind"] == "Secret"]
     readers = {name for name, pod in templates(items).items() if "tensorramp-ca-key" in json.dumps(pod)}
     assert readers == {"worker-server"}
@@ -375,7 +379,11 @@ def test_secrets_are_only_named_and_the_authority_key_has_one_reader():
                     accounts[name, container["name"]] = source["key"] if source["name"] == "tensorramp-database-roles" else "owner " + source["key"]
     assert accounts == {("worker-server", "migrate"): "owner url", ("worker-server", "roles"): "owner url", ("worker-server", "store"): "owner url",
                         ("worker-server", "worker-server"): "scheduler-url", ("api", "wait-for-schema"): "scheduler-url", ("api", "api"): "scheduler-url",
-                        ("mlflow", "wait-for-schema"): "tracking-url", ("mlflow", "publisher"): "tracking-url"}
+                        ("mlflow", "wait-for-schema"): "tracking-url", ("mlflow", "publisher"): "tracking-url",
+                        ("console", "wait-for-schema"): "console_read-url"}
+    api = {entry["name"]: entry["valueFrom"]["secretKeyRef"] for entry in templates(items)["console"]["containers"][0]["env"]}
+    assert api == {f"TENSORRAMP_CONSOLE_{name.upper()}_DATABASE_URL": {"name": "tensorramp-database-roles", "key": f"console_{name}-url"} for name in ("read", "auth", "changes")}
+    assert {name for name, pod in templates(items).items() if '"key": "password"' in json.dumps(pod)} == {"postgres", "backup"}
     mounts = {c["name"] for c in templates(items)["worker-server"]["containers"] + templates(items)["worker-server"]["initContainers"]
               if any(m["name"] == "authority" for m in c.get("volumeMounts", []))}
     assert mounts == {"keys"}
@@ -422,7 +430,7 @@ def test_rendering_is_reproducible_and_data_outlives_the_release():
     first, second = render("tensorramp", *API), render("tensorramp", *API)
     assert first == second
     claims = [i for i in first if i["kind"] == "PersistentVolumeClaim"]
-    assert len(claims) == 5 and all(c["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep" for c in claims)
+    assert len(claims) == 7 and all(c["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep" for c in claims)
     # Running agents keep their account, limits and closed network when the control plane is uninstalled.
     workers = [i for i in first if i["metadata"].get("namespace") == "tensorramp-workers" or i["kind"].startswith("ValidatingAdmission") or i["kind"] == "PriorityClass"]
     assert len(workers) == 10 and all(i["metadata"]["annotations"] == {"helm.sh/resource-policy": "keep"} for i in workers)
@@ -437,7 +445,82 @@ def test_rendering_is_reproducible_and_data_outlives_the_release():
     assert agent["spec"]["replicas"] == 1 and agent["spec"]["persistentVolumeClaimRetentionPolicy"] == {"whenDeleted": "Retain", "whenScaled": "Retain"}
 
 
+@needs_helm
+def test_console_is_off_and_when_on_only_its_https_port_can_be_opened():
+    assert "console" not in {i["metadata"]["name"] for i in render("tensorramp", *API) if i["kind"] in ("Service", "Deployment")}
+    assert "console.name is required" in render("tensorramp", *API, "--set", "console.enabled=true", ok=False)
+    closed, opened = (render("tensorramp", *API, *CONSOLE, *more) for more in ((), ("--set", "console.allowedCidrs={10.1.0.0/16}")))
+    rule = lambda items: next(i["spec"] for i in items if i["kind"] == "NetworkPolicy" and i["metadata"]["name"] == "console")  # noqa: E731
+    assert "ingress" not in rule(closed) and rule(opened)["ingress"] == [{"from": [{"ipBlock": {"cidr": "10.1.0.0/16"}}], "ports": [{"port": 3443}]}]
+    for items, address in ((closed, "--address=127.0.0.1"), (opened, "--address=$(POD_ADDRESS)")):
+        api, web, edge = templates(items)["console"]["containers"]
+        # The API and the web server never leave the pod; the origin is the address people type.
+        assert "--host" not in json.dumps(api) and "--origin" in api["command"] and "https://console.internal:3443" in api["command"]
+        assert web["command"][web["command"].index("--hostname") + 1] == "127.0.0.1" and "ports" not in api and "ports" not in web
+        assert address in edge["args"] and ("--private-network" in edge["args"]) == (items is opened)
+    plain = templates(render("tensorramp", *API, *CONSOLE, "--set", "console.port=443"))["console"]["containers"][0]["command"]
+    assert "https://console.internal" in plain
+
+
+@needs_helm
+def test_alerts_have_a_receiver_and_mail_opens_one_way_out():
+    items = render("tensorramp", *API)
+    config = yaml.safe_load(next(i for i in items if i["kind"] == "ConfigMap" and i["metadata"]["name"] == "prometheus")["data"]["prometheus.yml"])
+    assert config["alerting"]["alertmanagers"][0]["static_configs"] == [{"targets": ["alerts:9095"]}]
+    named = {i["metadata"]["name"]: i["spec"] for i in items if i["kind"] == "NetworkPolicy"}
+    assert "9095" in json.dumps(named["prometheus"]["egress"]) and "9095" in json.dumps(named["alerts"]["ingress"]) and "ipBlock" not in json.dumps(named["alerts"])
+    assert "alerts" in json.dumps(named["prometheus"]["ingress"])  # it asks whether metrics are missing
+    assert "--mail" not in json.dumps(templates(items)["alerts"])
+    assert "serverCidrs is required" in render("tensorramp", *API, "--set", "alerts.mail.enabled=true", ok=False)
+    items = render("tensorramp", *API, "--set", "alerts.mail.enabled=true,alerts.mail.serverCidrs={192.0.2.7/32}")
+    named = {i["metadata"]["name"]: i["spec"] for i in items if i["kind"] == "NetworkPolicy"}
+    assert named["alerts"]["egress"][-1] == {"to": [{"ipBlock": {"cidr": "192.0.2.7/32"}}], "ports": [{"port": 587}]}
+    assert "--mail=/mail/mail.json" in templates(items)["alerts"]["containers"][0]["args"]
+
+
+@needs_helm
+def test_the_nightly_backup_reads_the_store_and_runs_where_it_is():
+    items = render("tensorramp", *API)
+    job = next(i for i in items if i["kind"] == "CronJob")["spec"]
+    pod = job["jobTemplate"]["spec"]["template"]["spec"]
+    assert job["concurrencyPolicy"] == "Forbid" and pod["restartPolicy"] == "Never"
+    assert {"name": "checkpoints", "mountPath": "/data", "readOnly": True} in pod["containers"][0]["volumeMounts"]
+    assert "worker-server" in json.dumps(pod["affinity"]["podAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"])
+    script = next(i for i in items if i["kind"] == "ConfigMap" and i["metadata"]["name"] == "backup")["data"]["backup.sh"]
+    assert script.strip() == (CHARTS / "tensorramp/files/backup.sh").read_text().strip()
+    assert not [i for i in render("tensorramp", *API, "--set", "backup.enabled=false") if i["metadata"]["name"] in ("backup", "backups") and i["kind"] in ("CronJob", "PersistentVolumeClaim")]
+
+
 def test_store_registration_is_part_of_both_deployments():
     """Without it the first checkpoint of a new deployment is refused."""
     assert 'register-store --store "$BASE/store"' in (ROOT / "deploy/aws/control-plane.sh").read_text()
     assert "register-store, --store, /data/store" in (CHARTS / "tensorramp/templates/control-plane.yaml").read_text()
+
+
+def test_a_cluster_backup_can_be_restored_and_an_incomplete_one_is_never_shown():
+    """The script of the nightly job in the image it runs in, against a throwaway PostgreSQL inside that container."""
+    if subprocess.run(["docker", "image", "inspect", "postgres:17"], capture_output=True).returncode:
+        pytest.skip("The PostgreSQL image is not here")
+    script = r"""
+set -eu
+mkdir -p /tmp/db /data/store/a /backups; echo weights >/data/store/a/file; chown -R postgres /tmp/db /data /backups
+run() { gosu postgres "$@"; }
+run initdb -D /tmp/db -A trust >/dev/null; run pg_ctl -D /tmp/db -o "-c listen_addresses=" -w start >/dev/null
+export PGUSER=postgres PGDATABASE=postgres KEEP=2
+psql -qc "CREATE TABLE jobs AS SELECT n, md5(n::text) AS word FROM generate_series(1, 5000) n"
+for round in 1 2 3; do run sh /backup.sh; sleep 1.1; done
+[ "$(ls /backups | wc -l)" = 2 ] || { echo "kept: $(ls /backups)"; exit 1; }
+last=/backups/$(ls /backups | tail -n 1)
+(cd "$last" && sha256sum --quiet -c SHA256SUMS)
+createdb copy; pg_restore --no-owner -d copy "$last/database.dump"
+sum="SELECT md5(string_agg(jobs::text, ',' ORDER BY n)) FROM jobs"
+[ "$(psql -Atc "$sum")" = "$(psql -At -d copy -c "$sum")" ]
+mkdir /tmp/files; tar -C /tmp/files -xf "$last/store.tar"; cmp /tmp/files/store/a/file /data/store/a/file
+before=$(ls /backups)
+if PGDATABASE=missing run sh /backup.sh 2>/dev/null; then echo "a failed dump was accepted"; exit 1; fi
+[ "$(ls /backups | grep -v unfinished)" = "$before" ]
+echo equal
+"""
+    done = subprocess.run(["docker", "run", "--rm", "-i", "--pull=never", "--network=none", "--tmpfs", "/tmp:exec,mode=1777", "-v", f"{ROOT}/deploy/kubernetes/tensorramp/files/backup.sh:/backup.sh:ro",
+                           "--entrypoint", "bash", "postgres:17", "-c", script], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0 and done.stdout.strip().endswith("equal"), done.stdout[-500:] + done.stderr[-800:]

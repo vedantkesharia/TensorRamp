@@ -436,7 +436,7 @@ def _capacity(connection):
                                "classification": "physical" if row["source"] == "nvidia-smi" and not row["simulated"] else "simulated"} for row in observed],
             "gpu_execution": "available" if real else "unavailable",
             "gpu_execution_note": "A physical GPU was observed within the last two minutes." if real else
-            "No physical GPU worker is connected. Physical GPU execution has not been verified; it waits for an AWS GPU quota."}
+            "No physical GPU worker is connected. TensorRamp has never run a job on a physical GPU. The GPU experiments shown here were run by hand on Kaggle."}
 
 
 def tenant_page(connection, *, limit, cursor=None):

@@ -1,13 +1,13 @@
 # Final acceptance checklist
 
-State on 2026-12-28 UTC. Each line appears once, under the strongest claim that its evidence supports. **No managed GPU job has ever run.**
+State on 2026-12-29 UTC. Each line appears once, under the strongest claim that its evidence supports. **No managed GPU job has ever run.**
 
 ## 1. Implemented, not executed in its real environment
 
 - [ ] CUDA worker image: package and build script. Never built
 - [ ] AWS worker setup (`worker.sh`): never run on a GPU machine
-- [ ] AWS control plane after the change to restricted roles: rehearsed offline; the version before ran in AWS
 - [ ] Helm charts after the change to restricted roles: rendered only; the version before ran on a local cluster
+- [ ] Console, alert receiver and nightly backup in the Helm charts: rendered; the backup script alone was run with a restore
 - [ ] GPU profile for Kubernetes: for review; the agent refuses it
 - [ ] Contract for managed QLoRA: refuses everything today
 
@@ -23,9 +23,18 @@ State on 2026-12-28 UTC. Each line appears once, under the strongest claim that 
 - [x] Prometheus, Grafana, alert rules; delivery to a local file with start, end and `unknown` (`OBSERVABILITY.md`)
 - [x] Console over HTTPS with secure cookies, in Chrome on one machine (`CONSOLE_SECURITY.md`)
 - [x] Backup of the whole platform; restore into an empty place; an interrupted job finished there (`BACKUP_AND_RECOVERY.md`)
-- [x] Internal security review, 7 findings, all fixed (`SECURITY_REVIEW.md`)
+- [x] Internal security review, 9 findings, all fixed (`SECURITY_REVIEW.md`)
+- [x] The whole chain in a fresh environment: install, HTTPS, remote worker over mutual TLS, LoRA job, killed worker, equal result, MLflow, metrics, mail, backup, restore (`scripts/deployment_acceptance.py`)
+- [x] Alerts by e-mail to a local test server with TLS and login
 - [x] One-command operation; the acceptance run from an empty platform
 - [x] Kubernetes with CPU pods: recovery, preemption, lost node (local cluster, since removed)
+
+**On one empty Ubuntu machine in AWS (2026-12-29, `AWS_CPU_REHEARSAL.md`):**
+
+- [x] Installation by the written guide, x86-64 training image, service file
+- [x] The whole chain from installation to a compared restore, worker and control plane on the same machine
+- [x] Restart and hard reset in the middle of a job
+- [x] The control plane of the GPU session: 19 of 19 checks
 
 ## 3. Simulated only
 
@@ -34,7 +43,6 @@ State on 2026-12-28 UTC. Each line appears once, under the strongest claim that 
 - [x] Recovery of a GPU job after an agent crash; foreign process on the GPU
 - [x] Scheduling over many GPUs
 - [x] GPU alerts: fired with invented numbers
-- [x] Installation on Linux without frontend and jobs: in containers, not on a Linux host (`LINUX_INSTALLATION.md`)
 
 ## 4. Real GPU, run by hand on Kaggle, outside TensorRamp's control
 
@@ -67,9 +75,10 @@ These prove the training and serving code, **not** scheduling, isolation, manage
 
 - [x] TLS and secure cookies for the console, and a decision against an identity provider for now (0040)
 - [x] A tested restore of a backup. On one machine; a second machine is open
-- [ ] Alerts that reach a person: they reach a local file. A channel needs a choice and approval
-- [ ] Installation by the written guide on an empty Linux machine: guide written and rehearsed in containers only
-- [ ] Independent security review: an internal one is done and does not count here
+- [ ] Alerts that reach a person: e-mail is implemented; a real provider needs your settings and approval
+- [x] Installation by the written guide on an empty Linux machine
+- [ ] Independent security review: an internal one is done and does not count here. `REVIEW_PACKAGE.md` is ready for the reviewer
+- [ ] Scan for known vulnerabilities: needs tools and network, `SECURITY_REVIEW.md`
 - [ ] The work reviewed by a second person. Committed until 2026-12-27
 
 **The project is finished** when 1, 5 (without the optional line) and 6 are checked. **A smaller, honest finish** is session 1 plus the lines of section 1 that it covers: a managed platform proven on one real GPU, with everything else named as open.

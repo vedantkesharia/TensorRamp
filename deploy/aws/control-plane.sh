@@ -89,11 +89,12 @@ start)
   fi
   unit exporter env-exporter "$PY -m tensorramp.exporter --host 127.0.0.1"
   unit api env-scheduler "$PY -m uvicorn tensorramp.app:app --host 127.0.0.1 --port 8000"
-  unit mlflow env-none "/opt/tensorramp/mlflow-venv/bin/mlflow server --host 127.0.0.1 --port 5105 --workers 1 --backend-store-uri sqlite:///$BASE/mlflow/mlflow.db --default-artifact-root $BASE/mlflow/artifacts --no-serve-artifacts"
+  unit mlflow env-none "/opt/tensorramp/mlflow-venv/bin/mlflow server --host 127.0.0.1 --port 5105 --workers 1 --gunicorn-opts=-c/opt/tensorramp/src/backend/tensorramp/mlflow_guard.py --backend-store-uri sqlite:///$BASE/mlflow/mlflow.db --default-artifact-root $BASE/mlflow/artifacts --no-serve-artifacts"
+  unit alerts env-none "$PY -m tensorramp.alert_receiver serve --port 9095 --prometheus http://127.0.0.1:9090 --directory $BASE/alerts"
   unit publisher env-tracking "$PY -m tensorramp.tracking_cli watch"
   server_unit "$address" "--enrollment-port 9444"
   systemctl daemon-reload
-  systemctl restart tensorramp-exporter tensorramp-api tensorramp-mlflow tensorramp-publisher tensorramp-server
+  systemctl restart tensorramp-alerts tensorramp-exporter tensorramp-api tensorramp-mlflow tensorramp-publisher tensorramp-server
   docker compose -f deploy/aws/compose.yaml up -d
   echo started
   ;;

@@ -38,7 +38,11 @@ Migration 0030 adds the minimal pair row. Development is at 0030 without schema 
 
 **Completed locally (2026-12-28) — release readiness:** HTTPS for the console, backup and restore, alert delivery, internal security review, Linux guide rehearsed in containers. See `SECURITY_REVIEW.md` and decision 0040. Open: a real Linux host, a channel that reaches a person, an independent review.
 
-**Waiting for the GPU quota (requested by the user, not granted yet) — first AWS GPU validation:** one session, one T4, at most 4 hours and $10. Commands: `AWS_GPU_RUNBOOK.md`; design: `AWS_GPU_VALIDATION_PLAN.md`. **Control plane rehearsed in AWS; the GPU part waits for the GPU quota.** Afterwards, each separately approved: pretrained LoRA on a managed GPU and one GPU node on Kubernetes (`KUBERNETES_PLAN.md`).
+**Completed locally (2026-12-28, evening) — deployment on other machines:** portable images and Linux installation, one chain from installation to restore, e-mail alerts, console, receiver and backup in the charts, review package, README. See decision 0041.
+
+**Completed (2026-12-29 UTC) — installation on an empty Linux machine in AWS**, with the whole chain, a restart and a hard reset. See `AWS_CPU_REHEARSAL.md`.
+
+**Next, not approved — first AWS GPU validation** (the quota of 4 vCPU is active; the account plan is still the Free plan)**:** one session, one T4, at most 4 hours and $10. Commands: `AWS_GPU_RUNBOOK.md`; design: `AWS_GPU_VALIDATION_PLAN.md`. **Control plane verified in AWS; the GPU part waits for the paid plan and approval.** Afterwards, each separately approved: pretrained LoRA on a managed GPU and one GPU node on Kubernetes (`KUBERNETES_PLAN.md`).
 
 *Before this, the milestone read:* CUDA worker preparation: native CUDA worker discovery, physical GPU isolation, GPU-aware execution and trustworthy device termination and reclamation. **Not approved, not started.** A real GPU test and any network exposure need their own approval. Later, in this order: authenticated remote GPU execution, native CUDA worker verification, Kubernetes, AWS deployment and the frontend. Managed CUDA remains disabled until encrypted communication, secure credential delivery, complete authorization, exclusive physical-device isolation and independent runtime termination/reclamation are verified. No scheduler simulation expansion is planned.
 

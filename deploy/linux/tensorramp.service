@@ -1,0 +1,23 @@
+# Starts the platform with the machine. Verified on Ubuntu 24.04. In this file replace FOLDER and USER, then:
+#   sudo cp deploy/linux/tensorramp.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable tensorramp
+# Settings and passwords stay in FOLDER; this file holds none. Before an update: sudo systemctl stop tensorramp
+[Unit]
+Description=TensorRamp platform
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=USER
+WorkingDirectory=FOLDER
+ExecStart=/bin/sh FOLDER/scripts/tensorramp.sh start
+ExecStop=/bin/sh FOLDER/scripts/tensorramp.sh stop
+TimeoutStartSec=300
+TimeoutStopSec=180
+KillMode=control-group
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

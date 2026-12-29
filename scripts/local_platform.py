@@ -7,7 +7,11 @@ start                 all services in the right order, each checked before the n
 status                what runs, what does not, and what to do about it
 stop                  all services in the reverse order; jobs, checkpoints and settings stay
 https                 open the console over HTTPS, with a certificate of an authority of its own
+remote-workers        let other machines work for this platform: authority, certificate and the server they connect to, always mutual TLS
+invite                a one-time invitation for one remote worker
+approve-worker        what a remote worker may offer, and list it for approval in the console
 alerts                what the local alert receiver was told
+mail                  send alerts to people through your mail server, test it, or switch it off
 backup                a complete private copy: database, checkpoints, evidence, MLflow, settings
 check-backup          compare every file of a backup with its manifest
 restore               a backup into an empty environment; it replaces nothing
@@ -22,6 +26,7 @@ import hashlib
 import json
 import os
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -37,15 +42,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "backend"), str(ROOT / "ml"), str(ROOT / "scripts")]
 CONTAINER, OWNER = "tensorramp-postgres", "tensorramp"
-WORKER_IMAGE = "tensorramp-cpu-worker:managed-llm-fixture-v3"
+# The first exists only on the development Mac. scripts/build_cpu_lora_worker.py builds the second one anywhere.
+WORKER_IMAGE = "tensorramp-cpu-worker:" + ("managed-llm-fixture-v3" if sys.platform == "darwin" else "lora-py312")
+NO_DOCKER = "Docker does not answer. Start it (" + ("open Docker Desktop" if sys.platform == "darwin" else "sudo systemctl start docker") + "), then try again."
 GIB = 1024**3
 # development is the platform for daily use. acceptance is a second, isolated one for scripts/acceptance.py; it brings its own monitoring.
 ENVIRONMENTS = {
-    "development": {"database": "tensorramp_dev", "api": 8010, "web": 3100, "mlflow": 5105, "prometheus": 9090, "grafana": 3000, "alerts": 9095, "tracking": ".local/mlflow", "compose": True},
-    "acceptance": {"database": "tensorramp_acceptance", "api": 8020, "web": 3120, "mlflow": 5120, "prometheus": 9120, "grafana": 3000, "alerts": 9125,
+    "development": {"database": "tensorramp_dev", "api": 8010, "web": 3100, "mlflow": 5105, "prometheus": 9090, "grafana": 3000, "alerts": 9095, "workers": 9443, "enrollment": 9444, "worker_metrics": 9465, "tracking": ".local/mlflow", "compose": True},
+    "acceptance": {"database": "tensorramp_acceptance", "api": 8020, "web": 3120, "mlflow": 5120, "prometheus": 9120, "grafana": 3000, "alerts": 9125, "workers": 9543, "enrollment": 9544, "worker_metrics": 9565,
                    "tracking": ".local/platform/acceptance/mlflow", "compose": False},
     # the empty place into which a backup is restored to look at it, or to take over
-    "restored": {"database": "tensorramp_restored", "api": 8030, "web": 3130, "mlflow": 5130, "prometheus": 9130, "grafana": 3000, "alerts": 9135,
+    "restored": {"database": "tensorramp_restored", "api": 8030, "web": 3130, "mlflow": 5130, "prometheus": 9130, "grafana": 3000, "alerts": 9135, "workers": 9643, "enrollment": 9644, "worker_metrics": 9665,
                  "tracking": ".local/platform/restored/mlflow", "compose": False}}
 
 
@@ -56,7 +63,7 @@ class Problem(Exception):
 def run(*command, check=True, timeout=300, **options):
     done = subprocess.run([str(part) for part in command], capture_output=True, text=True, timeout=timeout, cwd=options.pop("cwd", ROOT), **options)
     if check and done.returncode:
-        lines = (done.stderr or done.stdout).strip().splitlines()
+        lines = [line for line in (done.stderr or done.stdout).strip().splitlines() if line.strip() and not line.startswith("(Background on this error")]
         raise Problem(f"{Path(str(command[0])).name} failed: {lines[-1][:300] if lines else 'no message'}")
     return done
 
@@ -76,7 +83,7 @@ def private(path, text):
         stream.write(text)
 
 
-SERVICES = ("https", "frontend", "console-api", "worker", "publisher", "mlflow", "alerts")  # in the order in which they end
+SERVICES = ("https", "frontend", "console-api", "worker", "worker-server", "publisher", "mlflow", "alerts")  # in the order in which they end
 
 
 class Platform:
@@ -138,7 +145,7 @@ class Platform:
 
     def start_database(self):
         if run("docker", "info", "--format", "{{.ID}}", check=False, timeout=30).returncode:
-            raise Problem("Docker does not answer. Start Docker Desktop, then try again.")
+            raise Problem(NO_DOCKER)
         run("docker", "compose", "-f", "compose.yaml", "up", "-d", "--pull", "never", "--wait", "--wait-timeout", "90", "postgres")
 
     def backup(self, label=""):
@@ -276,7 +283,7 @@ class Platform:
             return "not installed, results wait in the database"
         self.tracking.mkdir(parents=True, exist_ok=True)
         environment = self.environment(PATH=f"{home}/bin:/usr/bin:/bin", PYTHONPATH="", MLFLOW_DISABLE_TELEMETRY="true")
-        return self.launch("mlflow", [home / "bin/python", "-m", "mlflow", "server", "--host", "127.0.0.1", "--port", self.config["mlflow"], "--workers", 1, "--backend-store-uri",
+        return self.launch("mlflow", [home / "bin/python", "-m", "mlflow", "server", "--host", "127.0.0.1", "--port", self.config["mlflow"], "--workers", 1, "--gunicorn-opts", "-c " + shlex.quote(str(ROOT / "backend/tensorramp/mlflow_guard.py")), "--backend-store-uri",
                                       f"sqlite:///{self.tracking}/mlflow.db", "--default-artifact-root", self.tracking / "artifacts", "--no-serve-artifacts"],
                            environment, check=lambda: answers(self.url("mlflow", "/health")), port=self.config["mlflow"], cwd=self.tracking, seconds=90)
 
@@ -311,7 +318,46 @@ class Platform:
 
     def start_alerts(self):
         return self.launch("alerts", [sys.executable, "-m", "tensorramp.alert_receiver", "serve", "--port", self.config["alerts"], "--prometheus", self.url("prometheus"),
-                                      "--directory", self.folder("alerts")], self.environment(), check=lambda: answers(self.url("alerts", "/-/ready")), port=self.config["alerts"], seconds=20)
+                                      "--directory", self.folder("alerts"), *(["--mail", self.home / "mail/mail.json"] if (self.home / "mail/mail.json").exists() else [])], self.environment(), check=lambda: answers(self.url("alerts", "/-/ready")), port=self.config["alerts"], seconds=20)
+
+    def remote(self):
+        """{"name", "address", "private_network", "enrollment"} if other machines may work for this platform."""
+        path = self.home / "remote-workers.json"
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def worker_server_certificate(self, settings):
+        """Creates the authority once and renews the certificate of the server in time. The authority is never replaced."""
+        from cryptography import x509
+        from tensorramp import pki
+        folder = self.folder("pki")
+        if not (folder / "ca.key").exists():
+            pki.Authority.create(folder)
+        path = folder / "server.pem"
+        names = sorted({settings["name"], settings["address"]})
+        if path.exists():
+            found = x509.load_pem_x509_certificate(path.read_bytes())
+            held = found.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+            if (found.not_valid_after_utc - datetime.now(timezone.utc)).days >= 14 and names == sorted(str(name.value) for name in held):
+                return found
+        pki.write_private(path, pki.Authority.load(folder).issue_server(names, 60))
+        return x509.load_pem_x509_certificate(path.read_bytes())
+
+    def start_worker_server(self):
+        """The scheduler and checkpoint store for workers on other machines. Every connection needs a certificate of our authority."""
+        settings, targets = self.remote(), ROOT / "observability/prometheus/targets/worker-server-platform.json"
+        if self.config["compose"]:  # Prometheus reads this file again by itself
+            wanted = json.dumps([{"targets": [f"host.docker.internal:{self.config['worker_metrics']}"], "labels": {"environment": self.name}}] if settings else []) + "\n"
+            if settings or targets.exists():
+                targets.write_text(wanted)
+                targets.chmod(0o644)
+        if settings is None:
+            return "not set up"
+        self.worker_server_certificate(settings)
+        port, address = self.config["worker_metrics"], settings["address"]
+        return self.launch("worker-server", [
+            sys.executable, "-m", "tensorramp.remote_server", "--pki", self.home / "pki", "--store", self.home / "store", "--host", address, "--port", self.config["workers"],
+            "--metrics-port", port, *(["--private-network"] if settings["private_network"] else []), *(["--enrollment-port", self.config["enrollment"]] if settings["enrollment"] else [])],
+            self.environment(TENSORRAMP_DATABASE_URL=self.role_url("scheduler")), check=lambda: answers(f"http://127.0.0.1:{port}/ready"), port=port)
 
     def start_worker(self):
         """The scheduler of the pool and the supervisor of its containers are one service."""
@@ -344,7 +390,7 @@ class Platform:
                 time.sleep(1)
         finally:
             marker.rmdir()
-        raise Problem("Docker does not see new folders of this platform, so no job could start. Restart Docker Desktop, then try again.")
+        raise Problem("Docker does not see new folders of this platform, so no job could start. Restart Docker, then try again.")
 
     def polls(self, group, busy=False):
         """Whether the scheduler asks for work. A full worker does not ask, so `busy` also accepts a job that runs there."""
@@ -400,7 +446,7 @@ def setup(platform, options):
         environment.chmod(0o600)
         say(".env", "made private")
     if run("docker", "info", "--format", "{{.ID}}", check=False, timeout=30).returncode:
-        raise Problem("Docker does not answer. Start Docker Desktop, then try again.")
+        raise Problem(NO_DOCKER)
     needed = [line.split("image:")[1].strip() for name in ("compose.yaml", "compose.observability.yaml") for line in (ROOT / name).read_text().splitlines()
               if line.strip().startswith("image:") and "tensorramp-" not in line] if platform.config["compose"] else []
     missing = [name for name in needed if run("docker", "image", "inspect", name, check=False).returncode]
@@ -469,11 +515,11 @@ def start(platform, options):
     if current != head:
         raise Problem(f"The database has revision {current}, this version needs {head}. Run setup first; it makes a backup.")
     steps = [("alerts", platform.start_alerts), ("monitoring", platform.start_monitoring), ("mlflow", platform.start_mlflow), ("publisher", platform.start_publisher), ("console-api", platform.start_api),
-             ("frontend", platform.start_web), ("https", platform.start_edge), ("worker", platform.start_worker)]
-    skipped = {name for name, left_out in (("monitoring", options.without_monitoring), ("alerts", options.without_monitoring), ("worker", options.without_worker)) if left_out}
+             ("frontend", platform.start_web), ("https", platform.start_edge), ("worker-server", platform.start_worker_server), ("worker", platform.start_worker)]
+    skipped = {name for name, left_out in (("monitoring", options.without_monitoring), ("alerts", options.without_monitoring), ("worker", options.without_worker), ("worker-server", options.without_worker)) if left_out}
     for name, action in steps:
         say(name, "left out" if name in skipped else action())
-    if platform.worker_settings() is None:
+    if platform.worker_settings() is None and platform.remote() is None:
         say("", "Offer capacity of this machine with: sh scripts/tensorramp.sh worker --name \"Local CPU\" --cpu 2 --memory-gib 2")
     print(f"\nConsole: {platform.origin()}/console")
 
@@ -520,6 +566,10 @@ def status(platform, options):
         up = bool(platform.running("https")) and platform.edge_answers()
         found["https"] = (up, platform.origin() if up else "not running")
     found["publisher"] = (bool(platform.running("publisher")), "" if platform.running("publisher") else "not running, results wait")
+    remote = platform.remote()
+    if remote:
+        up = bool(platform.running("worker-server")) and answers(f"http://127.0.0.1:{platform.config['worker_metrics']}/ready")
+        found["worker-server"] = (up, f"{remote['address']}:{platform.config['workers']}" + (", enrollment is open" if remote["enrollment"] else "") if up else "not running")
     settings = platform.worker_settings()
     if settings is None:
         found["worker"] = (None, "not set up")
@@ -609,6 +659,110 @@ def https(platform, options):
         print(f"A browser warns until it trusts {(platform.home / 'tls/ca.pem').relative_to(ROOT)}. Whether to trust it is your decision; it can only vouch for {options.name}.")
 
 
+def remote_workers(platform, options):
+    """Whether other machines may connect, and whether new ones may join. Nothing that already joined changes."""
+    from tensorramp import console_tls
+    from tensorramp.remote_server import check_exposure
+    path, before = platform.home / "remote-workers.json", platform.remote()
+    if options.off:
+        settings = None
+    elif options.close_enrollment:
+        if before is None:
+            raise Problem("Remote workers are not set up")
+        settings = {**before, "enrollment": False}
+    else:
+        try:
+            check_exposure(options.address, options.private_network)
+            console_tls.host_name(options.name)
+        except ValueError as error:
+            raise Problem(str(error))
+        settings = {"name": options.name, "address": options.address, "private_network": options.private_network, "enrollment": True}
+    platform.role_url("scheduler")
+    platform.end("worker-server")
+    if settings:
+        found = platform.worker_server_certificate(settings)
+        say("certificate", f"for {settings['name']}, until {found.not_valid_after_utc:%Y-%m-%d}, renewed by start")
+        temporary = platform.home / "remote-workers.json.new"
+        temporary.write_text(json.dumps(settings, indent=1) + "\n")
+        temporary.replace(path)
+    else:
+        path.unlink(missing_ok=True)
+    say("worker-server", platform.start_worker_server())
+    if settings and settings["enrollment"]:
+        print(f"\nWorkers connect to https://{settings['name']}:{platform.config['workers']} and join at https://{settings['name']}:{platform.config['enrollment']}.\n"
+              "Next: invite. After the last worker has joined: remote-workers --close-enrollment")
+
+
+def invite(platform, options):
+    if platform.remote() is None:
+        raise Problem("Set up remote workers first")
+    target = options.output.resolve()
+    again = ["invite-again", "--agent-id", options.agent_id] if options.agent_id else ["invite"]
+    print(platform.owner("tensorramp.remote_admin", *again, "--pki", platform.home / "pki", "--output", target).stdout.strip())
+    say("invitation", f"{target}, valid for 15 minutes and one worker. Move it over a channel you trust, then delete it")
+
+
+def approve_worker(platform, options):
+    """The image must also be on this machine: it is tried here once to learn which workloads it can run."""
+    if not (0.25 <= options.cpu <= 256 and 1 <= options.memory_gib <= 4096):
+        raise Problem("Approve at least 0.25 cores and 1 GiB")
+    found = run("docker", "image", "inspect", "-f", '{{.Id}} {{index .Config.Labels "org.tensorramp.preemption"}}', options.image, check=False).stdout.split()
+    if not found:
+        raise Problem(f"The worker image {options.image} is not on this machine, so it cannot be checked")
+    added = platform.owner("tensorramp.remote_admin", "add-pool", "--agent-id", options.agent_id, "--cpu-millicores", round(options.cpu * 1000), "--ram-bytes", round(options.memory_gib * GIB),
+                           "--image-id", found[0], "--store", platform.home / "store", *(["--priority"] if "checkpoint-boundary-v1" in found else [])).stdout.split()
+    group = added[added.index("group") + 1]
+    say("capacity", f"{options.cpu:g} cores and {options.memory_gib:g} GiB of worker {options.agent_id}")
+    say("image", found[0])
+    say("target", group)
+    say("check", platform.owner("tensorramp.console_admin", "check-target", "--group-id", group, "--name", options.name, timeout=180).stdout.strip())
+    print(f"\nAn administrator now approves \"{options.name}\" at {platform.origin()}/console/management?view=targets")
+
+
+def mail(platform, options):
+    """Alerts by e-mail. Only this command and the alert receiver ever contact the mail server."""
+    from tensorramp import alert_mail, alert_receiver
+    folder = platform.home / "mail"
+    path = folder / "mail.json"
+    if options.test:
+        if not path.exists():
+            raise Problem("No mail server is set up")
+        return alert_receiver.main(["test-mail", "--mail", str(path)])
+    if options.off:
+        for name in ("mail.json", "mail-password"):
+            (folder / name).unlink(missing_ok=True)
+    else:
+        if not options.host or not options.sender or not options.to:
+            raise Problem("Name at least --host, --from and --to")
+        values = {"host": options.host, "port": options.port or {"starttls": 587, "tls": 465, "none": 25}[options.security], "security": options.security, "sender": options.sender,
+                  "recipients": options.to, "environment": platform.name}
+        if options.ca_file:
+            values["ca_file"] = str(options.ca_file.resolve())
+        password = None
+        if options.username:
+            values["username"] = options.username
+            password = sys.stdin.readline().rstrip("\n") if options.password_stdin else getpass.getpass("Password for the mail server: ")
+            if not password:
+                raise Problem("The password is empty")
+        try:
+            alert_mail.Settings(values, password)
+        except ValueError as error:
+            raise Problem(str(error))
+        platform.folder("mail")
+        for name, content in (("mail-password", password), ("mail.json", json.dumps(values, indent=1) + "\n")):
+            temporary = folder / f"{name}.new"
+            temporary.unlink(missing_ok=True)
+            if content is None:
+                (folder / name).unlink(missing_ok=True)
+            else:
+                private(temporary, content)
+                temporary.replace(folder / name)
+    if platform.running("alerts"):
+        platform.end("alerts")
+        say("alerts", platform.start_alerts())
+    print("\nAlerts stay on this machine." if options.off else f"\nNow send one message: sh scripts/tensorramp.sh{'' if platform.name == 'development' else ' --environment ' + platform.name} mail --test")
+
+
 def mlflow_version():
     done = run(ROOT / ".local/mlflow-venv/bin/python", "-c", "from importlib.metadata import version; print(version('mlflow'))", check=False) if (ROOT / ".local/mlflow-venv/bin/python").exists() else None
     return done.stdout.strip() if done and done.returncode == 0 else None
@@ -631,7 +785,7 @@ def backup(platform, options):
         return
     target = options.output.resolve() if options.output else ROOT / ".local/backups" / f"platform-{platform.name}-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}"
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    files = {".env": ROOT / ".env", **{f"{folder}/{path.name}": path for folder in ("credentials", "tls") for path in sorted((platform.home / folder).glob("*"))}}
+    files = {".env": ROOT / ".env", **{f"{folder}/{path.name}": path for folder in ("credentials", "tls", "pki", "mail") for path in sorted((platform.home / folder).glob("*"))}}
     if platform.config["compose"]:
         files.update({f"observability/{path.name}": path for path in (ROOT / ".local/observability").glob("*") if path.name in ("tensorramp_monitor-url", "grafana-admin-password")})
     for folder in options.secret_folder or ():
@@ -640,7 +794,7 @@ def backup(platform, options):
         files.update({f"{folder.name}/{path.name}": path for path in sorted(folder.iterdir())})
     word = None if options.without_secrets else passphrase(options, True)
     manifest = recovery.back_up(url=platform.owner_url(), container=CONTAINER, owner=OWNER, target=target, root=ROOT, tracking=platform.tracking, environment=platform.name,
-                                settings=[platform.home / name for name in ("worker.json", "https.json")], secret_files=sorted(files.items()), passphrase=word,
+                                settings=[platform.home / name for name in ("worker.json", "https.json", "remote-workers.json")], secret_files=sorted(files.items()), passphrase=word,
                                 evidence=not options.without_evidence, mlflow_version=mlflow_version())
     say("backup", str(target.relative_to(ROOT) if ROOT in target.parents else target))
     say("content", f"{sum(rows for rows, _ in manifest['database']['tables'].values())} rows, {len(manifest['files'])} files, {sum(size for size, _ in manifest['files'].values()) / 1e6:.1f} MB, {manifest['seconds']} s")
@@ -745,7 +899,33 @@ def main(argv=None):
     secure.add_argument("--private-network", action="store_true")
     secure.add_argument("--certificate", type=Path, help="your own certificate, chain and key in one PEM file")
     secure.add_argument("--off", action="store_true", help="back to http on this machine")
+    others = commands.add_parser("remote-workers")
+    others.add_argument("--name", default="localhost", help="the name or private address under which workers find this machine")
+    others.add_argument("--address", default="127.0.0.1", help="where the server listens; another machine reaches it only with a private address and --private-network")
+    others.add_argument("--private-network", action="store_true")
+    others.add_argument("--close-enrollment", action="store_true", help="no further worker can join; those that joined go on")
+    others.add_argument("--off", action="store_true")
+    join = commands.add_parser("invite")
+    join.add_argument("--output", type=Path, required=True, help="a new private folder")
+    join.add_argument("--agent-id", help="invite a known worker again; this ends its present identity")
+    trust = commands.add_parser("approve-worker")
+    trust.add_argument("--agent-id", required=True)
+    trust.add_argument("--name", required=True, help="how the target is called in the console")
+    trust.add_argument("--cpu", type=float, required=True)
+    trust.add_argument("--memory-gib", type=float, required=True)
+    trust.add_argument("--image", default=WORKER_IMAGE)
     commands.add_parser("alerts")
+    post = commands.add_parser("mail")
+    post.add_argument("--host")
+    post.add_argument("--port", type=int, help="default: 587 for starttls, 465 for tls")
+    post.add_argument("--security", choices=("starttls", "tls", "none"), default="starttls", help="none only for a server on this machine")
+    post.add_argument("--from", dest="sender")
+    post.add_argument("--to", action="append")
+    post.add_argument("--username", help="asks for the password, which is stored in a private file")
+    post.add_argument("--password-stdin", action="store_true")
+    post.add_argument("--ca-file", type=Path, help="the authority of a mail server of your own")
+    post.add_argument("--test", action="store_true", help="send one message now")
+    post.add_argument("--off", action="store_true")
     save = commands.add_parser("backup")
     save.add_argument("--output", type=Path, help="a new folder, for example on another disk")
     save.add_argument("--database-only", action="store_true")
@@ -777,7 +957,7 @@ def main(argv=None):
     os.umask(0o077)
     platform = Platform(options.environment)
     try:
-        action = {"setup": setup, "start": start, "stop": stop, "status": status, "worker": worker, "https": https, "alerts": alerts, "backup": backup,
+        action = {"setup": setup, "start": start, "stop": stop, "status": status, "worker": worker, "https": https, "alerts": alerts, "remote-workers": remote_workers, "invite": invite, "approve-worker": approve_worker, "mail": mail, "backup": backup,
                   "check-backup": check_backup, "restore": restore, "restore-secrets": restore_secrets}.get(options.command, administrator)
         return action(platform, options) or 0
     except Exception as problem:

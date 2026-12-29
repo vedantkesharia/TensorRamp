@@ -40,7 +40,7 @@
 
 - **No Session Manager plugin and no S3 bucket.** Commands and files go through Systems Manager Run Command, in small parts with a hash check. AWS keeps the text of commands for up to 30 days, so no secret is sent that way. The invitation is encrypted for the worker first.
 - **MLflow runs on the control plane**, on loopback, because its publisher accepts only loopback addresses.
-- **The exporter runs as a service, not as a container:** its pinned base image exists for ARM only.
+- **The exporter runs as a service, not as a container:** its base image was pinned for ARM only (corrected on 2026-12-28; the service stays).
 - **Two shutdown timers** run on each machine and end it 3 h 45 min (control plane) and 3 h 30 min (GPU) after the first billable resource.
 
 **Goal:** a real remote Linux GPU worker, authenticated to TensorRamp, runs an admitted training job, recovers from a crash and gives its GPU back with proof.

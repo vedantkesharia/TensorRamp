@@ -133,7 +133,26 @@ One JSON object per line on standard error. The supervisor's children write to t
 
 All thresholds are **provisional**: taken from code timeouts and small local tests, not from production. They are not SLOs. Each rule states its basis in `threshold_basis`.
 
-**Delivery.** Prometheus sends alerts to a small receiver on this machine (port 9095), which writes them to `.local/platform/development/alerts/journal.jsonl`. Show them with `sh scripts/tensorramp.sh alerts`. **Nobody is called:** no mail, no chat, no telephone. The charts and the AWS experiment have the rules but no receiver.
+**Delivery.** Prometheus sends alerts to a small receiver on this machine (port 9095), which writes them to `.local/platform/development/alerts/journal.jsonl`. Show them with `sh scripts/tensorramp.sh alerts`. The charts (rendered, not run) and the AWS experiment (rehearsed offline) have the same receiver.
+
+**E-mail to a person, optional** (2026-12-28; locally verified against a test server with TLS and login, **never with a real mail provider**):
+
+```sh
+sh scripts/tensorramp.sh mail --host mail.example.org --from tensorramp@example.org --to you@example.org --username NAME
+sh scripts/tensorramp.sh mail --test       # sends one real message
+sh scripts/tensorramp.sh mail --off
+```
+
+| Subject | Meaning |
+|---|---|
+| `FIRING` | Look at it |
+| `RESOLVED` | It ended, and the data was there to show it |
+| `UNKNOWN` | **Not an all-clear:** the alert ended because its data is missing |
+| `MONITORING LOST`, `MONITORING BACK` | Prometheus itself is silent, or answers again |
+
+Alerts within 10 seconds share a message, and at most one is sent per minute. If the server refuses, messages wait on disk and are tried again after 30 seconds up to 15 minutes. **If the whole machine is off, no mail comes.** `mail.json` and the password are in `.local/platform/development/mail`, private to your user.
+
+Events in the journal:
 
 | Event | Meaning |
 |---|---|

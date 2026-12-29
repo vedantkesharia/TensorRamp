@@ -6,6 +6,8 @@
 # - A private file of the host user can be read only by that user, also in a container. So the two that need a secret run as that user.
 services:
   exporter:
+    build:
+      args: {BASE: "python:3.11.18-slim-trixie@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d"}
     user: "${TENSORRAMP_UID:?}:${TENSORRAMP_GID:?}"
     networks: !override [database]
     ports: ["127.0.0.1:9464:9464"]

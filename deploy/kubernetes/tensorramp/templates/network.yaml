@@ -18,7 +18,7 @@ spec: {podSelector: {}, policyTypes: [Ingress, Egress]}
 {{- end }}
 {{- $rules := list
   (dict "ns" $n.control "name" "postgres"
-        "in" (list (dict "from" (list (list $n.control "api") (list $n.control "worker-server") (list $n.control "mlflow") (list $n.monitoring "exporter")) "ports" (list 5432))))
+        "in" (list (dict "from" (list (list $n.control "api") (list $n.control "worker-server") (list $n.control "mlflow") (list $n.monitoring "exporter") (list $n.control "backup") (list $n.control "console")) "ports" (list 5432))))
   (dict "ns" $n.control "name" "worker-server"
         "in" (list (dict "from" (list (list $n.workers "agent")) "ports" (ternary (list 9443 9444) (list 9443) .Values.workerServer.enrollment))
                    (dict "from" (list (list $n.monitoring "prometheus")) "ports" (list 9465)))
@@ -27,24 +27,35 @@ spec: {podSelector: {}, policyTypes: [Ingress, Egress]}
   (dict "ns" $n.control "name" "mlflow" "out" (list (dict "to" (list $n.control "postgres") "ports" (list 5432))))
   (dict "ns" $n.monitoring "name" "exporter" "in" (list (dict "from" (list (list $n.monitoring "prometheus")) "ports" (list 9464)))
         "out" (list (dict "to" (list $n.control "postgres") "ports" (list 5432))))
-  (dict "ns" $n.monitoring "name" "prometheus" "in" (list (dict "from" (list (list $n.monitoring "grafana")) "ports" (list 9090)))
-        "out" (list (dict "to" (list $n.monitoring "exporter") "ports" (list 9464)) (dict "to" (list $n.control "worker-server") "ports" (list 9465))))
+  (dict "ns" $n.monitoring "name" "prometheus" "in" (list (dict "from" (list (list $n.monitoring "grafana") (list $n.monitoring "alerts")) "ports" (list 9090)))
+        "out" (list (dict "to" (list $n.monitoring "exporter") "ports" (list 9464)) (dict "to" (list $n.control "worker-server") "ports" (list 9465)) (dict "to" (list $n.monitoring "alerts") "ports" (list 9095))))
+  (dict "ns" $n.monitoring "name" "alerts" "in" (list (dict "from" (list (list $n.monitoring "prometheus")) "ports" (list 9095)))
+        "out" (list (dict "to" (list $n.monitoring "prometheus") "ports" (list 9090))) "outside" (ternary (dict "cidrs" .Values.alerts.mail.serverCidrs "port" .Values.alerts.mail.port) dict .Values.alerts.mail.enabled))
+  (dict "ns" $n.control "name" "backup" "out" (list (dict "to" (list $n.control "postgres") "ports" (list 5432))))
+  (dict "ns" $n.control "name" "console" "inside" (ternary (dict "cidrs" .Values.console.allowedCidrs "port" .Values.console.port) dict .Values.console.enabled)
+        "out" (list (dict "to" (list $n.control "postgres") "ports" (list 5432))))
   (dict "ns" $n.monitoring "name" "grafana" "out" (list (dict "to" (list $n.monitoring "prometheus") "ports" (list 9090))))
-  (dict "ns" $n.workers "name" "agent" "api" true
+  (dict "ns" $n.workers "name" "agent" "outside" .Values.workers.apiServer
         "out" (list (dict "to" (list $n.control "worker-server") "ports" (ternary (list 9443 9444) (list 9443) .Values.workerServer.enrollment)))) }}
 {{- $api := .Values.workers.apiServer }}
 {{- if not $api.cidrs }}{{ fail "workers.apiServer.cidrs is required: agents create their pods through the Kubernetes API" }}{{ end }}
+{{- if and .Values.alerts.mail.enabled (not .Values.alerts.mail.serverCidrs) }}{{ fail "alerts.mail.serverCidrs is required: the addresses of the mail server" }}{{ end }}
+{{- define "tr.blocks" }}[{{ range $i, $c := . }}{{ if $i }}, {{ end }}{ipBlock: {cidr: {{ $c }}}}{{ end }}]{{ end }}
 {{- range $rules }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: {{ .name }}, namespace: {{ .ns }}{{ if eq .ns $n.workers }}, annotations: {helm.sh/resource-policy: keep}{{ end }}}
 spec:
   podSelector: {matchLabels: {app.kubernetes.io/component: {{ .name }}}}
-  {{- with .in }}
+  {{- if or .in (dig "cidrs" list (.inside | default dict)) }}
   ingress:
-    {{- range . }}
+    {{- range .in }}
     - from: {{- range .from }}{{ include "tr.from" . | nindent 8 }}{{ end }}
       ports: [{{ range $i, $p := .ports }}{{ if $i }}, {{ end }}{port: {{ $p }}}{{ end }}]
+    {{- end }}
+    {{- if dig "cidrs" list (.inside | default dict) }}
+    - from: {{ include "tr.blocks" .inside.cidrs }}
+      ports: [{port: {{ .inside.port }}}]
     {{- end }}
   {{- end }}
   {{- if .out }}
@@ -54,9 +65,9 @@ spec:
     - to: {{- include "tr.from" .to | nindent 8 }}
       ports: [{{ range $i, $p := .ports }}{{ if $i }}, {{ end }}{port: {{ $p }}}{{ end }}]
     {{- end }}
-    {{- if .api }}
-    - to: [{{ range $i, $c := $api.cidrs }}{{ if $i }}, {{ end }}{ipBlock: {cidr: {{ $c }}}}{{ end }}]
-      ports: [{port: {{ $api.port }}}]
+    {{- if .outside }}
+    - to: {{ include "tr.blocks" .outside.cidrs }}
+      ports: [{port: {{ .outside.port }}}]
     {{- end }}
   {{- end }}
   policyTypes: [Ingress, Egress]

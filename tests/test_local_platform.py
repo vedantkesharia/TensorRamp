@@ -179,3 +179,28 @@ def test_commands_for_https_and_backup_check_before_they_change(platform, tmp_pa
     assert main(["--environment", "acceptance", "https", "--off"]) == 0 and platform.https() is None
     (tmp_path / "empty").mkdir()
     assert main(["check-backup", str(tmp_path / "empty")]) == 1 and "not a complete backup" in capsys.readouterr().err
+
+
+def test_mail_settings_are_private_and_checked_first(platform, tmp_path, monkeypatch, capsys):
+    import io
+    answer = lambda *more: local_platform.main(["--environment", "acceptance", "mail", *more])  # noqa: E731
+    folder = tmp_path / ".local/platform/acceptance/mail"
+    for wrong in ((), ("--host", "mail.example", "--from", "a@b.example", "--to", "c@d.example", "--security", "none"), ("--host", "mail.example", "--from", "a@b.example\nBcc: x", "--to", "c@d.example")):
+        assert answer(*wrong) == 1 and not folder.exists()
+    assert answer("--test") == 1
+    monkeypatch.setattr(sys, "stdin", io.StringIO("secret-word\n"))
+    assert answer("--host", "mail.example", "--from", "a@b.example", "--to", "c@d.example", "--username", "me", "--password-stdin") in (None, 0)
+    assert json.loads((folder / "mail.json").read_text())["port"] == 587 and (folder / "mail-password").read_text() == "secret-word"
+    assert "secret-word" not in (folder / "mail.json").read_text() and "secret-word" not in "".join(capsys.readouterr())
+    assert folder.stat().st_mode & 0o777 == 0o700 and all(path.stat().st_mode & 0o777 == 0o600 for path in folder.iterdir())
+    assert answer("--off") in (None, 0) and list(folder.iterdir()) == []
+
+
+def test_remote_workers_are_refused_on_public_addresses(platform, tmp_path, capsys):
+    begin = lambda *more: local_platform.main(["--environment", "acceptance", *more])  # noqa: E731
+    settings = tmp_path / ".local/platform/acceptance/remote-workers.json"
+    for wrong in (("--address", "0.0.0.0"), ("--address", "8.8.8.8", "--private-network"), ("--address", "10.0.0.5"), ("--name", "bad name")):
+        assert begin("remote-workers", *wrong) == 1 and not settings.exists(), wrong
+    assert begin("remote-workers", "--close-enrollment") == 1
+    assert begin("invite", "--output", str(tmp_path / "invitation")) == 1 and not (tmp_path / "invitation").exists()
+    capsys.readouterr()

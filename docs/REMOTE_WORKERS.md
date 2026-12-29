@@ -43,6 +43,18 @@ After that, each operation must match the worker, dispatch, epoch, attempt, fenc
 
 ## Set up
 
+**Short way on the control machine** (2026-12-28), with folders, roles and certificate handled for you:
+
+```sh
+sh scripts/tensorramp.sh remote-workers --name tensorramp.internal --address 10.0.0.5 --private-network
+sh scripts/tensorramp.sh invite --output FOLDER
+sh scripts/tensorramp.sh approve-worker --agent-id AGENT --name "Worker 1" --cpu 2 --memory-gib 4 --image IMAGE
+sh scripts/tensorramp.sh remote-workers --close-enrollment      # after the last worker has joined
+```
+
+`start` then also starts the worker server. Without `--address` it listens on this machine only. The worker itself uses `worker_agent enroll` and `run`, as below. CPU workers may be x86-64 or ARM64; the worker needs the same image, by the same ID. The long way, step by step:
+
+
 Keep the CA directory in an ignored folder such as `.local/`. All directories are created with mode 0700 and files with 0600; other modes are refused.
 
 ```sh

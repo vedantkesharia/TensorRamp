@@ -1,6 +1,6 @@
 # First managed GPU session: runbook
 
-**Status (2026-12-28 UTC): prepared, NOT approved, not run.** Reasons and design: `AWS_GPU_VALIDATION_PLAN.md`. A command marked `$` starts or continues billing.
+**Status (2026-12-29 UTC): prepared, NOT approved, not run.** Section 1 passed on a real machine without a GPU (`AWS_CPU_REHEARSAL.md`). Reasons and design: `AWS_GPU_VALIDATION_PLAN.md`. A command marked `$` starts or continues billing.
 
 **Limits:** 4 hours from the first machine, $10 in total, stop and ask at $5. **Expected: about 3¼ hours and $2.10**; the full 4 hours cost $2.60. Running both machines costs $0.65 per hour. Before tax; check prices on the day.
 
@@ -8,9 +8,10 @@
 
 | | Who | Done when |
 |---|---|---|
-| GPU quota "Running On-Demand G and VT instances", `us-east-2`: 4 vCPU | You | `preflight` shows it. It was 0 on 2026-12-27; requested by the user, not granted as of 2026-12-28 |
-| Paid account plan. The Free plan has no GPU machines | You | `preflight` no longer names it |
-| Budget alarms at $5 and $10; a phone alarm for 3 h | You | Set |
+| GPU quota "Running On-Demand G and VT instances", `us-east-2`: 4 vCPU | You | **Done:** 4 vCPU, checked on 2026-12-29 |
+| Paid account plan. **Still the Free plan on 2026-12-29.** AWS [states](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier-plans.html) that remaining credits then go on to pay the bills until they expire. Do not do it by joining an AWS Organization: then they end at once | You | `preflight` no longer names it |
+| Budget alarms at $5 and $10; a phone alarm for 3 h. **No budget existed on 2026-12-29.** AWS updates them only a few times a day, so they warn late and stop nothing | You | Set |
+| Mac on its charger, lid open. It slept during the rehearsal and half an hour was lost | You | - |
 | Approval of this session: machines, 4 h, $10, about 4 GB of packages on the worker, copying uncommitted source | You | Written in the chat that day |
 | Kaggle check of the same job | You | **Done on 2026-12-28: `passed`** (`CUDA_FIXTURE_EVIDENCE.md`). Repeat only if the job, packages or training code change |
 | Tests and offline rehearsal on the final source | Agent | Both pass, same day |
@@ -37,11 +38,11 @@ Times count from the first `create`. The rehearsal in AWS took 5 minutes for all
 |---|---|---|
 | 1.1 | `aws login`, by you | - |
 | 1.2 | `$T preflight` | `"problems": []`. **Otherwise stop: nothing has cost anything** |
-| 1.3 `$` | `caffeinate -i $T create control --approved` | `encrypted: true`, reachable |
+| 1.3 `$` | `$T create control --approved` | `encrypted: true`, reachable, `deadline_on_disk` names the right time. The same for the worker in 2.1 |
 | 1.4 | `$T push control` | `verified_on_machine: true` |
 | 1.5 | `$T run control "$C install"` | `installed` |
 | 1.6 | `A=$(.venv/bin/python -c 'import json;print(json.load(open(".local/aws/experiment.json"))["instances"]["control"]["address"])')`, then `$T run control "$C start $A"` | `All roles have exactly the intended rights`, `started` |
-| 1.7 | `$T verify` | `passed: true`. The tool refuses a GPU machine without it |
+| 1.7 | `$T verify` | `passed: true`, 19 checks; waits up to 90 s for services that are starting. The tool refuses a GPU machine without it |
 
 ## 2. Worker, about 45 minutes
 
@@ -188,16 +189,25 @@ $T run control "$C operate deploy/aws/control.py state"                         
 | The exact job in FP16 with the exact packages, killed and resumed | **Real T4 on Kaggle, by hand:** passed (`CUDA_FIXTURE_EVIDENCE.md`) |
 | Control plane checks | 18 of 19; the last asks for Python 3.12, the local image has 3.11 |
 
+## Learned on a real machine on 2026-12-29
+
+- **The CUDA image build would have failed at 2.5**, with both machines running: its script needed a package that is not in the lock. Fixed; a test now allows only locked packages.
+- **After a restart both shutdown timers were gone.** Now a third one is on the disk from the first start.
+- `verify` failed when it ran right after `start`. It waits now.
+- Real numbers for section 1: `install` 44 s, `start` 12 s, `verify` 13 s. Docker, systemd, TLS 1.3, encrypted invitation, enrollment over the private address and revocation worked.
+
+**With time left, before 2:45:** repeat 4.2 and 4.4 once each. One pass of a recovery drill can be luck; two cost about $0.10 more.
+
 ## Remaining risks, largest first
 
 | Risk | Found at | If it happens |
 |---|---|---|
-| Quota or paid plan missing | 1.2 | Nothing has cost anything |
+| Paid plan missing, or AWS has no T4 free in this zone | 1.2, 2.1 | Without the plan nothing has cost anything. Without capacity: another zone, then stop; about $0.05 |
 | **The agent cannot see GPU processes or match them to the container.** Proof of release depends on it; tested only with invented process lists | 2.7 | Stop. About $0.70 spent by then |
 | NVIDIA runtime together with our limits: read-only, no network, no privileges, other user, 8 GiB of memory | 2.7 | Stop |
 | Docker build on x86: base image, image size, time | 2.5 | One second try for a network error |
 | `nvidia-smi` of driver 595 differs from what was seen (580) | 2.4 | Stop before the build; about $0.20 |
-| systemd units of worker and publisher never ran on a real machine | 1.6, 3 | Read the log; repair at home if it is not obvious |
+| systemd unit of the worker never ran on a real machine. Those of the control plane did | 3 | Read the log; repair at home if it is not obvious |
 | First start of a container from a cold disk is slow | 4.1 | The agent waits 120 s for the first message, then 5 s between messages. Kaggle: at most 0.8 s |
 | First TLS connection between two machines | 3 | Check the security group with `$T status`; no SSH |
 

@@ -4,13 +4,16 @@ Findings, severity and what was changed: docs/SECURITY_REVIEW.md. This is an int
 """
 import io
 import json
+import os
 import pickle
 import re
 import socket
 import ssl
 import statistics
+import subprocess
 import time
 import uuid
+from pathlib import Path
 
 import pytest
 from sqlalchemy import text
@@ -21,6 +24,8 @@ from tensorramp import console_tls, pki
 from tensorramp.console_api import create_console
 from tensorramp.remote_server import create_enrollment_app
 from test_console_security import World, server, world  # noqa: F401 (fixtures)
+
+ROOT = Path(__file__).resolve().parents[1]
 
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
@@ -279,3 +284,43 @@ def test_the_mlflow_client_follows_neither_a_redirect_nor_a_proxy(monkeypatch):
         for made in (tracking, elsewhere):
             made.shutdown()
             made.server_close()
+
+
+def test_mlflow_answers_only_requests_for_this_machine(tmp_path):
+    """The real server with the same settings as the platform's. A website must not get through by pointing its name at 127.0.0.1."""
+    import http.client
+    import shlex
+    import signal
+    import socket
+    python = ROOT / ".local/mlflow-venv/bin/python"
+    if not python.is_file():
+        pytest.skip("MLflow is not installed")
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    server = subprocess.Popen([str(python), "-m", "mlflow", "server", "--host", "127.0.0.1", "--port", str(port), "--workers", "1", "--backend-store-uri", f"sqlite:///{tmp_path}/m.db", "--no-serve-artifacts",
+                               "--default-artifact-root", str(tmp_path), "--gunicorn-opts", "-c " + shlex.quote(str(ROOT / "backend/tensorramp/mlflow_guard.py"))],
+                              cwd=tmp_path, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def ask(method="GET", **headers):
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            connection.request(method, "/api/2.0/mlflow/experiments/search?max_results=1" if method == "GET" else "/api/2.0/mlflow/experiments/create", None if method == "GET" else json.dumps({"name": "x"}), headers)
+            return connection.getresponse().status
+        finally:
+            connection.close()
+    try:
+        for _ in range(240):
+            try:
+                assert ask() == 200
+                break
+            except OSError:
+                time.sleep(0.25)
+        json_type = {"Content-Type": "application/json"}
+        for host in ("evil.example", f"evil.example:{port}", "127.0.0.1.evil.example", "", "[::1"):
+            assert ask(Host=host) == 403 and ask("POST", Host=host, **json_type) == 403, host
+        assert ask("POST", Origin="http://evil.example", **json_type) == 403 and ask("POST", Origin="null", **json_type) == 403
+        assert ask(Host=f"localhost:{port}") == 200 and ask("POST", Origin=f"http://127.0.0.1:{port}", **json_type) == 200
+    finally:
+        os.killpg(server.pid, signal.SIGTERM)
+        server.wait(30)

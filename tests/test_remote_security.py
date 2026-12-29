@@ -700,6 +700,59 @@ def test_silent_unhealthy_or_oversized_workers_get_no_work(plane, client, traine
     assert len(plane.step()) == 1
 
 
+def test_approving_capacity_waits_in_the_same_order_as_a_request(plane):
+    """A running agent locks its agent row, then its identity. Approving capacity the other way round ended in a deadlock now and then."""
+    worker = plane.join(pool=False)
+    with ThreadPoolExecutor(1) as threads, Session(plane.engine) as request:
+        request.execute(text("SELECT 1 FROM worker_agents WHERE id = :id FOR UPDATE"), {"id": worker.agent_id})
+        approval = threads.submit(remote_dispatch.enroll_pool, plane.engine, worker.agent_id, cpu_millicores=CPU, ram_bytes=RAM, image_id="sha256:" + "a" * 64, store=plane.store)
+        try:
+            for _ in range(100):
+                if ask(plane, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%worker_agents%' AND :id <> ''", "x")[0]:
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError("the approval never waited for the agent")
+            request.execute(text("SELECT 1 FROM worker_identities WHERE agent_id = :id FOR UPDATE NOWAIT"), {"id": worker.agent_id})
+        finally:
+            request.rollback()
+        worker.worker_id, worker.group_id = approval.result(timeout=10)
+
+
+def ask(plane, statement, identity):
+    with Session(plane.engine) as session:
+        return tuple(session.execute(text(statement), {"id": identity}).one())
+
+
+def test_an_idle_worker_is_seen_as_served_before_the_first_job(plane):
+    """The console accepts a job only for a target whose scheduler asks for work, so this must not wait for a job."""
+    worker = plane.join()
+    until = lambda: ask(plane, "SELECT scheduler_poll_until > now() FROM supervisor_groups WHERE id = :id", worker.group_id)  # noqa: E731
+    with Session(plane.engine) as session, session.begin():
+        session.execute(text("UPDATE worker_agents SET heartbeat_at = clock_timestamp() - interval '11 seconds' WHERE id = :id"), {"id": worker.agent_id})
+    assert plane.step() == [] and until() == (None,), "nobody serves a silent worker"
+    plane.report(worker)
+    assert plane.step() == [] and until() == (True,)
+
+
+def test_the_first_report_settles_the_processor(plane):
+    """An x86-64 worker is as good as an ARM64 one, but its group has an image for one of them only."""
+    worker = plane.join()
+    kind = lambda: ask(plane, "SELECT report->>'architecture', report->>'health' FROM worker_inventories WHERE worker_id = :id", worker.worker_id)  # noqa: E731
+    known = kind()[0]
+    for reported, health in (("riscv64", "unhealthy"), ("x86_64", "unhealthy"), ("aarch64", "healthy")):
+        plane.report(worker, architecture=reported)
+        assert kind() == (known, health), reported
+    with Session(plane.engine) as session, session.begin():
+        session.execute(text("UPDATE worker_inventories SET report = jsonb_set(report::jsonb, '{architecture}', '\"unreported\"') WHERE worker_id = :id"), {"id": worker.worker_id})
+    plane.report(worker, architecture="riscv64")
+    assert kind() == ("unreported", "unhealthy")
+    plane.report(worker, architecture="x86_64")
+    assert kind() == ("x86_64", "healthy")
+    plane.report(worker, architecture="arm64")
+    assert kind() == ("x86_64", "unhealthy")
+
+
 def test_database_refuses_authority_that_ended_before_commit(plane, client, trained):
     manifest, _, _ = trained
     worker = plane.join()

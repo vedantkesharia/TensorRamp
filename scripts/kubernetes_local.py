@@ -110,7 +110,7 @@ def install():
     password = private("database-password", lambda: secrets.token_hex(24))
     secret(CONTROL, "tensorramp-database", password=password, url=f"postgresql+psycopg://tensorramp:{password}@postgres:5432/tensorramp")
     secret(CONTROL, "tensorramp-database-roles", **{f"{purpose}-url": private(f"{purpose}-url", lambda: f"postgresql+psycopg://tensorramp_{purpose}:{secrets.token_hex(24)}@postgres:5432/tensorramp")
-                                                    for purpose in ("scheduler", "tracking")})
+                                                    for purpose in ("scheduler", "tracking", "console_read", "console_auth", "console_changes")})
     if not (PRIVATE / "pki/ca.key").exists():
         pki.Authority.create(PRIVATE / "pki")
         pki.write_private(PRIVATE / "pki/server.pem", pki.Authority.load(PRIVATE / "pki").issue_server([f"worker-server.{CONTROL}.svc"], 7))

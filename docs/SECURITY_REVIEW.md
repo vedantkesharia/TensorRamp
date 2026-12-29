@@ -18,6 +18,11 @@ All were found by trying, not by reading alone. "Fixed" means that a test now fa
 | 6 | **Low** | A null byte in a text field gave "database unavailable" instead of "invalid", which looks like an outage | 503 instead of 422 | **Fixed**. `test_no_input_reaches_sql_or_breaks_a_route` |
 | 7 | **Low** | Node.js accepts a request with two `Host` headers and uses the first | Sent through the HTTPS edge | **Fixed**: refused with 400 |
 
+| 8 | **Medium** | MLflow answered requests made under any host name. A website could point its own name at 127.0.0.1 and read or delete runs through the browser of someone who had the page open | Reading under a foreign name gave 200 | **Fixed**: only this machine's names and origins. `test_mlflow_answers_only_requests_for_this_machine` with the real server. The MLflow in the charts is not changed; there the network rules keep others away |
+| 9 | **Low** | Approving a worker's capacity could end in a deadlock with that worker's own request. PostgreSQL broke it off; nothing was half done | Seen twice in the PostgreSQL log | **Fixed**: one order of locks. `test_approving_capacity_waits_in_the_same_order_as_a_request` |
+
+Numbers 8 and 9 were found on the second day of the review (2026-12-28, evening), when the tests of findings 1 to 7 were read again and run again: all pass.
+
 No way was found to reach another tenant's data, to act as another worker, or to run code from outside.
 
 ## What was attacked
@@ -53,8 +58,36 @@ Tests: `test_access_review.py`, `test_console_https.py`, `test_console_security.
 | Uploads of a worker are limited per file, but no disk quota exists per worker | An enrolled worker is trusted this far. The disk must be watched |
 | Someone who knows a login name can block it for up to 15 minutes at a time | The price of slowing down guesses; `reset-password` lifts it |
 | Containers share the kernel of the host | Only approved images run. Not a barrier against hostile code of strangers |
+| Prometheus also answers under foreign host names | It holds numbers and job identifiers, no secrets. This version has no setting for it. On AWS its administration interface is on, without a browser on that machine |
+| Backups inside a cluster are not encrypted and lie in the same cluster | They help against a damaged database, not against a lost cluster. Copy them out and encrypt them |
+| E-mails about alerts name the rule and the time, and pass through a foreign server | No tenant names, addresses or values of jobs are in them |
 | `GET /metrics` of the console answers without login | Numbers only, loopback only, not passed on by the frontend |
 | A backup is trusted when it is restored | Keep the printed manifest hash elsewhere and give it to `--manifest` |
+
+## New parts, examined on 2026-12-28
+
+| Part | Checked |
+|---|---|
+| E-mail | Encryption with certificate check, or loopback only. Line breaks in addresses refused. The password is in a private file and in no log. A waiting list that cannot grow beyond 500 |
+| Workers of another processor type | The agent's own report decides, once; afterwards a change is refused as before |
+| CPU training image | Every package has a hash; no network at run time; the same labels, user and command as before are demanded |
+| Installation script | Downloads only over HTTPS, checked by digest or hash. No `sudo`, nothing outside the folder and Docker |
+| Uploads of workers | Size per file and per request is limited; space on the disk is not (accepted, above) |
+
+## Packages
+
+Fixed versions: Python by hash (eight lock files), Node.js by `package-lock.json`, installed without install scripts, images by digest. The development environment on macOS has fixed direct versions, but not every version below them.
+
+**No scan for published vulnerabilities was possible:** none of these tools is installed, and all need the network. **Needs approval:**
+
+| Tool | For | Sends out |
+|---|---|---|
+| `npm audit` (already here) | `frontend/package-lock.json` | Names and versions of packages, to npm |
+| `pip-audit` in its own environment | The Python lock files | Names and versions, to PyPI or OSV |
+| `trivy` (about 50 MB, database about 100 MB) | Images and Helm charts | Nothing; downloads its database |
+| `gitleaks` (about 10 MB) | Whole Git history, as a second opinion | Nothing |
+
+Python 3.9 on this Mac no longer gets security updates and has no TLS 1.3. The Linux installation uses 3.12.
 
 ## Not examined
 

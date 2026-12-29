@@ -1,0 +1,62 @@
+{{- if .Values.backup.enabled }}
+{{- $n := .Values.namespaces.control }}
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: backup, namespace: {{ $n }}}
+data:
+  backup.sh: |
+{{ .Files.Get "files/backup.sh" | indent 4 }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: backup
+  namespace: {{ $n }}
+  labels: {{- include "tr.labels" (dict "root" . "component" "backup") | nindent 4 }}
+spec:
+  schedule: {{ .Values.backup.schedule | quote }}
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 7200
+      template:
+        metadata:
+          labels: {{- include "tr.labels" (dict "root" . "component" "backup") | nindent 12 }}
+        spec:
+          {{- include "tr.pod" (dict "root" . "component" "backup" "uid" 65532) | nindent 10 }}
+          restartPolicy: Never
+          terminationGracePeriodSeconds: 10
+          # The checkpoint volume can be attached to one node only, so the backup runs where the worker server runs.
+          affinity:
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - labelSelector: {matchLabels: {app.kubernetes.io/component: worker-server}}
+                  topologyKey: kubernetes.io/hostname
+          containers:
+            - name: backup
+              image: {{ include "tr.image" .Values.images.postgres }}
+              {{- include "tr.container" . | nindent 14 }}
+              command: [sh, /config/backup.sh]
+              env:
+                - {name: PGHOST, value: postgres}
+                - {name: PGUSER, value: tensorramp}
+                - {name: PGDATABASE, value: tensorramp}
+                - {name: PGPASSWORD, valueFrom: {secretKeyRef: {name: {{ .Values.secrets.database }}, key: password}}}
+                - {name: KEEP, value: {{ .Values.backup.keep | quote }}}
+              resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "1", memory: 512Mi}}
+              volumeMounts:
+                - {name: config, mountPath: /config}
+                - {name: checkpoints, mountPath: /data, readOnly: true}
+                - {name: backups, mountPath: /backups}
+                - {name: tmp, mountPath: /tmp}
+          volumes:
+            - {name: config, configMap: {name: backup}}
+            - {name: checkpoints, persistentVolumeClaim: {claimName: checkpoints}}
+            - {name: backups, persistentVolumeClaim: {claimName: backups}}
+            - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+{{- end }}

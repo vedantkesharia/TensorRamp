@@ -2,7 +2,38 @@
 
 **Full list by strength of evidence:** `PROJECT_ACCEPTANCE.md`.
 
+## A real Linux machine (2026-12-29 UTC; no change to the application)
+
+One empty Ubuntu 24.04 machine in AWS, removed afterwards; about $0.13. **No GPU, no second machine.** Details: `AWS_CPU_REHEARSAL.md`.
+
+| Capability | Status |
+|---|---|
+| Installation by the guide, CPU training image for x86-64, x86-64 worker, service file | **Verified on that machine** |
+| Whole chain, restart and hard reset during a job | **Verified on that machine** |
+| Control plane script of the GPU session with restricted roles and alert receiver | **Verified on that machine**, 19 of 19 checks |
+| Deadline on the disk for every AWS machine | Implemented; the timer survived three restarts there. Setting it at the first start is tested in a container only |
+
+## Deployment on other machines (2026-12-28, evening; no migration)
+
+*State before the section above.*
+
+**Local only. No GPU, no AWS.** Decision 0041.
+
+| Capability | Status |
+|---|---|
+| Whole chain from a fresh environment to a verified restore, with a remote worker and a real LoRA job | Implemented; **locally verified** on macOS (`scripts/deployment_acceptance.py`) |
+| Remote workers, mail and approval as single commands | Implemented; **locally verified** |
+| Alerts by e-mail, missing data named `UNKNOWN` | Implemented; **locally verified** with a test server. No real provider |
+| CPU workers on x86-64 | Implemented; tested without such a machine |
+| CPU training image for x86-64 and ARM64; Linux installation script; service file | Implemented; **pending**: never built or run on Linux |
+| Console, alert receiver, nightly backup in the charts | Implemented; rendered offline. Backup script **locally verified** with a restore |
+| Alert receiver on the AWS control plane | Implemented; rehearsed offline |
+| Rehearsal on an independent Linux machine | **Pending**, needs approval (`AWS_CPU_REHEARSAL.md`) |
+| Scan for known vulnerabilities; independent review | **Pending** (`SECURITY_REVIEW.md`, `REVIEW_PACKAGE.md`) |
+
 ## Release readiness: HTTPS, recovery, alerts, Linux, review (2026-12-28 UTC)
+
+*State before the section above.*
 
 **Local only. No GPU, no AWS.**
 
