@@ -23,8 +23,8 @@
 | Regression with the deadlock repaired, `full-20261230T005845` | 1,009 passed, 0 failed, 4 skipped |
 | Browser suite on that code | 97 of 97 |
 | Regression with the agent repaired, `full-20261230T011408` | 1,010 passed, 0 failed, 4 skipped |
-| **Regression on the final code** | FINAL_REGRESSION |
-| **Browser suite on the final code** | FINAL_BROWSER |
+| **Regression on the final code** | **1,014 passed, 0 failed, 4 skipped** (live drill stack not running), one run, 17 parallel parts, `full-20261230T014324` |
+| **Browser suite on the final code** | **97 of 97** in one run |
 
 ## Two real machines in AWS (2026-12-29, 21:22 to 21:41 UTC)
 
