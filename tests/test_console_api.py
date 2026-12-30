@@ -321,10 +321,13 @@ def test_evidence_is_labelled_and_makes_no_physical_gpu_claim():
 
 
 def test_the_recorded_recovery_equals_the_drill_file():
-    drills = sorted((ROOT / ".local/k8s/evidence").glob("*-recovery.json"))
+    """The published times belong to one drill, on the published day. Later drills are kept beside it and do not replace it."""
+    record = next(item for item in json.loads(console_api.CATALOGUE.read_text())["records"] if item["id"] == "kubernetes-recovery")
+    drills = [json.loads(path.read_text()) for path in (ROOT / ".local/k8s/evidence").rglob("*-recovery.json")]
     if not drills:
         pytest.skip("the private drill files exist only on the development machine")
-    raw = json.loads(drills[-1].read_text())["checks"]["recovered_on_other_node"]["value"]
-    record = next(item for item in json.loads(console_api.CATALOGUE.read_text())["records"] if item["id"] == "kubernetes-recovery")
-    assert [[event["kind"], event["seconds"]] for event in record["timeline"]["events"]] == [list(event) for event in raw["event_kinds"]]
-    assert record["timeline"]["attempts"][1]["restored_step"] == raw["accepted_checkpoint_step"]
+    published = [[event["kind"], event["seconds"]] for event in record["timeline"]["events"]]
+    that_day = [drill["checks"]["recovered_on_other_node"]["value"] for drill in drills if drill["passed"] and drill["finished_at"].startswith(record["date"])]
+    raw = [value for value in that_day if [list(event) for event in value["event_kinds"]] == published]
+    assert len(raw) == 1
+    assert record["timeline"]["attempts"][1]["restored_step"] == raw[0]["accepted_checkpoint_step"]

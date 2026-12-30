@@ -1,5 +1,48 @@
 # Testing
 
+## Corrected code on a local Kubernetes cluster (2026-12-30, 05:25 to 06:30 UTC)
+
+**New and local:** kind 1.36.4, one Mac, three node containers, CPU only. No GPU, no download, $0. **The AWS runs below used older code and prove nothing about these corrections;** this run proves nothing about separate machines.
+
+| Pass, each on a fresh cluster | Result |
+|---|---|
+| Development of the new drills | Several failures: mistakes in the drills, and one real fault (below) |
+| First complete pass | **18 of 19 drills.** `reinstall` failed: it compared the number of delivered results while one was still on its way to MLflow. A mistake in the drill, which now waits; nothing was lost |
+| **Second complete pass, uninterrupted, 19 minutes** | **19 of 19 drills, 86 of 86 checks** |
+
+The application code was the same in both complete passes.
+
+| Asked | Drill | Seen in the second pass |
+|---|---|---|
+| Separate worker identities | `identities` | Deleting, relabelling, unlocking or imitating another agent's pod: refused (422). The old shared account may do nothing |
+| Pod, volume, network isolation | `bounds` | Another agent's volume, label or pod, other images: refused. A training pod reaches no service, no DNS, no Kubernetes |
+| Image check before execution | `image` | A moved image name fails the attempt; the approved image then runs |
+| Lease that ends during the start | `startup`, `given-up` | Kept 18 s with a lease of 10 s; without a control plane the job never gets data. Capacity came back every time |
+| Loss between last checkpoint and result | `last-checkpoint` | The last checkpoint is not valid alone. A later attempt finishes; both in one transaction, equal to an uninterrupted run |
+| Broken transfer, other worker's lease | `transfer` | 320 MiB sent, then broken off. The other worker's 30 s lease never fell below 24 s, and it published 7 checkpoints meanwhile. Nothing left behind |
+| Signed backups, substitutes, interrupted restore | `disaster` | Four substituted backups refused. A restore killed inside its transaction left all services stopped; repeated, it brought back 22 jobs and 194 files |
+| Backup alerts | `backup-alerts` | Missing, old and failed: fired, ended, delivered to the local receiver |
+| MLflow login and delivery | `outside` | No or wrong password 401, foreign host name and file routes 403. 32 results, 32 finished runs |
+| HTTPS console | `console` | A job submitted in a real browser, its pod deleted, finished |
+| Recovery, preemption, lost node, restarts, mail, reinstallation | the other drills | Passed |
+
+**Constructed for the alerts:** *missing* fired from a copy of the rule with 15 s in place of 26 h (the real rule was seen pending); *old* fired from an invented record of a backup 30 h ago, in this disposable database. *Failed* was a real failed backup.
+
+**Real fault found and corrected:** a pod given up in its first 0.1 s left no proof of its end, so its capacity stayed held for good (decision 0044).
+
+**After the cluster, on the same application code (separate runs):**
+
+| Run | Result |
+|---|---|
+| Regression, `full-20261230T063016` | 1,047 passed, **1 failed**, 4 skipped. The test compared the published recovery times with the *newest* drill file, not with the drill they come from. The record was right; the test now asks for exactly that drill |
+| **Regression repeated in full, `full-20261230T064618`** | **1,048 passed, 0 failed, 4 skipped** (live drill stack not running) |
+| Browser suite | 97 of 97 |
+| Frontend unit tests, type check | 20 passed; no error |
+| `recovery_drill.py`, `deployment_acceptance.py` | Passed, 94 s and 71 s |
+| Evidence and development data | 41 of 41 hashes; 5 jobs, schema 0035; 29 MLflow runs |
+
+Evidence: `.local/k8s/evidence/20261230-pass-1` and `-pass-2`, ignored by Git. The cluster was deleted afterwards.
+
 ## Corrections after the Codex review (2026-12-30 UTC)
 
 One Mac, no cloud, no GPU, no download, $0. What was corrected: `SECURITY_REVIEW.md`. **Separate runs; the numbers must not be added.**
@@ -14,7 +57,7 @@ One Mac, no cloud, no GPU, no download, $0. What was corrected: `SECURITY_REVIEW
 | Frontend unit tests, type check | 20 passed; no error |
 | Evidence and development data | 41 of 41 hashes; 5 jobs, schema 0035; 29 MLflow runs |
 
-**Not run:** anything in a Kubernetes cluster. The scripts for backup and restore ran against PostgreSQL in a container, the admission rules were only rendered. **The runs on AWS and in local clusters did not contain this code.**
+**Not run at that time** (done later that day, see above): anything in a Kubernetes cluster. The scripts for backup and restore ran against PostgreSQL in a container, the admission rules were only rendered. **The runs on AWS and in local clusters did not contain this code.**
 
 ## Kubernetes on two AWS machines, scans, final code (2026-12-30 UTC)
 

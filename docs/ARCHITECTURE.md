@@ -22,6 +22,16 @@ If the connection breaks, the agent ends its container before the lease is over.
 
 **Environments of one installation:** `development` (daily use), `acceptance` (tests), `restored` (a backup beside the original) and `demo` (recordings, `scripts/demo.py`). Each has its own database, ports, files, accounts and monitoring.
 
+## Whom the platform trusts
+
+| Who | Trusted? |
+|---|---|
+| A user of a tenant | No. Sees and changes only what role and tenant allow |
+| An enrolled worker on a trusted machine | For its own jobs only, under a valid lease. A stolen certificate gives no more |
+| The administrator of a worker machine | **Yes, by decision of the owner for this release.** Whoever takes over such a machine can falsify the jobs on it and report an end that did not happen, but cannot act for other workers |
+
+Reasons and what protection would need: decision 0044.
+
 ## Operation on one machine (migration 0035, 2026-12-27; local)
 
 ```

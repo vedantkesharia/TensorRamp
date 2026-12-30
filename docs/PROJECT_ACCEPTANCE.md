@@ -1,13 +1,11 @@
 # Final acceptance checklist
 
-State on 2026-12-29 UTC. Each line appears once, under the strongest claim that its evidence supports. **No managed GPU job has ever run.**
+State on 2026-12-30 UTC. Each line appears once, under the strongest claim that its evidence supports. **No managed GPU job has ever run.**
 
 ## 1. Implemented, not executed in its real environment
 
 - [ ] CUDA worker image: package and build script. Never built
 - [ ] AWS worker setup (`worker.sh`): never run on a GPU machine
-- [ ] Helm charts after the change to restricted roles: rendered only; the version before ran on a local cluster
-- [ ] Console, alert receiver and nightly backup in the Helm charts: rendered; the backup script alone was run with a restore
 - [ ] GPU profile for Kubernetes: for review; the agent refuses it
 - [ ] Contract for managed QLoRA: refuses everything today
 
@@ -27,7 +25,7 @@ State on 2026-12-29 UTC. Each line appears once, under the strongest claim that 
 - [x] The whole chain in a fresh environment: install, HTTPS, remote worker over mutual TLS, LoRA job, killed worker, equal result, MLflow, metrics, mail, backup, restore (`scripts/deployment_acceptance.py`)
 - [x] Alerts by e-mail to a local test server with TLS and login
 - [x] One-command operation; the acceptance run from an empty platform
-- [x] Kubernetes with CPU pods: recovery, preemption, lost node, console over HTTPS in a browser, alerts by e-mail, loss of all data and restore (local cluster, since removed)
+- [x] Kubernetes with CPU pods: recovery, preemption, lost node, console over HTTPS in a browser, alerts by e-mail, loss of all data and restore; separate agents, image check, signed backups and their alerts (local cluster, repeated 2026-12-30 with the corrected code, since removed)
 
 **On one empty Ubuntu machine in AWS (2026-12-29, `AWS_CPU_REHEARSAL.md`):**
 

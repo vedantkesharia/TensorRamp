@@ -822,6 +822,8 @@ def reinstall(checks):
     counts = lambda: site.one("SELECT (SELECT count(*) FROM training_jobs) AS jobs, (SELECT count(*) FROM managed_results) AS results, "
                               "(SELECT count(*) FROM managed_checkpoints) AS checkpoints, (SELECT count(*) FROM tracking_outbox WHERE state = 'delivered') AS delivered")
     claims = lambda: kubectl("get", "pvc", "-A", "-o", "jsonpath={range .items[*]}{.metadata.name}={.metadata.uid} {end}").stdout
+    # A result on its way to MLflow would look like a difference.
+    site.wait(lambda: site.one("SELECT count(*) AS n FROM tracking_outbox WHERE state <> 'delivered'")["n"] == 0, "delivery to MLflow", 150)
     before, volumes = counts(), claims()
     site.engine.dispose()
     site.stack.close()

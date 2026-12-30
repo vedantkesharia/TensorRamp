@@ -77,9 +77,11 @@ One empty Ubuntu 24.04 machine in AWS, removed afterwards; about $0.13. **No GPU
 | Rehearsal on an independent Linux machine | **Pending**, needs approval (`AWS_CPU_REHEARSAL.md`) |
 | Scan for published vulnerabilities | **Done** 2026-12-30; repairs and remaining risks in `SECURITY_REVIEW.md` |
 | Recovery of a LoRA job after its last checkpoint, before its result | Implemented; **locally verified** 2026-12-30 (decision 0044) |
-| Signed backups; restore that is complete or invisible | Implemented; **locally verified**. Cluster scripts tested outside a cluster only |
-| Alerts for a failed, old or missing nightly backup | Implemented; **locally verified** in the rule engine, not live |
-| Own Kubernetes account and own pods for each agent; image check before a pod is made | Implemented; rendered and tested with a stand-in. **Pending:** never evaluated by an API server |
+| Signed backups; restore that is complete or invisible | Implemented; **locally verified**, also in a local cluster |
+| Alerts for a failed, old or missing nightly backup | Implemented; **locally verified** live in a cluster; two of three with a shortened rule or an invented record (`TESTING.md`) |
+| Own Kubernetes account and own pods for each agent; image check before a pod is made | Implemented; **locally verified** by a real API server |
+| Capacity of a pod given up while it starts | Implemented; **locally verified** in a cluster |
+| MLflow: login, and only the calls that are needed | Implemented; **locally verified** |
 | Transfers outside the event loop, with limits | Implemented; **locally verified** |
 | Independent review | Done by Codex, a program, 2026-12-29; not a professional audit. **Follow-up review pending** (`REVIEW_PACKAGE.md`) |
 

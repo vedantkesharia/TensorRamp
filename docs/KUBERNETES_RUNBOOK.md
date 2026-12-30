@@ -2,7 +2,7 @@
 
 **Scope: a local test cluster, CPU only;** also shown with k3s on two AWS machines. No GPU. Why it works this way: decision 0036. What is still missing for GPUs: `KUBERNETES_PLAN.md`.
 
-**Status (2026-12-29): locally verified with the present charts** on Kubernetes 1.36.4: console over HTTPS in a real browser, restricted database accounts, alerts by e-mail, backup and restore, all earlier drills. Results: `TESTING.md`. **2026-12-30:** also on two AWS machines with k3s, after repairs: `AWS_KUBERNETES_PLAN.md`. The repaired charts have not been repeated on the local cluster.
+**Status (2026-12-29): locally verified with the present charts** on Kubernetes 1.36.4: console over HTTPS in a real browser, restricted database accounts, alerts by e-mail, backup and restore, all earlier drills. Results: `TESTING.md`. **2026-12-30:** also on two AWS machines with k3s, with the code before the review: `AWS_KUBERNETES_PLAN.md`. **The corrected code then ran on a fresh local cluster: 19 of 19 drills.** It has not run on AWS.
 
 ## Parts
 
@@ -84,10 +84,10 @@ In a cluster the console's *System* page shows Prometheus, Grafana and MLflow as
 ## Verify
 
 ```sh
-for d in bounds recovery restarts preemption lost-node console client alerts disaster reinstall timings outside; do $P scripts/kubernetes_drills.py $d; done
+for d in backup-alerts bounds identities image recovery last-checkpoint transfer given-up startup restarts preemption lost-node console client alerts disaster reinstall timings outside; do $P scripts/kubernetes_drills.py $d; done
 ```
 
-Most take under a minute, `alerts` about seven, `disaster` two to three. **`disaster` really deletes database and checkpoints of the test cluster.** Each writes JSON to `.local/k8s/evidence`. `lost-node` freezes the second node's container and always resumes it. Run `outside` last: it judges everything the others left behind.
+About 17 minutes together. Run `backup-alerts` first: it needs a cluster that never had a backup. `alerts` and `disaster` take about three minutes each, the others less than two. **`disaster` really deletes database and checkpoints of the test cluster.** Each writes JSON to `.local/k8s/evidence`. `lost-node` freezes the second node's container and always resumes it. Run `outside` last: it judges everything the others left behind.
 
 ## Operate
 
@@ -102,6 +102,7 @@ Most take under a minute, `alerts` about seven, `disaster` two to three. **`disa
 **Quarantined capacity.** Look at the pod named `tensorramp-<launch ID>`.
 
 - *Node away:* bring it back. The agent proves the end within seconds.
+- *Pod still starting:* the agent waits up to 60 s for the container, then ends it, which gives the proof.
 - *`ContainerStatusUnknown`:* the node lost track of the container, or the training image was removed by hand while the agent was running. There is no command to release it, on purpose.
 - *Never remove the finalizer by hand.* It is the only link to the proof.
 

@@ -28,7 +28,9 @@
 | util-linux, systemd, dpkg, acl, ncurses, perl, gzip | High | No: no mounts, no package work, no terminals in the containers | – | No root, no added rights | No |
 | zlib (minizip), npm's packages in the frontend | Critical and high | No: not used; npm is removed | – | – | No |
 
-**Result: one finding blocked, and it is closed. We know of no other reachable critical one.** Prometheus, Grafana, k3s and the x86-64 images were never scanned, so nothing is said about them. **Renew before anything is offered to other people or networks.**
+**A platform started before the correction keeps the hole until it is restarted.**
+
+**Result: one finding blocked, and it is closed in the code. We know of no other reachable critical one.** Prometheus, Grafana, k3s and the x86-64 images were never scanned, so nothing is said about them. **Renew before anything is offered to other people or networks.**
 
 ## A. Build the changed images on this Mac and repeat the Kubernetes drills
 
@@ -42,27 +44,27 @@
 | Time and disk | An hour or two, about 5 GB for a while |
 | Leaves alone | Development database, MLflow history, the training images, older images (they get a second name first) |
 
-**Recommended. Without it, "Kubernetes" in the release means the charts before the corrections.**
+**Done on 2026-12-30:** 19 of 19 drills on a fresh cluster, cluster deleted, no download (`TESTING.md`). The frontend image was built too, from the local cache. **The older control and MLflow images did not get their second name** because of a mistake in a command, and are gone; they can be built again from commit `16d9b42`.
 
 ## B. Scan what is new or was never scanned
 
 | Object | State |
 |---|---|
 | Rebuilt control, exporter and MLflow images | Not scanned |
-| Frontend image after npm was removed | Never scanned. Must be built first; its packages are a larger download |
+| Frontend image after npm was removed | Never scanned. Built again on 2026-12-30 from the local cache, so nothing more must be loaded for it |
 | Prometheus, Grafana, k3s | Never scanned. k3s is not on this Mac |
 | x86-64 images built on AWS | Never scanned and deleted since |
 
-Download: fresh Trivy databases, about 100 to 200 MB; for the frontend image about 200 MB more. **Limit asked for: 500 MB.** No source or secret leaves the Mac, as in `SCAN_PLAN.md`.
+Download: fresh Trivy databases, about 100 to 200 MB. **Limit asked for: 300 MB.** No source or secret leaves the Mac, as in `SCAN_PLAN.md`.
 
-**A scan knows only published faults.** Debian offers no fix for any of the high findings in our base images, and we did not examine those one by one.
+**A scan knows only published faults.** Debian offers no fix for any of the high findings in our base images, ; the table at the top sorts them by their use here.
 
 ## C. Renew packages
 
 | Part | Step | Closes | Effort and risk |
 |---|---|---|---|
 | Control plane | Python 3.10 or newer, anyio 4.14.2, Starlette 1.3.1, a FastAPI that fits | anyio (critical), Starlette (2 high) | Middle: a new Python beside the 3.9 of macOS, only in this folder; new lock files; full regression |
-| MLflow | MLflow 3.9.0 or newer, Pillow 13.0.0, sqlparse 0.6.0, pyarrow 23.0.1, urllib3 2.8.0; needs the newer Python too | 7 critical in MLflow, 5 in Pillow, most high ones. **Some MLflow findings name no fixed version** | High: changes the database with the 29 runs. Only on a copy first, compared run by run |
+| MLflow | MLflow 3.18.0 or newer, Pillow 13.0.0, sqlparse 0.6.0, pyarrow 23.0.1, urllib3 2.8.0; needs the newer Python too | 7 critical in MLflow, 5 in Pillow, most high ones. **Some MLflow findings name no fixed version** | High: changes the database with the 29 runs. Only on a copy first, compared run by run |
 | CPU training image | PyTorch 2.10.0, urllib3, aiohttp, fsspec, pyarrow; Transformers 5 | PyTorch (high), Transformers (5 high) | High: other numbers in training; new image ID; the equal-result tests must be repeated. Files named by the Kaggle evidence stay as they are |
 | CUDA image list | Same packages | Same | Only with a GPU session. Not now |
 

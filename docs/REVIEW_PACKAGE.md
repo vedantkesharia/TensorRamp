@@ -8,7 +8,7 @@ A control plane that runs training jobs in containers on its own and on remote m
 
 **To protect:** results and data of one tenant from another; the control plane from workers and training code; exclusive capacity from double use; passwords, authorities and backups.
 
-**Assumed honest:** the machine's administrator, the database owner, whoever approves a training image. **Not assumed:** a person with an account, a worker machine after a break-in, anybody on the network, a changed checkpoint or backup.
+**Assumed honest:** the machine's administrator, the database owner, whoever approves a training image. For this release also the administrator of a worker machine, for the jobs on that machine only (decision 0044). **Not assumed:** a person with an account, a stolen worker certificate, anybody on the network, a changed checkpoint or backup.
 
 ## Where to look
 
@@ -62,7 +62,7 @@ Critical and high ones, for the versions now in use. The last column is **our vi
 |---|---|---|---|
 | Control plane, MLflow image | anyio 4.12.1 | 1 / 0: CVE-2026-63374 | We open no TLS connection through it |
 | The same | Starlette 0.49.3 | 0 / 2: CVE-2026-48818, CVE-2026-54283 | No `StaticFiles`, no Windows, no route reads a form |
-| MLflow image | MLflow 2.22.5 | 7 / 15 | **Reachable for a program on the same machine or in the same Pod.** No login. Listens on loopback only, checks the host name, serves no artifacts; network rules let nothing in. Repaired only in version 3 |
+| MLflow image | MLflow 2.22.5 | 7 / 15 | **At the time of the first review reachable for a program on the same machine or in the same Pod, including its files; our "serves no artifacts" was wrong.** Since then a password and a list of allowed calls (`mlflow_guard.py`). Repaired only in version 3 |
 | MLflow image | Pillow 11.3.0 | 5 / many | The server did not load it when imported; we store no images. The artifact viewer code does use it |
 | MLflow image | sqlparse, pyarrow, urllib3 | 0 / 3, 1, 4 | The server loads sqlparse for search texts: a local program could slow it down |
 | Training images | PyTorch 2.8.0 | 0 / 1: CVE-2026-24747 | **Remaining risk:** a prepared checkpoint may run code in spite of `weights_only`. Needs a worker that is already taken over; runs in the closed container of its own job. The control plane is meant never to open such a file |
@@ -129,6 +129,12 @@ Critical and high ones, for the versions now in use. The last column is **our vi
 ## Follow-up review: only the corrections (2026-12-30)
 
 The first review by Codex is done. The follow-up covers what was changed after it: `SECURITY_REVIEW.md`, section "Corrections after the Codex review", and decision 0044. The topics above describe the state **before** the corrections.
+
+**What to compare:** `git diff 16d9b42 e9b0256` holds all corrections of the application. After `e9b0256` only documents and two operating scripts changed (`scripts/kubernetes_drills.py`, `scripts/kubernetes_local.py`). If the first review named another commit, start from that one.
+
+**Give the reviewer its own first report** as `.local/codex-review.md` (ignored by Git). Without it, question 1 cannot be answered.
+
+**Seen since then:** 19 of 19 drills on a fresh local cluster with this code (`TESTING.md`). Not on AWS, not on a GPU.
 
 > Review only the corrections made after your first review. Compare the commit you reviewed with the present one. Rules as before: read-only, no network, no cloud, no GPU, never the environment `development`; do not trust the documents.
 >

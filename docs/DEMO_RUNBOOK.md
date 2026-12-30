@@ -1,6 +1,6 @@
 # Demonstration and video: runbook
 
-**Status (2026-12-29): prepared and tried out once by a script. NOT recorded.** Recording comes after the independent review (R5) and the final regression (R6), and only with the owner's word. Release criterion R9 is met only when the video has been **rehearsed, recorded and reviewed**: `RELEASE_PLAN.md`.
+**Status (2026-12-30): prepared; a script clicked through it on 2026-12-29. NOT recorded, and not rehearsed since the corrections of 2026-12-30.** Recording comes after the follow-up review (R5) and one more rehearsal, and only with the owner's word. Release criterion R9 is met only when the video has been **rehearsed, recorded and reviewed**: `RELEASE_PLAN.md`.
 
 **One rule above all: what is on the screen happens, or is called a recording.** No cut inside the recovery scene, no invented number, no replayed animation presented as live.
 
@@ -11,7 +11,7 @@
 | **Live, managed by TensorRamp, on a CPU** | The job of the video: real service, real container, real checkpoints. The model is tiny and has random weights: **it shows the path, not model quality** |
 | **Recorded, run by hand on Kaggle GPUs** | LoRA against QLoRA, vLLM benchmark, FP16 recovery. TensorRamp did not start them |
 | **Recorded, AWS, CPU** | Two machines, 2026-12-29 |
-| **Recorded, Kubernetes, CPU** | Local cluster of three node containers, 2026-12-29; two AWS machines with k3s, 2026-12-30 |
+| **Recorded, Kubernetes, CPU** | Local cluster of three node containers, 2026-12-30, on the corrected code; two AWS machines with k3s, 2026-12-30, **on the code before the review** |
 | **Simulated** | GPU reservation and quarantine. In the video only as part of the limitations |
 
 ## Environment
@@ -23,6 +23,15 @@
 | Landing page, console | `http://127.0.0.1:3150` |
 | MLflow | `http://127.0.0.1:5150` |
 | Grafana, user `admin` | `http://127.0.0.1:3050` |
+
+## What changed on 2026-12-30
+
+- **MLflow asks for a password.** Sign in before recording. Show the list of runs and the metrics of one run. **Do not open *Artifacts*:** that way is closed on purpose and shows an error or nothing.
+- **An old demo environment still runs on this computer, with the code before the corrections.** Remove it first (step 4), so that the demo starts with the present code and without the trial jobs.
+- **One sentence may be added in scene 11,** because it is true and asked for: "We trust the administrators of our worker machines. A hostile one could falsify its own jobs."
+- **Do not say** that the review was a security audit, or that the corrected code ran on AWS.
+
+**Rehearse once in full before recording,** and compare the times below. If a step shows something else, correct this page first.
 
 ## Before the recording
 

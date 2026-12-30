@@ -7,7 +7,7 @@
 | Class | What belongs to it |
 |---|---|
 | **Implemented**, not run in its real place | CUDA image, GPU worker setup; the newest parts of the Helm charts |
-| **Locally verified** (one Mac) | Scheduling, fencing, recovery, checkpoints, console, roles, backup, alerts, CPU pods on a local cluster (charts of 2026-12-27) |
+| **Locally verified** (one Mac) | Scheduling, fencing, recovery, checkpoints, console, roles, backup, alerts, CPU pods on a local cluster (present charts, 2026-12-30) |
 | **Cloud-verified, CPU** | Installation, the whole chain, restart and hard reset on **one** machine (`AWS_CPU_REHEARSAL.md`); control plane and worker on **two** machines with five faults, quarantine, alerts and restore (`AWS_DISTRIBUTED_PLAN.md`) |
 | **GPU-verified by hand** | LoRA against QLoRA, vLLM benchmark, FP16 stability, killed and resumed training equal bit by bit. On Kaggle, outside TensorRamp's control |
 | **Simulated** | GPU discovery, reservation, quarantine, release, GPU alerts |
@@ -21,10 +21,10 @@ No earlier criterion was lowered: `PROJECT_ACCEPTANCE.md`, section 5, stays open
 |---|---|---|
 | R1 | Installation by the guide on an empty Linux machine | **Done** 2026-12-29 |
 | R2 | Control plane and worker on two machines, all stages of `AWS_DISTRIBUTED_PLAN.md` | **Done** 2026-12-29 |
-| R3 | The present Helm charts installed, drilled, backed up, restored and removed | **Done:** local 2026-12-29, two AWS machines 2026-12-30, there after repairs and repeated stages. **To repeat locally** for the changes of 2026-12-30 |
+| R3 | The present Helm charts installed, drilled, backed up, restored and removed | **Done:** local 2026-12-29, two AWS machines 2026-12-30, there after repairs and repeated stages. **Repeated locally on 2026-12-30 with the corrected code: 19 of 19 drills** |
 | R4 | Scan for known vulnerabilities; every serious finding fixed or explained | **Done** 2026-12-30, results and remaining risks in `SECURITY_REVIEW.md` |
 | R5 | Review by somebody who did not write the code | First review by Codex done; corrections made; **follow-up review open**, `REVIEW_PACKAGE.md` |
-| R6 | Full regression and browser suite on the released code | Passed 2026-12-30 on the code of commit `fffb539` (`TESTING.md`); again on 2026-12-30 on the code with the corrections from the review, not committed yet: 1,046 and 97 |
+| R6 | Full regression and browser suite on the released code | Passed 2026-12-30 on the code of commit `fffb539` (`TESTING.md`); again on 2026-12-30 on the application code of commit `e9b0256`, with all corrections: 1,048 and 97. **Repeat if the follow-up review changes code** |
 | R7 | README, console and documents name what is simulated or unverified | Done; check again at the end |
 | R8 | No secret or private file can enter Git | Checked by `test_repository_hygiene.py` at every run |
 | R9 | **A complete real end-to-end TensorRamp demonstration has been successfully rehearsed, recorded and reviewed** | Runbook and separate environment ready: `DEMO_RUNBOOK.md`. **Not recorded.** Comes after R3, R5 and R6 |
@@ -36,7 +36,7 @@ No earlier criterion was lowered: `PROJECT_ACCEPTANCE.md`, section 5, stays open
 1. **On the Mac: done** on 2026-12-29. Results: `TESTING.md`; use: `KUBERNETES_RUNBOOK.md`.
 2. **Two machines in AWS with k3s: done** on 2026-12-30, about $0.27. k3s enforces our network rules and the limit of processes per pod. Results and faults: `AWS_KUBERNETES_PLAN.md`.
 
-**After the review (2026-12-30):** the gap after the last checkpoint is closed, and rules, backup and agent accounts of the charts were changed (decision 0044). **The runs above did not contain these changes.** They need a new run on the local cluster, with newly built images.
+**After the review (2026-12-30):** the gap after the last checkpoint is closed, and rules, backup and agent accounts of the charts were changed (decision 0044). **The runs above did not contain these changes.** A new run on a fresh local cluster with newly built images did, on the same day: `TESTING.md`. The corrected code has not run on AWS.
 
 GPU pods stay unverified whatever these runs show.
 

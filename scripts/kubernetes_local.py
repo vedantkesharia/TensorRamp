@@ -266,7 +266,8 @@ def finished(name):
         if status.get("succeeded") or any(c["type"] == "Failed" and c["status"] == "True" for c in status.get("conditions", [])):
             break
         time.sleep(0.5)
-    text = kubectl("-n", CONTROL, "logs", "job/" + name).stdout.strip()
+    logs = kubectl("-n", CONTROL, "logs", "job/" + name, check=False)  # none if its pod was removed
+    text = logs.stdout.strip() or "its pod is gone"
     if not status.get("succeeded"):
         raise SystemExit(f"The job {name} failed: {text[-500:]}")
     return text

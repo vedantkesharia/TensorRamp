@@ -95,7 +95,7 @@ python scripts/kubernetes_local.py restore --name 20261229T224023Z              
 
 `restore` stops API, worker server, publisher, console and exporter, runs `files/restore.sh` of the chart in the pod of the backup job, and starts them again **only after a complete restore**. It checks the signature, the exact list of files and every entry of the archive before it unpacks, and **refuses when a job or a checkpoint file exists**. Database, revoked sessions and workers, and the comparison of files with the database are one transaction. After a failure the services stay stopped: repeat the same command. Afterwards all sessions are over and all workers are revoked: sign in again, enroll workers again. Restored targets of old workers stay in the list without a worker.
 
-**Status of these rules (2026-12-30):** tested with the real scripts against PostgreSQL in a container, with interrupted runs and changed backups. **Not yet run in a cluster**; the drill of 2026-12-29 used the scripts before.
+**Status of these rules (2026-12-30):** tested with the real scripts against PostgreSQL in a container, with interrupted runs and changed backups. **Then in a local cluster:** four substituted backups refused, a restore killed inside its transaction stayed closed and could be repeated.
 
 ## Measured
 

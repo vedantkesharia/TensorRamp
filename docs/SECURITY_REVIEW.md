@@ -149,17 +149,41 @@ Codex, a program, reviewed the code. **Its report itself did not reach the autho
 | Security | Whoever could write to the backup folder could substitute a backup together with its hashes | Signature with a key kept elsewhere | Failed before |
 | Security | An interrupted restore could be opened as if complete | Visible only when complete; sessions and workers revoked in the same transaction | Killed at several points |
 | Security | Retention counted bad backups and could remove the last good one | Only proven ones count | Failed before |
-| Fault | No alert for a failed, old or missing backup | Three alerts | Rule engine |
-| Security | In Kubernetes every agent could remove, change or imitate the pods of others and use their volumes | One account per agent, rules on volume, label and owner | **Rendered only; not yet evaluated by an API server** |
-| Security | The training image was known by name only until it ran | Compared before a pod is made | Stand-in |
-| Security | An agent whose lease had ended while the pod started still passed on the job | Checked before the start, during it and before any data | Stand-in |
+| Fault | No alert for a failed, old or missing backup | Three alerts | Live in a local cluster, with the constructions named in `TESTING.md` |
+| Security | In Kubernetes every agent could remove, change or imitate the pods of others and use their volumes | One account per agent, rules on volume, label and owner | Refused by a real API server (local cluster) |
+| Security | The training image was known by name only until it ran | Compared before a pod is made | Local cluster |
+| Security | An agent whose lease had ended while the pod started still passed on the job | Checked before the start, during it and before any data | Local cluster |
 | Security | MLflow had no login | Password from a private file | Real MLflow server |
 | **Security, critical** | MLflow read and wrote any file of its user, for whoever could reach it, in spite of `--no-serve-artifacts`. **Our earlier statement "no artifact service" was wrong** | Only needed calls pass the guard | Failed before |
 | Fault, found in the cluster | Capacity held for good when a pod was given up in its first moments | The agent lets the container start without a job and then ends it; the proof rule is unchanged | Failed before |
 
-**Trust that remains:** the administrator of a worker machine (decision 0044). Mutual TLS proves who speaks, not that it is true.
+**Trust that remains, accepted by the owner on 2026-12-30:** the administrator of a worker machine (decision 0044). Untrusted users and enrolled workers on trusted machines are inside the guarantees; a hostile or taken-over worker machine is not. Mutual TLS proves who speaks, not that it is true.
 
 **Remaining vulnerabilities:** unchanged, see the tables above and `REVIEW_PACKAGE.md`, topic C. No package was changed and nothing was scanned again. Each one sorted by reachability, and the proposal: `DEPENDENCY_REQUEST.md`. The rows about MLflow above say "no login": since this correction it has one.
+
+### Disposition, provisional (2026-12-30)
+
+**Codex's original report is still missing, so this follows the owner's list of six phases, not Codex's findings one by one.** Findings that are only in the report are not here, and nobody can say yet how many there are.
+
+| Point of the owner's list | Disposition | Evidence |
+|---|---|---|
+| Last checkpoint and result | Fixed and verified | `test_last_checkpoint_and_result_become_valid_together`; drill `last-checkpoint` |
+| Signed backups, retention | Fixed and verified | `test_platform_recovery.py`; drill `disaster` |
+| Interrupted restore | Fixed and verified | The same |
+| Backup alerts | Fixed and verified; two of three with a constructed cause | Drill `backup-alerts` |
+| Agents separated in Kubernetes | Fixed and verified | Drills `identities`, `bounds` |
+| Image compared before execution | Fixed and verified | Drill `image` |
+| Lease that ends while a pod starts | Fixed and verified | Drills `startup`, `given-up` |
+| Transfers that stop other workers or fill the disk | Fixed and verified | `test_worker_checkpoint_transfer.py`; drill `transfer`. The limits themselves in tests only |
+| Deadlock of two administrators; repeated database faults | Fixed and verified | Tests against PostgreSQL |
+| Migration that repeats for ever | Fixed and verified | Test; the good case in every installation of the cluster |
+| MLflow without login, and its file routes | Fixed and verified | `test_access_review.py`; drill `outside` |
+| Worker that reports falsely | **Accepted limitation** | Decision 0044 |
+| MLflow delivery is at least once | **Accepted limitation** | Repeated delivery finds the same run |
+| Known vulnerabilities in packages | **Unresolved**; none known to be critical and reachable | `DEPENDENCY_REQUEST.md` |
+| Exporter, control plane, MLflow images on x86-64 or AWS with this code | **Fixed but awaiting runtime validation** there | Local ARM64 cluster only |
+
+"Verified" means our own tests and one local cluster on a CPU.
 
 ## Not examined
 

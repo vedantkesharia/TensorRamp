@@ -87,7 +87,7 @@ Every result goes to MLflow through an outbox in the database: it arrives late r
 
 - **Console:** login with roles, tenants, quotas, submitting and cancelling jobs, live state, analytics of the runs above. [FRONTEND.md](docs/FRONTEND.md)
 - **Monitoring:** 29 alert rules and Grafana dashboards. The receiver tells *ended* from *no data*: missing telemetry is reported as `UNKNOWN`, never as an all-clear. Optional e-mail over standard SMTP. [OBSERVABILITY.md](docs/OBSERVABILITY.md)
-- **Security:** HTTPS with `__Host-` cookies, Argon2id, mutual TLS plus a revocable credential for workers, six restricted database roles, containers without network or rights, encrypted secrets in backups. Reviewed internally only. [SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md)
+- **Security:** HTTPS with `__Host-` cookies, Argon2id, mutual TLS plus a revocable credential for workers, six restricted database roles, containers without network or rights, signed backups with encrypted secrets. **Administrators of worker machines are trusted.** Reviewed internally and once by Codex, a program; its follow-up review is open. No professional audit. [SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md)
 - **Backup and restore** of the whole platform into an empty environment, with every table and file compared. [BACKUP_AND_RECOVERY.md](docs/BACKUP_AND_RECOVERY.md)
 
 | Finished job | Manual GPU experiments |

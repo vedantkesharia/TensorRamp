@@ -28,6 +28,8 @@ The standard-library REST client and CLI are local-only. The publisher accepts l
 
 **Login since 2026-12-30.** The local platform and the chart start MLflow behind `mlflow_guard.py` with a password; server and publisher read it from the file named in `TENSORRAMP_MLFLOW_PASSWORD_FILE`. In the browser: user `tensorramp`. A wrong password makes an event wait, it is not given up at once.
 
+**Only looking and publishing pass the guard.** Allowed: the pages, searching and reading experiments, runs and metrics, and the calls of the publisher. Refused with 403, also with the password: artifacts, deleting, model registry, traces, jobs, AI gateway, webhooks. Without this MLflow would read and write files of its own user. In the browser the artifact view of a run therefore stays empty; its files are named in PostgreSQL.
+
 **Delivery is at least once.** A repeated delivery finds the existing run by its event ID. After repeated failures an event is `dead`, raises `TensorRampOutboxDead` and stays in PostgreSQL. Limits: decision 0044.
 
 When an approved local MLflow server is available, set `TENSORRAMP_MLFLOW_TRACKING_URI` to its `127.0.0.1` URL and run:
