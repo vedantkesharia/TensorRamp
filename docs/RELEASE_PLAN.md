@@ -36,7 +36,7 @@ No earlier criterion was lowered: `PROJECT_ACCEPTANCE.md`, section 5, stays open
 1. **On the Mac: done** on 2026-12-29. Results: `TESTING.md`; use: `KUBERNETES_RUNBOOK.md`.
 2. **Two machines in AWS with k3s: done** on 2026-12-30, about $0.27. k3s enforces our network rules and the limit of processes per pod. Results and faults: `AWS_KUBERNETES_PLAN.md`.
 
-**Open, for the owner to decide before the release:** a LoRA job cut off after its last checkpoint and before its result cannot finish (`SECURITY_REVIEW.md`). Release with this known limit, or change files that the Kaggle evidence names by hash.
+**Known limit, accepted by the owner on 2026-12-29 (decision 0043):** a LoRA job cut off after its last checkpoint and before its result cannot finish. The independent review (R5) looks for a safe alternative. **Until the review is complete: no further implementation, download, AWS or GPU session.**
 
 GPU pods stay unverified whatever these runs show.
 

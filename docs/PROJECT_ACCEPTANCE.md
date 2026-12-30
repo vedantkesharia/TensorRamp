@@ -80,7 +80,7 @@ These prove the training and serving code, **not** scheduling, isolation, manage
 
 ## 6. Needed before anybody else may use it
 
-- [ ] A LoRA job cut off after its last checkpoint finishes: open fault, `SECURITY_REVIEW.md`
+- [ ] A LoRA job cut off after its last checkpoint finishes: open; accepted as a known limit of the current release (decision 0043)
 - [ ] An alert for a failed nightly backup in Kubernetes
 - [x] TLS and secure cookies for the console, and a decision against an identity provider for now (0040)
 - [x] A tested restore of a backup, also on a second machine (2026-12-29)

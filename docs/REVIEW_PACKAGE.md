@@ -24,6 +24,90 @@ A control plane that runs training jobs in containers on its own and on remote m
 | Secrets appear in no log, answer, metric, file for Git | `oplog.py`, `.gitignore` | `test_repository_hygiene.py` |
 | A backup gives nothing away and a changed one is refused | `scripts/platform_recovery.py` | `test_platform_recovery.py` |
 
+## Five topics the owner wants covered
+
+Facts first, then what to find out. **Everything here comes from the author of the code: treat it as a claim.**
+
+### A. Between the last checkpoint and the result (known, open, kept as a limit: decision 0043)
+
+**What happens.** A managed LoRA job publishes the checkpoint of its last step, then evaluates, then publishes its result. If its container is lost in between, each new attempt resumes at the last step, `ml/tensorramp_ml/llm_runner.py` refuses ("Invalid stop step"), and after `max_attempts` the job is failed. No false result; the checkpoints stay. The small CPU job type does not have this fault. Seen in the browser suite and twice on AWS.
+
+**Not allowed as a remedy:** weaker rules for database or checkpoints, or a change of training code that the Kaggle evidence names by hash, without a separate versioned plan. The rules concerned:
+
+- one immutable checkpoint per job and step; each new one names the current one as parent and advances the step (`checkpoints.py`, `models.py`, migrations 0004 and 0005);
+- a result must match the current checkpoint byte for byte, under a valid lease (`managed_results.py`, migrations 0007 and 0008);
+- a bundle must contain steps after its starting step (`llm_artifacts.py`).
+
+**To find out:** is there a safe way within these limits? Form your own answer first.
+
+<details><summary>Our own idea, untested. Read it after yours</summary>
+
+The broker (`local_execution.py`) and the agent (`worker_agent.py`), neither pinned by evidence, could hold back the *last* checkpoint and publish it only when the finished bundle is there, in one transaction with the result. A loss before that would resume from the checkpoint before, and repeat the last part. Open: a remote agent uploads the two separately today, so the gap would only shrink without a new request that carries both; a job with a single checkpoint would start again from zero; preemption at the last checkpoint; the longer time without a saved state.
+</details>
+
+### B. Backups in Kubernetes: nobody hears of a failure
+
+- A CronJob runs `backup.sh` nightly: two more tries, start up to an hour late, the last three failed jobs kept (`templates/backup.yaml`).
+- **No alert exists for a failed backup, a missing one or an old one.** Prometheus reads only the exporter, the worker server and itself; none of them knows about backups, and the chart has no source for the state of Jobs.
+- Found on 2026-12-30, when every backup on k3s failed at its first connection. The script now waits up to a minute.
+- Backups are not encrypted and lie in the same cluster. A restore is tried only in the drill.
+
+**To find out:** in which other ways can a backup fail or stop unnoticed (full volume, suspended CronJob, missed start, damaged file)? Can a bad backup push out the last good one (`KEEP`)? What is the smallest reliable signal for "the last good backup is older than N hours", without new rights for the monitoring? How is it outside Kubernetes?
+
+### C. Published vulnerabilities that remain (scan of 2026-12-30)
+
+Critical and high ones, for the versions now in use. The last column is **our view, to be disproved**.
+
+| Where | Package | Critical / high | Why we think it is not reachable, or what remains |
+|---|---|---|---|
+| Control plane, MLflow image | anyio 4.12.1 | 1 / 0: CVE-2026-63374 | We open no TLS connection through it |
+| The same | Starlette 0.49.3 | 0 / 2: CVE-2026-48818, CVE-2026-54283 | No `StaticFiles`, no Windows, no route reads a form |
+| MLflow image | MLflow 2.22.5 | 7 / 15 | **Reachable for a program on the same machine or in the same Pod.** No login. Listens on loopback only, checks the host name, serves no artifacts; network rules let nothing in. Repaired only in version 3 |
+| MLflow image | Pillow 11.3.0 | 5 / many | The server did not load it when imported; we store no images. The artifact viewer code does use it |
+| MLflow image | sqlparse, pyarrow, urllib3 | 0 / 3, 1, 4 | The server loads sqlparse for search texts: a local program could slow it down |
+| Training images | PyTorch 2.8.0 | 0 / 1: CVE-2026-24747 | **Remaining risk:** a prepared checkpoint may run code in spite of `weights_only`. Needs a worker that is already taken over; runs in the closed container of its own job. The control plane is meant never to open such a file |
+| Training images | Transformers 4.51.3, aiohttp, fsspec, pyarrow, urllib3 | 0 / 5, 12, 1, 1, 4 | No network, no server, `trust_remote_code=False`, own or pinned files |
+| PostgreSQL image | Go library in `gosu` | 1 / about 29 | Runs only at the start, opens no connection |
+| PostgreSQL image | libxml2 | 1 / 0: CVE-2026-6653 | Needs XML functions in SQL; we use none. Whoever may send any SQL could |
+| Frontend base image | zlib1g | 1 / 0: CVE-2023-45853 | Concerns writing ZIP files with minizip; marked "will not fix" by Debian |
+| Frontend base image | npm's own packages, among them cross-spawn (critical, Windows) | 1 / about 30 | npm is removed from our image. **That image was not scanned again** |
+| All images | Debian packages | 16 high each; PostgreSQL 26, frontend base 7 | No fix offered by Debian. **Not examined one by one** |
+| All Python images | wheel, jaraco.context | 0 / 1, 1 | Used only when packages are installed |
+| Not in use | CUDA image list, vLLM notebook list | not sorted by severity | Pinned by evidence. The image was never built. To be renewed before any GPU session |
+
+**Not scanned at all:** the images of Prometheus and Grafana, k3s and its own images, the x86-64 images built on AWS, macOS and Docker Desktop.
+
+**To find out:** follow the path from each entry point (browser, enrolled worker, training container, another program on the machine, a website during a `port-forward`) to these packages. Which "not reachable" is wrong? Which would become reachable after one single break-in? Judge from the code; the list of numbers alone proves nothing.
+
+### D. Kubernetes on AWS: repairs and limits
+
+| Repair | Where | Question |
+|---|---|---|
+| Folders keep their private mode at a restart | `fsGroupChangePolicy` in both charts | Does a volume with wrong rights now stay wrong unnoticed? |
+| The agent waits up to 10 s for room | `ROOM_SECONDS`, `kubernetes_runtime.py` | Can this hide a real double use or outlast a lease? |
+| Backup and restore wait for the database | `files/backup.sh`, `files/restore.sh` | Do other short-lived pods have the same fault? |
+| The admission policy knows the x86-64 image name | `scripts/kubernetes_local.py` | Is the image fixed by its content, or only by a name? |
+| No attached build record; exporter on Python 3.11; retry at removal | `deploy/aws/kubernetes.sh` | Is anything left that others can reach during a session? |
+| MLflow checks the host name | `docker/mlflow/Dockerfile`, `templates/mlflow.yaml` | Can the check be passed by? |
+
+**Limits:** not one uninterrupted run. The backup scripts were repaired after the first nine drills, and those were not repeated. One sample per fault, CPU only, one control-plane node, one PostgreSQL without replica, a program instead of a browser, no load. The repaired charts were not repeated on a local cluster. Account and failures: `AWS_KUBERNETES_PLAN.md`.
+
+### E. Recovery, concurrency, consistency: what we claim
+
+| Claim | Decided in | Tests |
+|---|---|---|
+| At most one attempt of a job has authority; an older fencing token can change nothing | `leases.py`, `remote_dispatch.py`; checks at commit in migrations 0005, 0007, 0008, 0019, 0020, 0026, 0027 | `test_postgres_integration.py`, `test_worker_dispatch.py` |
+| At most one result per job, published together with its end | `managed_results.py` | `test_managed_result_concurrent_retry_and_immutability` |
+| Capacity is free only after proof that the container ended; else quarantine | `resources.py`, `physical_cpu.py`, `kubernetes_runtime.py` | `test_physical_cpu.py`, `test_kubernetes.py`, `test_remote_agents.py` |
+| A new attempt continues from the last accepted checkpoint with an equal result, **except topic A** | `checkpoints.py`, `local_execution.py`, `worker_agent.py` | `test_postgres_integration.py`, `test_remote_agents.py` |
+| Leases use the database clock, not the clock of a worker | `leases.py` | `test_reconciliation_races_heartbeat` |
+| Each result reaches MLflow at least once and appears once | `tracking.py` | `test_mlflow_tracking.py` |
+| Operations lock rows in one order: worker, job, inventory | `leases.py`, `resources.py`, `worker_dispatch.py`, `scheduling.py` | `test_dispatching_to_a_busy_worker_cannot_deadlock` |
+
+**Not claimed:** exactly-once execution (an attempt may be repeated), survival of a lost PostgreSQL without a backup, several control planes at once, any of this on a managed GPU.
+
+**To find out:** draw the lock order from the code and look for a third cycle. **After a deadlock or a lost connection PostgreSQL ends one transaction, and a lease renewal is not repeated: does a short database fault then cost a healthy attempt?** What happens if the control plane stops between two steps of a transition? Does a restore to an older state bring back an authority, a token or a reservation?
+
 ## Questions we would ask
 
 1. Tenants are separated by the choice of database view in the API, not by PostgreSQL. Is there a query that takes the wrong one?
@@ -32,8 +116,8 @@ A control plane that runs training jobs in containers on its own and on remote m
 4. Is there another local service that a website can reach through the browser? That was finding 8, and it was found late.
 5. Do two operations lock rows in different orders? That was finding 9, and a second case was found on 2026-12-30 by chance. Is there a third?
 6. Is anything in the documents stronger than its evidence?
-7. A LoRA job that fails between its last checkpoint and its result cannot finish; this is known and open. Is there another point in the life of a job from which it cannot recover?
-8. The scan of 2026-12-30 left some published vulnerabilities in place as "not reachable". Is that true for each of them in this code?
+7. Besides topic A: is there another point in the life of a job from which it cannot recover?
+8. What did the author not think of?
 
 ## How to work
 
@@ -44,18 +128,19 @@ A control plane that runs training jobs in containers on its own and on remote m
 
 ## Request for Codex, ready to paste
 
-Commit first, so that the review names one exact state. Start a **new** Codex session in read-only mode, without the handoff of earlier sessions as an argument for anything.
+Commit first, so that the review names one exact state; let Codex write down the result of `git rev-parse HEAD`. Start a **new** Codex session in read-only mode, without the handoff of earlier sessions as an argument for anything.
 
-> Review this repository as an independent reviewer. You did not write the code; do not trust its documents. Read `AGENTS.md` for the safety rules and `docs/REVIEW_PACKAGE.md` for the scope. Do not read `docs/SECURITY_REVIEW.md` and `docs/PROJECT_HANDOFF.md` until your own findings are written down.
+> Review this repository as an independent reviewer. You did not write the code; do not trust its documents. Read `AGENTS.md` for the safety rules and `docs/REVIEW_PACKAGE.md` for the scope. Do not read `docs/SECURITY_REVIEW.md` and `docs/PROJECT_HANDOFF.md` until your own findings are written down. For this review that replaces the handoff rules of `AGENTS.md`: do not read the handoff at the start and do not update it; the owner enters the result.
 >
 > Work read-only: change no file, make no commit, use no network, no cloud account and no GPU, and never touch the environment `development`. You may run the tests listed below.
 >
 > 1. For each claim in the table "Where to look", try to disprove it from the code. Name the file and line that decides it.
-> 2. Answer the eight questions of the package.
+> 2. Work through the five topics A to E, each under its own heading, and answer every "To find out". Then answer the eight questions of the package.
+>    - **Topic A:** say whether a safe alternative exists. It must not weaken a database or checkpoint rule, nor change files that `scripts/package_cuda_fixture_check.py` or the evidence documents name by hash. If one exists: describe it, name the files, the failure at each step, and the tests. If none exists: prove which rule stands in the way. **Do not implement it.**
+>    - **Topic C:** for every critical and high entry: reachable, reachable only after another break-in, or not reachable, with the file and line that decides it. Say "not determined" where you cannot tell.
 > 3. Look for races between scheduler, worker server, supervisor and console, above all around leases, fencing tokens and the release of capacity.
 > 4. Compare README, the landing page (`frontend/app/page.tsx`) and `backend/tensorramp/evidence_catalogue.json` with the evidence documents: is anything claimed that was only simulated or run by hand?
 > 5. Check the Helm charts and `deploy/aws/` for rights, open ports and secrets.
->
 > 6. Look closely at the newest changes: row locks in `leases.py`, `resources.py`, `remote_dispatch.py`, `worker_dispatch.py`; the waiting time in `kubernetes_runtime.py` (`ROOM_SECONDS`); `fsGroupChangePolicy`, `backup.sh`, `restore.sh` and the MLflow guard in the charts; the raised versions in the lock files; `scripts/kubernetes_local.py` and `deploy/aws/kubernetes.sh`.
 >
 > Report every finding with: place, how to repeat it, what goes wrong, severity (critical, high, medium, low), a proposed test. Separate what you proved from what you suspect. End with what you did not look at. An empty list needs an explanation of what you tried.

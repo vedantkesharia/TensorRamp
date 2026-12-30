@@ -92,7 +92,7 @@ Python 3.9 on this Mac no longer gets security updates and has no TLS 1.3. The L
 | Gitleaks | All files Git could take, and the whole history | 8 hits, **all false**: public file hashes and revisions of the Qwen model and dataset, and the words "token accounting" |
 | Trivy | Both charts, all Dockerfiles | **0 critical, 0 high.** 4 medium, wanted: the agent may create Pods in its own namespace; official images of Prometheus and Grafana, by digest |
 | `pip-audit` | Eight lock files, and the notebook's vLLM list | Many, sorted below. `exporter`: 0 |
-| Trivy | Six images | Debian packages: high ones in every image, **for none does Debian offer a fix yet**. Python: as `pip-audit` |
+| Trivy | Six images | Debian packages: high ones in every image, **for none does Debian offer a fix yet**. *Corrected later the same day:* two are critical, see below. Python: as `pip-audit` |
 
 **Repaired**
 
@@ -113,6 +113,9 @@ Python 3.9 on this Mac no longer gets security updates and has no TLS 1.3. The L
 | PyTorch 2.8: a prepared checkpoint can run code in spite of `weights_only` (CVE-2026-24747, high) | **Remaining risk.** Only a worker that was already taken over could supply such a file, for its own job; it would run in the closed container of that job, without network or secrets. The control plane never opens the file. Repaired in 2.10, which changes the approved training image |
 | Transformers, aiohttp, urllib3, fsspec, pyarrow, datasets in the training image (up to high) | **Not reachable:** no network, no server, `trust_remote_code=False`, own generated model or pinned files with a hash |
 | `gosu` in the PostgreSQL image (Go library, 1 critical) | **Not reachable:** it only changes the user at the start. No newer image was fetched |
+| *Added later the same day, missing here at first:* Pillow 11.3 in the MLflow image (5 critical) | The server did not load it when imported, and we store no images. The step to MLflow 3 is the time to renew it |
+| *Added:* `libxml2` in the PostgreSQL image, `zlib1g` in the frontend base image (1 critical each) | No fix from Debian. We use no XML in SQL; the zlib fault concerns writing ZIP files with minizip. **The high Debian findings were not examined one by one** |
+| *Added:* images of Prometheus and Grafana, k3s, the x86-64 images, and the frontend image after npm was removed | **Not scanned** |
 | Lock file of the CUDA image, package list of the vLLM notebook | **Not changed:** evidence names them by hash. The CUDA image was never built; the notebook ran on Kaggle only. **Before a GPU session the CUDA list must be renewed** |
 
 **Largest remaining step:** Python 3.10 or newer on the development Mac. Until then the control plane cannot take the current Starlette and anyio.
@@ -129,7 +132,7 @@ Python 3.9 on this Mac no longer gets security updates and has no TLS 1.3. The L
 | Directly after a pod ended, Kubernetes could still count its CPU and answer "no room" to the next one. Found in AWS on two CPUs | The agent gave up at once; the job lost an attempt without having run | The agent waits up to 10 s; `test_room_that_is_still_being_freed_does_not_cost_an_attempt` |
 | k3s refuses the connections of a new pod until its network rules know it, a fraction of a second. Found in AWS | **Every try of a backup failed,** because it connected at once. The nightly backup would have failed too | `backup.sh` and `restore.sh` wait up to a minute; `test_backup_and_restore_wait_until_the_network_rules_know_their_pod` |
 | **OPEN: no alert reports a failed nightly backup in Kubernetes** | The fault above would have stayed unnoticed until somebody looked | Not built. Until then: `kubectl -n tensorramp-control get jobs` |
-| **OPEN: a LoRA job that loses its container after its last checkpoint and before its result cannot finish** | Every further attempt resumes at the last step, is refused by `llm_runner.py` and fails, until the job counts as failed. The checkpoints stay intact; no false result | Not repaired: `llm_runner.py` and `llm_artifacts.py` are named by hash in the Kaggle evidence and are part of the approved training image. Needs the owner's decision |
+| **OPEN: a LoRA job that loses its container after its last checkpoint and before its result cannot finish** | Every further attempt resumes at the last step, is refused by `llm_runner.py` and fails, until the job counts as failed. The checkpoints stay intact; no false result | Not repaired: `llm_runner.py` and `llm_artifacts.py` are named by hash in the Kaggle evidence and are part of the approved training image. **Kept as a known limit of this release by the owner** (decision 0043); the independent review looks for a safe alternative |
 
 ## Not examined
 

@@ -159,7 +159,7 @@ The complete list: [PROJECT_ACCEPTANCE.md](docs/PROJECT_ACCEPTANCE.md).
 - Control plane and worker ran on two machines once, with one worker and one sample per fault: [AWS_DISTRIBUTED_PLAN.md](docs/AWS_DISTRIBUTED_PLAN.md).
 - No independent security review. Our own scan for published vulnerabilities (2026-12-30) led to repairs and left some known ones, each with its reason, in `docs/SECURITY_REVIEW.md`. **Do not put it on the internet.**
 - In Kubernetes no alert reports a failed nightly backup; look at `kubectl get jobs`.
-- A LoRA job that loses its container between its last checkpoint and its result cannot finish; it is reported as failed.
+- A LoRA job that loses its container between its last checkpoint and its result cannot finish; it is reported as failed and keeps its checkpoints. Known limit of this release: [decision 0043](docs/decisions/0043-known-limit-last-checkpoint.md).
 - One organization, one PostgreSQL without a standby, no second factor. Containers share the kernel, so run only images you trust.
 - Benchmarks are single pilots on one GPU type, not general statements.
 

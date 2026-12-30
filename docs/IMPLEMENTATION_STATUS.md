@@ -76,7 +76,7 @@ One empty Ubuntu 24.04 machine in AWS, removed afterwards; about $0.13. **No GPU
 | Alert receiver on the AWS control plane | Implemented; rehearsed offline |
 | Rehearsal on an independent Linux machine | **Pending**, needs approval (`AWS_CPU_REHEARSAL.md`) |
 | Scan for published vulnerabilities | **Done** 2026-12-30; repairs and remaining risks in `SECURITY_REVIEW.md` |
-| Recovery of a LoRA job after its last checkpoint, before its result | **Open fault**, `SECURITY_REVIEW.md` |
+| Recovery of a LoRA job after its last checkpoint, before its result | **Known limit of this release** (decision 0043) |
 | Alert for a failed nightly backup in Kubernetes | **Pending** |
 | Independent review | **Pending** (`REVIEW_PACKAGE.md`) |
 
