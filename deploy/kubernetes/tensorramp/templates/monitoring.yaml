@@ -87,7 +87,7 @@ spec:
           livenessProbe: {httpGet: {path: {{ .health }}, port: http}, periodSeconds: 30, timeoutSeconds: 5, failureThreshold: 5}
           resources: {requests: {cpu: 50m, memory: {{ .memory }}}, limits: {cpu: "1", memory: {{ .memory }}}}
           {{- if eq .name "exporter" }}
-          env: [{name: TENSORRAMP_EXPORTER_DATABASE_URL_FILE, value: /secrets/url}]
+          env: [{name: TENSORRAMP_EXPORTER_DATABASE_URL_FILE, value: /secrets/url}, {name: TENSORRAMP_BACKUPS_SCHEDULED, value: {{ $root.Values.backup.enabled | quote }}}]
           volumeMounts: [{name: url, mountPath: /secrets, readOnly: true}]
       volumes: [{name: url, secret: {secretName: {{ $root.Values.secrets.monitoring }}, defaultMode: 0440}}]
           {{- else if eq .name "prometheus" }}

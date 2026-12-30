@@ -31,11 +31,12 @@ spec:
           image: {{ include "tr.image" .Values.images.mlflow }}
           {{- include "tr.container" . | nindent 10 }}
           command: [mlflow, server, --host, 127.0.0.1, --port, "5105", --workers, "1", --backend-store-uri, "sqlite:////data/mlflow.db", --default-artifact-root, /data/artifacts, --no-serve-artifacts, --gunicorn-opts, "-c /opt/mlflow_guard.py"]
+          env: [{name: TENSORRAMP_MLFLOW_PASSWORD_FILE, value: /login/password}]
           startupProbe: &probe {exec: {command: [python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:5105/health', timeout=3)"]}, periodSeconds: 2, timeoutSeconds: 5, failureThreshold: 60}
           readinessProbe: {<<: *probe, periodSeconds: 15, failureThreshold: 3}
           livenessProbe: {<<: *probe, periodSeconds: 30, failureThreshold: 4}
           resources: {requests: {cpu: 100m, memory: 384Mi}, limits: {cpu: "2", memory: 1Gi}}
-          volumeMounts: [{name: data, mountPath: /data}, {name: tmp, mountPath: /tmp}]
+          volumeMounts: [{name: data, mountPath: /data}, {name: tmp, mountPath: /tmp}, {name: login, mountPath: /login, readOnly: true}]
         - name: publisher
           image: {{ include "tr.image" .Values.images.control }}
           {{- include "tr.container" . | nindent 10 }}
@@ -43,9 +44,12 @@ spec:
           env:
             {{- include "tr.databaseRole" (dict "root" . "role" "tracking") | nindent 12 }}
             - {name: TENSORRAMP_MLFLOW_TRACKING_URI, value: "http://127.0.0.1:5105"}
+            - {name: TENSORRAMP_MLFLOW_PASSWORD_FILE, value: /login/password}
+          volumeMounts: [{name: login, mountPath: /login, readOnly: true}]
           resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: "1", memory: 384Mi}}
       volumes:
         - {name: data, persistentVolumeClaim: {claimName: mlflow}}
         - {name: tmp, emptyDir: {sizeLimit: 256Mi}}
+        - {name: login, secret: {secretName: {{ .Values.secrets.mlflow }}, defaultMode: 0440}}
         - {name: config, configMap: {name: control-plane}}
 {{- end }}

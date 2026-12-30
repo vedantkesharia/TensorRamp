@@ -442,3 +442,161 @@ def test_llm_checkpoint_archive_uses_existing_format_validation(
         }
     finally:
         worker_checkpoint_transfer.remove_staged(staged)
+
+
+def _serve(context, scenario):
+    """Run `scenario(client, app)` in the event loop that also serves the requests."""
+    import asyncio
+    import httpx
+    from tensorramp.worker_api import create_worker_app
+    app = create_worker_app(context["engine"].url.render_as_string(hide_password=False), context["store"])
+
+    async def main():
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+        async with app.router.lifespan_context(app), httpx.AsyncClient(transport=transport, base_url="http://worker", timeout=30) as client:
+            return await scenario(client, app)
+    return asyncio.run(main())
+
+
+def test_a_slow_disk_does_not_stop_the_requests_of_other_workers(transfer_context, tmp_path, monkeypatch):
+    """Unpacking, checking and publishing used to run inside the event loop: every lease renewal waited for them."""
+    import asyncio
+    from tensorramp import worker_checkpoint_transfer as transfer
+    archive, checkpoint = tmp_path / "c.zip", str(uuid4())
+    _archive(transfer_context["source"], archive)
+    for name in ("stage_archive", "publish_staged", "export_checkpoint"):
+        real = getattr(transfer, name)
+
+        def slow(*args, _real=real, **options):
+            time.sleep(0.8)
+            return _real(*args, **options)
+        monkeypatch.setattr(transfer, name, slow)
+    mine = {"Authorization": "Bearer " + transfer_context["credential"]}
+    other = {"Authorization": "Bearer " + transfer_context["other_credential"]}
+
+    async def scenario(client, _):
+        async def beats(until):
+            longest = 0
+            while not until.done():
+                began = time.monotonic()
+                assert (await client.post("/worker/heartbeat", headers=other)).status_code == 200
+                longest = max(longest, time.monotonic() - began)
+                await asyncio.sleep(0.02)
+            return longest
+        put = asyncio.create_task(client.put(_route(transfer_context, checkpoint), content=archive.read_bytes(),
+                                             headers={**mine, "Content-Type": "application/zip"}))
+        waited = await beats(put)
+        assert put.result().status_code == 200, put.result().text
+        get = asyncio.create_task(client.get(_route(transfer_context, checkpoint), headers=mine))
+        waited = max(waited, await beats(get))
+        assert get.result().status_code == 200
+        return waited
+    assert _serve(transfer_context, scenario) < 0.5
+
+
+def test_a_large_transfer_stays_bounded_and_does_not_stop_other_workers(transfer_context):
+    """512 MiB really pass through the service to the disk. They are no checkpoint, so nothing of them may stay."""
+    import asyncio
+    import tracemalloc
+    from tensorramp.worker_checkpoint_transfer import stage_root
+    size, block = 512 * 1024**2, os.urandom(1024**2)
+    headers = {"Authorization": "Bearer " + transfer_context["credential"], "Content-Type": "application/zip", "Content-Length": str(size)}
+    other = {"Authorization": "Bearer " + transfer_context["other_credential"]}
+    root = stage_root(transfer_context["store"])
+    before, seen = set(root.iterdir()), []
+
+    async def body():
+        for _ in range(size // len(block)):
+            yield block
+            await asyncio.sleep(0)
+
+    async def scenario(client, _):
+        put = asyncio.create_task(client.put(_route(transfer_context, str(uuid4())), content=body(), headers=headers))
+        longest = beats = 0
+        while not put.done():
+            began = time.monotonic()
+            assert (await client.post("/worker/heartbeat", headers=other)).status_code == 200
+            longest, beats = max(longest, time.monotonic() - began), beats + 1
+            seen.append(max((path.stat().st_size for path in set(root.iterdir()) - before if path.is_file()), default=0))
+            await asyncio.sleep(0.02)
+        assert put.result().status_code == 422, "refused for its contents, after all of it was read"
+        return longest, beats
+    tracemalloc.start()
+    try:
+        longest, beats = _serve(transfer_context, scenario)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert max(seen) > size // 4, "the bytes really reached the disk"
+    assert longest < 0.5 and beats > 5
+    assert peak < 64 * 1024**2, "the transfer is not collected in memory"
+    assert set(root.iterdir()) == before
+
+
+def test_what_a_crashed_control_plane_leaves_in_staging_is_removed(transfer_context):
+    from tensorramp.worker_checkpoint_transfer import stage_root, sweep_staging
+    root = stage_root(transfer_context["store"])
+    for name in (".result-old", ".checkpoint-download-old", ".result-new", "foreign"):
+        (root / name / "bundle").mkdir(parents=True)
+        (root / name / "bundle/file").write_text("x")
+        (root / name / "bundle").chmod(0o500)
+        if name != ".result-new":
+            os.utime(root / name, (1, 1))
+    assert sweep_staging(transfer_context["engine"], transfer_context["store"]) == 2
+    assert {path.name for path in root.iterdir()} == {".result-new", "foreign"}
+
+
+def test_transfers_are_bounded_for_each_worker_and_in_total(tmp_path, monkeypatch):
+    from collections import namedtuple
+    from tensorramp import worker_checkpoint_transfer as transfer
+    usage, free = namedtuple("usage", "total used free"), [100 * transfer.MAX_BUNDLE]
+    monkeypatch.setattr(transfer.shutil, "disk_usage", lambda _: usage(0, 0, free[0]))
+    limits, open_ones, small = transfer.Transfers(), [], 1024
+
+    def enter(agent, size=small, attempt=None):
+        one = limits.admitted(agent, tmp_path, size, attempt)
+        one.__enter__()
+        open_ones.append(one)
+
+    def refused(why, *args):
+        with pytest.raises(transfer.Busy, match=f"^{why}$"):
+            enter(*args)
+    enter("a"), enter("a")
+    refused("transfers", "a")
+    for agent in "bcd":  # one busy worker does not take the places of the others
+        enter(agent), enter(agent)
+    refused("transfers", "e")
+    while open_ones:
+        open_ones.pop().__exit__(None, None, None)
+    # Copies that were uploaded but never published count for their attempt.
+    attempt = str(uuid4())
+    staged = tmp_path / f"attempt-{attempt}-fence-1-checkpoint-{uuid4()}"
+    staged.mkdir()
+    with (staged / "state.pt").open("wb") as stream:
+        stream.truncate(transfer.MAX_BUNDLE + 1)
+    refused("worker_storage", "a", transfer.MAX_BUNDLE, attempt)
+    refused("worker_storage", "a", None, attempt)  # no declared size counts as the largest one
+    enter("a", small, attempt), open_ones.pop().__exit__(None, None, None)
+    # The disk of the store never fills up, also not through transfers that only began.
+    free[0] = transfer.FREE_BYTES + 3 * transfer.MAX_BUNDLE
+    enter("a", transfer.MAX_BUNDLE)
+    refused("storage", "b", small)
+    open_ones.pop().__exit__(None, None, None)
+    enter("b", small)
+
+
+def test_a_refused_transfer_tells_the_worker_to_come_again(transfer_context, tmp_path, monkeypatch):
+    from tensorramp import worker_checkpoint_transfer as transfer
+    archive, checkpoint = tmp_path / "c.zip", str(uuid4())
+    _archive(transfer_context["source"], archive)
+    headers = {"Authorization": "Bearer " + transfer_context["credential"], "Content-Type": "application/zip"}
+
+    async def scenario(client, _):
+        monkeypatch.setattr(transfer, "MAX_AGENT_TRANSFERS", 0)
+        first = await client.put(_route(transfer_context, checkpoint), content=archive.read_bytes(), headers=headers)
+        assert list(transfer.stage_root(transfer_context["store"]).iterdir()) == []
+        monkeypatch.setattr(transfer, "MAX_AGENT_TRANSFERS", 2)
+        second = await client.put(_route(transfer_context, checkpoint), content=archive.read_bytes(), headers=headers)
+        return first, second
+    first, second = _serve(transfer_context, scenario)
+    assert (first.status_code, first.headers["retry-after"], second.status_code) == (503, "1", 200)

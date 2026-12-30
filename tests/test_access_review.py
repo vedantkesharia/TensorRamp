@@ -20,7 +20,7 @@ from sqlalchemy import text
 
 from console_support import GIB, PASSWORD, headers, key, make_account, request, start, target, tenant
 from remote_support import serve
-from tensorramp import console_tls, pki
+from tensorramp import console_tls, pki, tracking
 from tensorramp.console_api import create_console
 from tensorramp.remote_server import create_enrollment_app
 from test_console_security import World, server, world  # noqa: F401 (fixtures)
@@ -286,8 +286,9 @@ def test_the_mlflow_client_follows_neither_a_redirect_nor_a_proxy(monkeypatch):
             made.server_close()
 
 
-def test_mlflow_answers_only_requests_for_this_machine(tmp_path):
+def test_mlflow_answers_only_requests_for_this_machine_with_the_password(tmp_path, monkeypatch):
     """The real server with the same settings as the platform's. A website must not get through by pointing its name at 127.0.0.1."""
+    import base64
     import http.client
     import shlex
     import signal
@@ -295,6 +296,9 @@ def test_mlflow_answers_only_requests_for_this_machine(tmp_path):
     python = ROOT / ".local/mlflow-venv/bin/python"
     if not python.is_file():
         pytest.skip("MLflow is not installed")
+    (tmp_path / "password").write_text("p" * 32)
+    monkeypatch.setenv("TENSORRAMP_MLFLOW_PASSWORD_FILE", str(tmp_path / "password"))
+    right = "Basic " + base64.b64encode(b"tensorramp:" + b"p" * 32).decode()
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
@@ -302,7 +306,8 @@ def test_mlflow_answers_only_requests_for_this_machine(tmp_path):
                                "--default-artifact-root", str(tmp_path), "--gunicorn-opts", "-c " + shlex.quote(str(ROOT / "backend/tensorramp/mlflow_guard.py"))],
                               cwd=tmp_path, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
-    def ask(method="GET", **headers):
+    def ask(method="GET", login=right, **headers):
+        headers.update({"Authorization": login} if login else {})
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         try:
             connection.request(method, "/api/2.0/mlflow/experiments/search?max_results=1" if method == "GET" else "/api/2.0/mlflow/experiments/create", None if method == "GET" else json.dumps({"name": "x"}), headers)
@@ -321,6 +326,46 @@ def test_mlflow_answers_only_requests_for_this_machine(tmp_path):
             assert ask(Host=host) == 403 and ask("POST", Host=host, **json_type) == 403, host
         assert ask("POST", Origin="http://evil.example", **json_type) == 403 and ask("POST", Origin="null", **json_type) == 403
         assert ask(Host=f"localhost:{port}") == 200 and ask("POST", Origin=f"http://127.0.0.1:{port}", **json_type) == 200
+        for wrong in (None, "Basic", "Basic " + base64.b64encode(b"tensorramp:wrong").decode(), "Basic " + base64.b64encode(b"admin:" + b"p" * 32).decode(), "Bearer " + "p" * 32, "Basic \xe9"):
+            assert ask(login=wrong) == 401 and ask("POST", login=wrong, **json_type) == 401, wrong
+        # MLflow keeps routes that read and write files, even with --no-serve-artifacts. The place is chosen by whoever creates the experiment.
+        def talk(method, path, body=None, kind="application/json"):
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            connection.request(method, path, body, {"Authorization": right, "Content-Type": kind})
+            answer = connection.getresponse()
+            data = answer.read()
+            connection.close()
+            return answer.status, data
+        private = tmp_path / "private"
+        private.mkdir()
+        (private / "key").write_text("secret-content")
+        made = json.loads(talk("POST", "/api/2.0/mlflow/experiments/create", json.dumps({"name": "elsewhere", "artifact_location": private.as_uri()}))[1])["experiment_id"]
+        run = json.loads(talk("POST", "/api/2.0/mlflow/runs/create", json.dumps({"experiment_id": made, "start_time": 1}))[1])["run"]["info"]["run_id"]
+        folder = private / run / "artifacts"
+        folder.mkdir(parents=True)
+        (folder / "key").write_text("secret-content")
+        for path in (f"/get-artifact?run_uuid={run}&path=key", f"/get-artifact/?run_uuid={run}&path=key", f"//get-artifact?run_uuid={run}&path=key", f"/%67et-artifact?run_uuid={run}&path=key",
+                     f"/ajax-api/2.0/mlflow/get-trace-artifact?request_id={run}", f"/model-versions/get-artifact?name=x&version=1&path=key", f"/api/2.0/mlflow/artifacts/list?run_id={run}"):
+            status, data = talk("GET", path)
+            assert status in (403, 404) and b"secret-content" not in data, path
+        assert talk("POST", f"/ajax-api/2.0/mlflow/upload-artifact?run_uuid={run}&path=written", b"x", "text/plain")[0] == 403 and not (folder / "written").exists()
+        for path in ("ajax-api/2.0/mlflow/gateway-proxy", "api/2.0/mlflow/model-versions/create", "api/2.0/mlflow/registered-models/create", "api/2.0/mlflow/webhooks", "api/2.0/mlflow/runs/delete", "graphql"):
+            assert talk("POST", "/" + path, "{}")[0] == 403, path
+        assert talk("GET", "/ajax-api/2.0/mlflow/gateway-proxy?gateway_path=x")[0] == 403
+        # What people and the publisher need still works: the page, its files, searching and reading runs.
+        assert talk("GET", "/")[0] == 200 and talk("POST", "/ajax-api/2.0/mlflow/runs/search", json.dumps({"experiment_ids": [made]}))[0] == 200
+        assert talk("GET", f"/ajax-api/2.0/mlflow/runs/get?run_id={run}")[0] == 200
+        # What the publisher uses reads the same file; without it, the event waits instead of being given up.
+        client = tracking.MLflowRESTClient(f"http://127.0.0.1:{port}")
+        assert client._request("GET", "experiments/search", query={"max_results": 5})["experiments"]
+        monkeypatch.delenv("TENSORRAMP_MLFLOW_PASSWORD_FILE")
+        with pytest.raises(tracking.TrackingError) as refused:
+            tracking.MLflowRESTClient(f"http://127.0.0.1:{port}")._request("GET", "experiments/search", query={"max_results": 5})
+        assert refused.value.code == "tracking-http-401" and refused.value.retryable
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        connection.request("GET", "/health")
+        assert connection.getresponse().status == 200
+        connection.close()
     finally:
         os.killpg(server.pid, signal.SIGTERM)
         server.wait(30)

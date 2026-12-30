@@ -34,9 +34,11 @@ spec:
         operations: [CREATE, UPDATE]
         resources: [pods]
   matchConditions:
-    - name: submitted-by-an-agent
-      expression: request.userInfo.username == 'system:serviceaccount:{{ $w }}:tensorramp-agent'
+    - name: submitted-from-the-worker-namespace
+      expression: request.userInfo.username.startsWith('system:serviceaccount:{{ $w }}:')
   variables:
+    - name: agent
+      expression: request.userInfo.username.split(':')[3]
     - name: training
       expression: object.spec.containers[0]
   validations:
@@ -48,10 +50,13 @@ spec:
     - expression: variables.training.image in {{ toJson .Values.workers.trainingImages | replace "\"" "'" }}
       message: this training image is not approved
     - expression: >-
-        object.spec.volumes.all(v, v.name == 'work' ? has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName.startsWith('staging-')
+        object.spec.volumes.all(v, v.name == 'work' ? has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName == 'staging-' + variables.agent + '-0'
         : v.name == 'tmp' && has(v.emptyDir))
         && variables.training.volumeMounts.all(m, m.name == 'work' ? has(m.subPath) && m.subPath != '' : m.name == 'tmp')
-      message: a training pod sees only its own staging directory
+      message: a training pod sees only the staging volume of the agent that creates it
+    - expression: >-
+        has(object.metadata.labels) && 'app.kubernetes.io/component' in object.metadata.labels && object.metadata.labels['app.kubernetes.io/component'] == 'training'
+      message: a training pod carries no label that a network rule opens a way for
     - expression: object.spec.restartPolicy == 'Never' && object.spec.priorityClassName == 'tensorramp-training'
       message: Kubernetes must not restart or displace on its own
     - expression: >-
@@ -69,6 +74,36 @@ kind: ValidatingAdmissionPolicyBinding
 metadata: {name: tensorramp-agent-pods, annotations: {helm.sh/resource-policy: keep}}
 spec:
   policyName: tensorramp-agent-pods
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $w }}}}
+---
+# An agent changes and removes only pods that use its own volume, never those of another agent or the agents themselves.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: tensorramp-agent-own-pods, annotations: {helm.sh/resource-policy: keep}}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [UPDATE, DELETE]
+        resources: [pods]
+  matchConditions:
+    - name: submitted-from-the-worker-namespace
+      expression: request.userInfo.username.startsWith('system:serviceaccount:{{ $w }}:')
+  validations:
+    - expression: >-
+        has(oldObject.spec.volumes) && oldObject.spec.volumes.exists(v, v.name == 'work' && has(v.persistentVolumeClaim)
+        && v.persistentVolumeClaim.claimName == 'staging-' + request.userInfo.username.split(':')[3] + '-0')
+      message: this pod belongs to another agent
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: tensorramp-agent-own-pods, annotations: {helm.sh/resource-policy: keep}}
+spec:
+  policyName: tensorramp-agent-own-pods
   validationActions: [Deny]
   matchResources:
     namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $w }}}}

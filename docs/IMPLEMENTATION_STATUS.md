@@ -76,9 +76,12 @@ One empty Ubuntu 24.04 machine in AWS, removed afterwards; about $0.13. **No GPU
 | Alert receiver on the AWS control plane | Implemented; rehearsed offline |
 | Rehearsal on an independent Linux machine | **Pending**, needs approval (`AWS_CPU_REHEARSAL.md`) |
 | Scan for published vulnerabilities | **Done** 2026-12-30; repairs and remaining risks in `SECURITY_REVIEW.md` |
-| Recovery of a LoRA job after its last checkpoint, before its result | **Known limit of this release** (decision 0043) |
-| Alert for a failed nightly backup in Kubernetes | **Pending** |
-| Independent review | **Pending** (`REVIEW_PACKAGE.md`) |
+| Recovery of a LoRA job after its last checkpoint, before its result | Implemented; **locally verified** 2026-12-30 (decision 0044) |
+| Signed backups; restore that is complete or invisible | Implemented; **locally verified**. Cluster scripts tested outside a cluster only |
+| Alerts for a failed, old or missing nightly backup | Implemented; **locally verified** in the rule engine, not live |
+| Own Kubernetes account and own pods for each agent; image check before a pod is made | Implemented; rendered and tested with a stand-in. **Pending:** never evaluated by an API server |
+| Transfers outside the event loop, with limits | Implemented; **locally verified** |
+| Independent review | Done by Codex, a program, 2026-12-29; not a professional audit. **Follow-up review pending** (`REVIEW_PACKAGE.md`) |
 
 ## Release readiness: HTTPS, recovery, alerts, Linux, review (2026-12-28 UTC)
 

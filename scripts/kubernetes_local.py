@@ -106,7 +106,7 @@ def uninstall():
     kubectl("delete", "namespace", CONTROL, WORKERS, MONITORING, "--ignore-not-found", "--timeout=180s", timeout=200)
     # The chart keeps these on purpose when it is uninstalled: as long as the worker namespace exists, it must not be without its rules.
     for kind in ("validatingadmissionpolicybinding", "validatingadmissionpolicy"):
-        kubectl("delete", kind, "tensorramp-agent-pods", "--ignore-not-found")
+        kubectl("delete", kind, "tensorramp-agent-pods", "tensorramp-agent-own-pods", "--ignore-not-found")
     for _ in range(60):
         left = kubectl("get", "pv", "-o", "name").stdout + kubectl("get", "validatingadmissionpolicy,validatingadmissionpolicybinding", "-l", "app.kubernetes.io/managed-by=Helm", "-o", "name").stdout
         if not left:
@@ -177,6 +177,9 @@ def install():
     console_tls.ensure(PRIVATE / "console", CONSOLE)
     secret(CONTROL, "tensorramp-console-tls", **{"server.pem": (PRIVATE / "console/server.pem").read_bytes()})
     secret(MONITORING, "tensorramp-grafana", **{"admin-password": private("grafana-password", lambda: secrets.token_hex(16))})
+    # Outside the volume of the backups, and in the private folder: without it no backup of this cluster can be proven after a loss.
+    secret(CONTROL, "tensorramp-mlflow", password=private("mlflow-password", lambda: secrets.token_urlsafe(32)))
+    secret(CONTROL, "tensorramp-backup-key", key=private("backup-key", lambda: secrets.token_hex(32)))
     upgrade()
     ready(CONTROL, "statefulset/postgres", "deployment/worker-server")
     # Asked of the database, not of the private folder: after a loss of its volume the account must be made again.
@@ -269,24 +272,33 @@ def finished(name):
     return text
 
 
-def restore(name):
-    """The nightly job's own pod, with the restore script, the backups read-only and the checkpoints writable."""
+def restore(name, unproven=False):
+    """The nightly job's own pod, with the restore script, the backups read-only and the checkpoints writable.
+
+    The services start again only after a complete restore, or when nothing was touched because the platform holds data."""
     if not re.fullmatch(r"\d{8}T\d{6}Z", name):
         raise SystemExit("Name one backup, for example 20261229T023000Z")
     job = json.loads(kubectl("-n", CONTROL, "create", "job", "restore-" + name.lower(), "--from=cronjob/backup", "--dry-run=client", "-o", "json").stdout)
     job["spec"]["backoffLimit"] = 0
     container, = job["spec"]["template"]["spec"]["containers"]
-    container["command"] = ["sh", "/config/restore.sh", name]
+    container["command"] = ["sh", "/config/restore.sh", name, *(["unproven"] if unproven else [])]
     for mount in container["volumeMounts"]:
         if mount["name"] in ("checkpoints", "backups"):
             mount["readOnly"] = mount["name"] == "backups"
     job["spec"]["template"]["spec"].pop("affinity", None)  # the worker server, whose node it follows, is stopped
+    kubectl("-n", CONTROL, "delete", "job", "restore-" + name.lower(), "--ignore-not-found", "--wait")  # of an earlier attempt
     scale(0)
     try:
         kubectl("create", "-f", "-", input=json.dumps(job))
-        return finished("restore-" + name.lower())
-    finally:
-        scale(1)
+        said = finished("restore-" + name.lower())
+    except BaseException as error:
+        if "NOTHING CHANGED" in str(error):
+            scale(1)
+        else:
+            print("The restore is not complete. API, worker server, publisher, console and exporter stay stopped. Repeat the same command.", file=sys.stderr)
+        raise
+    scale(1)
+    return said
 
 
 
@@ -319,6 +331,7 @@ def main(argv=None):
     parser.add_argument("--name", default="one")
     parser.add_argument("--node", default="control", choices=NODES)
     parser.add_argument("--output", help="pack: the archive to write")
+    parser.add_argument("--accept-unproven", action="store_true", help="restore: a backup from before backups were signed; only if you know where it was")
     parser.add_argument("--yes", action="store_true")
     o = parser.parse_args(argv)
     if o.command != "restore" and not re.fullmatch(r"[a-z][a-z0-9-]{0,20}", o.name):
@@ -337,7 +350,7 @@ def main(argv=None):
     elif o.command == "worker":
         print(json.dumps(worker(o.name, NODES[o.node])))
     elif o.command == "restore":
-        print(restore(o.name))
+        print(restore(o.name, o.accept_unproven))
     elif o.command == "status":
         print(kubectl("get", "pods", "-A", "-o", "wide").stdout, helm("list", "-A").stdout, sep="\n")
     else:

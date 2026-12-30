@@ -26,6 +26,10 @@ TensorRamp's PostgreSQL registry and execution lifecycle remain authoritative. M
 
 The standard-library REST client and CLI are local-only. The publisher accepts loopback HTTP(S) URIs and rejects credentials/query strings. It does not configure MLflow authentication or establish a local-user isolation boundary; keep the server bound to loopback and do not expose it to other hosts. Outbox events are bounded to 2 MiB; delivery is lease- and advisory-lock-coordinated, uses bounded retries, and dead-letters after 12 attempts or a non-retryable response. A dead event requires explicit operator requeue. MLflow availability never participates in job, attempt, checkpoint or result transactions.
 
+**Login since 2026-12-30.** The local platform and the chart start MLflow behind `mlflow_guard.py` with a password; server and publisher read it from the file named in `TENSORRAMP_MLFLOW_PASSWORD_FILE`. In the browser: user `tensorramp`. A wrong password makes an event wait, it is not given up at once.
+
+**Delivery is at least once.** A repeated delivery finds the existing run by its event ID. After repeated failures an event is `dead`, raises `TensorRampOutboxDead` and stays in PostgreSQL. Limits: decision 0044.
+
 When an approved local MLflow server is available, set `TENSORRAMP_MLFLOW_TRACKING_URI` to its `127.0.0.1` URL and run:
 
 ```sh

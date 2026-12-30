@@ -240,12 +240,13 @@ def check_result(session, agent_id, dispatch_id, authority):
         _live(session, agent_id, dispatch_id, authority)
     if Manifest.model_validate(job.specification).training_method == "full":
         raise ValueError("This workload has no result archive")
+    return agent_id
 
 
-def publish_bundle(session, agent_id, dispatch_id, authority, checkpoint_id, bundle):
+def publish_bundle(session, agent_id, dispatch_id, authority, checkpoint_id, parent_id, bundle, store):
     job, _, row, _ = _bound(session, agent_id, dispatch_id, authority)
-    return managed_results.publish_final_llm_result(session, job_id=job.id, worker_id=row.worker_id,
-                                                    token=row.fencing_token, checkpoint_id=checkpoint_id, bundle=bundle)
+    return managed_results.publish_llm_completion(session, job_id=job.id, worker_id=row.worker_id, token=row.fencing_token,
+                                                  checkpoint_id=checkpoint_id, parent_id=parent_id, bundle=bundle, store=store)
 
 
 def reclamations(session, agent_id):

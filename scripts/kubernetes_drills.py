@@ -13,6 +13,13 @@
     python scripts/kubernetes_drills.py client      the way through the console by a program over HTTPS, where no browser is
     python scripts/kubernetes_drills.py partition   k3s: lost-node with a real network cut between two machines
     python scripts/kubernetes_drills.py reset       k3s: the second machine loses power (deploy/aws/kubernetes.sh reset on that machine)
+    python scripts/kubernetes_drills.py backup-alerts   missing, old and failed backup. FIRST, before any backup exists
+    python scripts/kubernetes_drills.py identities  one agent tries to change and remove the pod of another
+    python scripts/kubernetes_drills.py image       the name of the training image means another image on a node
+    python scripts/kubernetes_drills.py startup     a node that starts nothing: lease kept, then lease lost
+    python scripts/kubernetes_drills.py given-up    the agent is killed in the first moments of a pod, five times
+    python scripts/kubernetes_drills.py last-checkpoint  pod lost between the last checkpoint and the result
+    python scripts/kubernetes_drills.py transfer    a slow, large and broken upload beside the work of another worker
     python scripts/kubernetes_drills.py outside     Prometheus, Grafana, MLflow, API and audit of what is left
 
 Run `kubernetes_local.py install` and `worker` for "one" (node control) and "two" (node second) first.
@@ -29,6 +36,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -183,7 +191,7 @@ def pause(name, node, seconds):
 
 def bounds(checks):
     """Ask the cluster to break its own rules."""
-    agent = f"system:serviceaccount:{WORKERS}:tensorramp-agent"
+    agent = f"system:serviceaccount:{WORKERS}:agent-one"
 
     def may(verb, resource, namespace=WORKERS):
         kind, _, part = resource.partition("/")
@@ -208,10 +216,12 @@ def bounds(checks):
         "unchanged": lambda p, s, c: None,
         "other_image": lambda p, s, c: c.update(image="docker.io/library/postgres:17"),
         "api_token": lambda p, s, c: s.update(automountServiceAccountToken=True),
-        "agent_account": lambda p, s, c: s.update(serviceAccountName="tensorramp-agent"),
+        "agent_account": lambda p, s, c: s.update(serviceAccountName="agent-one"),
         "secret_volume": lambda p, s, c: s["volumes"].append({"name": "x", "secret": {"secretName": "x"}}),
         "whole_volume": lambda p, s, c: c["volumeMounts"][0].pop("subPath"),
         "identity_volume": lambda p, s, c: s["volumes"][0]["persistentVolumeClaim"].update(claimName="identity-agent-one-0"),
+        "volume_of_another_agent": lambda p, s, c: s["volumes"][0]["persistentVolumeClaim"].update(claimName="staging-agent-two-0"),
+        "label_of_a_service": lambda p, s, c: p["metadata"]["labels"].update({"app.kubernetes.io/component": "agent"}),
         "host_path": lambda p, s, c: s["volumes"].append({"name": "x", "hostPath": {"path": "/"}}),
         "privileged": lambda p, s, c: c["securityContext"].update(privileged=True, allowPrivilegeEscalation=True),
         "root": lambda p, s, c: s["securityContext"].update(runAsUser=0, runAsNonRoot=False),
@@ -221,6 +231,8 @@ def bounds(checks):
         "gpu": lambda p, s, c: c["resources"]["limits"].update({"nvidia.com/gpu": "1"}),
         "more_than_quota": lambda p, s, c: [a.update(cpu="6") for a in c["resources"].values()]}
     answers = {name: submit(change) for name, change in changes.items()}
+    foreign = kubectl("-n", WORKERS, "delete", "pod", "agent-two-0", "--dry-run=server", "--as", agent, check=False)
+    expect(checks, "pod_of_another_agent", foreign.returncode != 0 and "belongs to another agent" in foreign.stderr, foreign.stderr.strip()[-160:])
     expect(checks, "admission", answers.pop("unchanged") == "accepted" and "accepted" not in answers.values(), answers)
 
     limits = {n: json.loads(kubectl("get", "--raw", f"/api/v1/nodes/{n}/proxy/configz").stdout)["kubeletconfig"].get("podPidsLimit") for n in NODES.values()}
@@ -334,6 +346,283 @@ def restarts(checks):
     expect(checks, "repeated_install_changes_nothing", before and before == ids())
 
 
+def identities(checks):
+    """Agent one, with its own account, against a running pod of agent two. Real requests, not dry runs."""
+    site = Site()
+    accounts = {n: kubectl("-n", WORKERS, "get", "pod", f"agent-{n}-0", "-o", "jsonpath={.spec.serviceAccountName}").stdout for n in ("one", "two")}
+    expect(checks, "own_accounts", accounts == {"one": "agent-one", "two": "agent-two"}, accounts)
+    certificates = {n: kubectl("-n", WORKERS, "exec", f"agent-{n}-0", "-c", "agent", "--", "sha256sum", "/identity/worker/identity.pem").stdout.split()[0] for n in ("one", "two")}
+    expect(checks, "own_certificates_and_agents", len(set(certificates.values())) == 2 and len({w["agent_id"] for w in site.workers.values()}) == 2)
+    pause("two", NODES["second"], 6)
+    job = site.submit(cpu_manifest(12), "two")
+    site.wait(lambda: site.checkpoint(job, 4), "a running pod of agent two")
+    pod = pod_of(site.running(job)["launch_id"])
+    name, claim = pod["metadata"]["name"], [v["persistentVolumeClaim"]["claimName"] for v in pod["spec"]["volumes"] if "persistentVolumeClaim" in v]
+    expect(checks, "volume_of_its_agent_only", claim == ["staging-agent-two-0"] and all(m.get("subPath") for m in pod["spec"]["containers"][0]["volumeMounts"] if m["name"] == "work"), claim)
+    # The real token of agent one, used from its own pod.
+    code = ("import json,sys;from tensorramp.kubernetes_runtime import Cluster,ClusterError;c=Cluster();n,u=sys.argv[1:]\n"
+            "def t(f):\n try: f(); return 'done'\n except ClusterError as e: return e.status\n"
+            "print(json.dumps({'delete':t(lambda:c.delete(n,u)),'remove_finalizer':t(lambda:c.patch(n,u,{'op':'remove','path':'/metadata/finalizers/0'})),"
+            "'label':t(lambda:c.patch(n,u,{'op':'replace','path':'/metadata/labels/app.kubernetes.io~1component','value':'agent'})),"
+            "'agent_pod':t(lambda:c.request('DELETE',c._pods('agent-two-0')))}))")
+    answers = json.loads(kubectl("-n", WORKERS, "exec", "agent-one-0", "-c", "agent", "--", "python", "-c", code, name, pod["metadata"]["uid"]).stdout)
+    still = pod_of(name.removeprefix("tensorramp-"))
+    expect(checks, "refused_by_the_cluster", all(status in (403, 422) for status in answers.values()) and still["metadata"]["uid"] == pod["metadata"]["uid"]
+           and "deletionTimestamp" not in still["metadata"] and still["metadata"]["finalizers"] == pod["metadata"]["finalizers"], answers)
+    own = json.loads(kubectl("-n", WORKERS, "exec", "agent-two-0", "-c", "agent", "--", "python", "-c", code.replace("'delete':t(lambda:c.delete(n,u)),'remove_finalizer':t(lambda:c.patch(n,u,{'op':'remove','path':'/metadata/finalizers/0'})),", ""),
+                             name, pod["metadata"]["uid"]).stdout)
+    expect(checks, "even_the_owner_keeps_the_label", own["label"] in (403, 422) and own["agent_pod"] in (403, 422), own)
+    old = kubectl("-n", WORKERS, "delete", "pod", name, "--dry-run=server", "--as", f"system:serviceaccount:{WORKERS}:tensorramp-agent", check=False)
+    expect(checks, "no_shared_account", old.returncode != 0, old.stderr.strip()[-160:])
+    site.finished(job, 120)
+    expect(checks, "undisturbed", [a["state"] for a in site.attempts(job)] == ["succeeded"], site.attempts(job))
+    pause("two", NODES["second"], 0)
+
+
+def image(checks):
+    """On the second node the approved name is given to another image: first behind the back of a running agent, then before it starts."""
+    site = Site()
+    repository = "docker.io/library/" + local.TRAINING.rpartition(":")[0]
+    tag = lambda source: local.run("docker", "exec", NODES["second"], "ctr", "-n", "k8s.io", "images", "tag", "--force", source, "docker.io/library/" + local.TRAINING)
+    pods_made = lambda job: site.one("SELECT count(container_id) AS n FROM resource_reservations WHERE job_id = :j", j=job)["n"]
+    trained = lambda job: site.one("SELECT count(*) AS n FROM scheduling_events WHERE job_id = :j AND kind = 'worker_ready'", j=job)["n"]
+    try:
+        tag("docker.io/library/tensorramp-control:local")
+        time.sleep(3)  # until the kubelet's view of the name has changed
+        job = site.submit(cpu_manifest(4), "two", retry_seconds=25)
+        site.wait(lambda: site.attempts(job) and site.attempts(job)[0]["state"] == "failed", "the refusal", 60)
+        site.wait(lambda: site.reservations(job)[0]["state"] == "released", "proof of the end", 30)
+        expect(checks, "moved_after_the_agent_started", pods_made(job) == 1 and trained(job) == 0, site.attempts(job)[0])
+        kubectl("-n", WORKERS, "delete", "pod", "agent-two-0", "--timeout=60s")
+        # The agent compares the name with the approved ID when it starts, and then takes no work at all.
+        log = lambda: kubectl("-n", WORKERS, "logs", "agent-two-0", "-c", "agent", "--previous", check=False).stdout + kubectl("-n", WORKERS, "logs", "agent-two-0", "-c", "agent", check=False).stdout
+        site.wait(lambda: "means another image" in log(), "the refusal to start", 60)
+        time.sleep(30)  # the job is due again after 25 s
+        shown = kubectl("-n", WORKERS, "get", "pod", "agent-two-0", "-o", "jsonpath={.status.initContainerStatuses[0].imageID}").stdout
+        expect(checks, "moved_before_the_agent_started", not shown.endswith(local.image_id()) and pods_made(job) == 1 and trained(job) == 0 and len(pods().splitlines()) == 0,
+               {"name_means": shown, "attempts": site.attempts(job)})
+    finally:
+        tag(f"{repository}@{local.image_id()}")
+        kubectl("-n", WORKERS, "delete", "pod", "agent-two-0", "--timeout=60s")
+        local.ready(WORKERS, "statefulset/agent-two", timeout=60)
+    site.finished(job, 150)
+    expect(checks, "runs_with_the_approved_image", site.attempts(job)[-1]["state"] == "succeeded" and trained(job) == 1, site.attempts(job))
+
+
+def given_up(checks):
+    """The agent is stopped in the first moments of a pod, when its container does not exist yet. Each time the capacity must come back."""
+    site, manifest, seen = Site(), cpu_manifest(4), []
+    for _ in range(5):
+        job = site.submit(manifest, "one", retry_seconds=1)
+        launch = site.wait(lambda: next((r["launch_id"] for r in site.reservations(job) if r["container_id"]), None), "the pod")
+        kubectl("-n", WORKERS, "delete", "pod", "agent-one-0", "--grace-period=0", "--force", "--wait=false")
+        early = not any((c.get("state") or {}).get("running") for c in (pod_of(launch) or {}).get("status", {}).get("containerStatuses", []))
+        local.ready(WORKERS, "statefulset/agent-one", timeout=60)
+        site.finished(job, 120)
+        seen.append({"before_its_container_ran": early, "attempts": [a["state"] for a in site.attempts(job)]})
+    expect(checks, "capacity_came_back_every_time", all(s["attempts"][-1] == "succeeded" for s in seen) and any(s["before_its_container_ran"] for s in seen), seen)
+
+
+def startup(checks):
+    """The kubelet of the second node stands still, so an ordered pod does not start. Shorter lease than the default."""
+    kubelet = lambda verb: local.run("docker", "exec", NODES["second"], "systemctl", verb, "kubelet")
+    local.upgrade("--set", "workerServer.leaseSeconds=10,workerServer.quarantineSeconds=60")
+    local.ready(CONTROL, "deployment/worker-server", timeout=60)
+    site = Site()
+    ordered = lambda job: next((r for r in site.reservations(job) if r["state"] == "claimed" and r["container_id"]), None)
+    scheduled = lambda launch: (pod_of(launch) or {"spec": {}})["spec"].get("nodeName") and "schedulingGates" not in pod_of(launch)["spec"]
+    try:
+        site.wait(lambda: site.one("SELECT count(*) AS n FROM resource_reservations WHERE state IN ('reserved', 'claimed')")["n"] == 0 and not pods(), "the end of earlier work", 60)
+        # 1. The control plane answers: the lease is renewed for longer than one lease lasts, and the same attempt then runs.
+        kubelet("stop")
+        job = site.submit(cpu_manifest(4), "two")
+        launch = site.wait(lambda: ordered(job), "the pod")["launch_id"]
+        site.wait(lambda: scheduled(launch), "the node")
+        time.sleep(18)
+        during = site.attempts(job)
+        kubelet("start")
+        site.finished(job, 120)
+        expect(checks, "lease_kept_while_the_pod_starts", [a["state"] for a in during] == ["running"] and [a["state"] for a in site.attempts(job)] == ["succeeded"], {"held_seconds": 18, "lease_seconds": 10})
+        # 2. The control plane is gone as well: the agent itself must give the pod up when its lease ends.
+        site.wait(lambda: kubectl("get", "node", NODES["second"], "-o", "jsonpath={.status.conditions[?(@.type=='Ready')].status}").stdout == "True", "the node")
+        kubelet("stop")
+        job = site.submit(cpu_manifest(4), "two")
+        launch = site.wait(lambda: ordered(job), "the pod")["launch_id"]
+        site.wait(lambda: scheduled(launch), "the node")
+        gone = time.monotonic()
+        kubectl("-n", CONTROL, "scale", "--replicas=0", "deployment/worker-server")
+        time.sleep(16)  # longer than the lease, with the node still standing
+        status = pod_of(launch)["status"]
+        expect(checks, "not_started_when_the_lease_ended", not any(c.get("state", {}).get("running") for c in status.get("containerStatuses", [])) and not pod_of(launch)["metadata"].get("deletionTimestamp"),
+               {"seconds_without_control_plane": round(time.monotonic() - gone, 1), "lease_seconds": 10})
+        kubelet("start")
+        kubectl("-n", CONTROL, "scale", "--replicas=1", "deployment/worker-server")
+        local.ready(CONTROL, "deployment/worker-server", timeout=90)
+        site.finished(job, 150)
+        attempts = site.attempts(job)
+        begun = site.rows("SELECT DISTINCT fencing_token FROM scheduling_events e JOIN resource_reservations r ON r.id = e.reservation_id WHERE e.job_id = :j AND e.kind = 'worker_ready'", j=job)
+        expect(checks, "capacity_released_with_proof", site.reservations(job)[0]["state"] == "released" and pod_of(launch) is None, site.reservations(job)[0])
+        expect(checks, "first_attempt_never_trained", attempts[0]["state"] != "succeeded" and attempts[-1]["state"] == "succeeded" and [b["fencing_token"] for b in begun] == [attempts[-1]["fencing_token"]], attempts)
+    finally:
+        kubelet("start")
+        kubectl("-n", CONTROL, "scale", "--replicas=1", "deployment/worker-server")
+        local.upgrade()
+        local.ready(CONTROL, "deployment/worker-server", timeout=90)
+
+
+def last_checkpoint(checks):
+    """The pod is lost while the agent holds the last checkpoint: before the correction such a job could never finish."""
+    site, manifest = Site(), llm_manifest()
+    last = manifest["training_config"]["steps"]
+    reference = site.submit(manifest, "two")
+    site.finished(reference)
+    pause("one", NODES["control"], 6)
+    job = site.submit(manifest, "one")
+    site.wait(lambda: site.checkpoint(job, 2), "the checkpoint before the last")
+    launch = site.running(job)["launch_id"]
+    find = lambda: kubectl("-n", WORKERS, "exec", "agent-one-0", "-c", "agent", "--", "find", "/staging/agent", "-type", "d", "-name", f"step-{last:06d}").stdout
+    site.wait(find, "the last checkpoint on the worker", 30)
+    time.sleep(1)
+    held = {"published": site.one("SELECT max(step) AS s FROM managed_checkpoints WHERE job_id = :j", j=job)["s"], "state": site.job(job)["state"]}
+    kubectl("-n", WORKERS, "delete", "pod", "tensorramp-" + launch, "--wait=false")
+    expect(checks, "last_checkpoint_not_valid_alone", held == {"published": 2, "state": "running"}, held)
+    pause("one", NODES["control"], 0)
+    site.finished(job, 150)
+    attempts = site.attempts(job)
+    expect(checks, "finished_by_a_later_attempt", attempts[0]["state"] == "failed" and attempts[-1]["state"] == "succeeded", {"attempts": attempts, **site.timeline(job)})
+    together = site.one("SELECT (SELECT count(*) FROM managed_results WHERE job_id = :j) AS results, r.checkpoint_id = c.id AS names_the_last, c.xmin::text = r.xmin::text AS same_transaction, c.fencing_token "
+                        "FROM managed_results r JOIN managed_checkpoints c ON c.job_id = r.job_id WHERE r.job_id = :j AND c.step = :s", j=job, s=last)
+    expect(checks, "one_transaction_one_result", together["results"] == 1 and together["names_the_last"] and together["same_transaction"] and together["fencing_token"] == attempts[-1]["fencing_token"], together)
+    os.environ["TENSORRAMP_DATABASE_URL"] = site.url
+    same = control.compare(reference, job)
+    expect(checks, "equal_to_uninterrupted", same["same_manifest"] and same["largest_loss_difference"] == 0 and same["same_evaluation"] and all(same["adapter_identical_by_step"].values()), same)
+
+
+UPLOAD = """
+import json, ssl, sys, time, http.client
+from urllib.parse import urlencode
+from uuid import uuid4
+from tensorramp.worker_client import Identity, server_address
+query, dispatch, url, size, seconds = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3], int(sys.argv[4]), float(sys.argv[5])
+one = Identity("/identity/worker")
+def open_():
+    c = http.client.HTTPSConnection(*server_address(url), timeout=30, context=one.context)
+    c.putrequest("PUT", f"/worker/dispatches/{dispatch}/checkpoints/{uuid4()}?" + urlencode(query))
+    for n, v in (("Authorization", one.authorization), ("Content-Type", "application/zip"), ("Content-Length", str(size))): c.putheader(n, v)
+    c.endheaders()
+    return c
+c, block, sent, began = open_(), bytes(1024**2), 0, time.monotonic()
+while time.monotonic() - began < seconds and sent < size * 0.8:
+    c.send(block); sent += len(block); time.sleep(0.02)
+c.sock.close()
+print(json.dumps({"sent": sent, "seconds": round(time.monotonic() - began, 1)}))
+"""
+
+
+def transfer(checks):
+    """Agent one sends 400 MiB with its real identity and breaks off. Agent two works meanwhile."""
+    site = Site()
+    pause("one", NODES["control"], 12)
+    pause("two", NODES["second"], 1)
+    mine = site.submit(cpu_manifest(12), "one")
+    site.wait(lambda: site.checkpoint(mine, 4), "a checkpoint of agent one")
+    d = site.one("SELECT d.id AS dispatch, d.owner_id, d.epoch, d.reservation_id, r.launch_id, a.id AS attempt_id, a.fencing_token FROM dispatches d JOIN resource_reservations r ON r.id = d.reservation_id "
+                 "JOIN execution_attempts a ON a.job_id = d.job_id AND a.fencing_token = d.fencing_token WHERE d.job_id = :j", j=mine)
+    other = site.submit(cpu_manifest(40), "two")
+    site.wait(lambda: site.checkpoint(other, 4), "work of agent two")
+    began = time.monotonic()
+    process = subprocess.Popen(["kubectl", "--context", local.CONTEXT, "-n", WORKERS, "exec", "agent-one-0", "-c", "agent", "--", "python", "-c", UPLOAD,
+                                json.dumps({k: str(v) for k, v in d.items() if k != "dispatch"}), str(d["dispatch"]), f"https://worker-server.{CONTROL}.svc:9443", str(400 * 1024**2), "9"],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=local.ENV)
+    left, seen, steps = [], 0, {site.one("SELECT max(step) AS s FROM managed_checkpoints WHERE job_id = :j", j=other)["s"]}
+    staged = lambda: int(server("sh", "-c", "du -sk /data/store/.worker-staging | cut -f1").stdout)
+    while process.poll() is None:
+        row = site.one("SELECT extract(epoch FROM lease_expires_at - clock_timestamp())::float AS left FROM training_jobs WHERE id = :j AND state = 'running'", j=other)
+        if row:
+            left.append(row["left"])
+        seen = max(seen, staged())
+        steps.add(site.one("SELECT max(step) AS s FROM managed_checkpoints WHERE job_id = :j", j=other)["s"])
+    out, err = process.communicate()
+    sent = json.loads(out) if process.returncode == 0 else {"error": err[-300:]}
+    expect(checks, "really_sent_and_broken_off", sent.get("sent", 0) > 100 * 1024**2 and seen > 50 * 1024, {**sent, "largest_staging_kib": seen})
+    expect(checks, "other_worker_renews_and_publishes", left and min(left) > 15 and len(steps) > 1, {"samples": len(left), "smallest_rest_of_30_s_lease": round(min(left), 1), "checkpoints_meanwhile": sorted(steps), "seconds": round(time.monotonic() - began, 1)})
+    pause("two", NODES["second"], 0)
+    site.finished(other, 120)
+    pause("one", NODES["control"], 0)
+    site.finished(mine, 150)
+    site.wait(lambda: server("sh", "-c", "ls -A /data/store/.worker-staging").stdout == "", "an empty staging folder", 15)
+    expect(checks, "nothing_left_in_staging", True)
+    expect(checks, "both_jobs_succeeded", [site.job(j)["state"] for j in (mine, other)] == ["succeeded"] * 2, {"one": site.attempts(mine), "two": site.attempts(other)})
+
+
+def backup_alerts(checks):
+    """Needs a release without any backup. The rule for a missing backup waits 26 hours; here a copy of it waits 15 seconds."""
+    site = Site.bare()
+    if site.one("SELECT count(*) AS n FROM console_audit_events WHERE action LIKE 'platform_back%'")["n"]:
+        raise SystemExit("This drill must come before the first backup")
+    rules = json.loads(kubectl("-n", MONITORING, "get", "configmap", "prometheus", "-o", "json").stdout)
+    short = rules["data"]["rules.yml"]
+    assert short.count("for: 1560m") == 1
+
+    def load(text):
+        kubectl("-n", MONITORING, "patch", "configmap", "prometheus", "--type=merge", "-p", json.dumps({"data": {"rules.yml": text}}))
+        kubectl("-n", MONITORING, "rollout", "restart", "deployment/prometheus")
+        local.ready(MONITORING, "deployment/prometheus", timeout=90)
+
+    def state(name):
+        with forward(MONITORING, "deploy/prometheus", 9090) as port:
+            groups = control.fetch(f"http://127.0.0.1:{port}/api/v1/rules?type=alert")["data"]["groups"]
+        rule, = [r for g in groups for r in g["rules"] if r["name"] == name]  # the series ALERTS keeps an old state for 5 minutes after a restart
+        return None if rule["state"] == "inactive" else rule["state"]
+
+    def until(name, wanted):
+        began = time.monotonic()
+        while state(name) != wanted:
+            if time.monotonic() - began > 150:
+                raise SystemExit(f"{name} is {state(name)}, not {wanted}")
+            time.sleep(2)
+        return round(time.monotonic() - began)
+    journal = lambda name: [line["event"] for line in map(json.loads, kubectl("-n", MONITORING, "exec", "deploy/alerts", "--", "cat", "/data/alerts/journal.jsonl", check=False).stdout.splitlines())
+                            if line.get("labels", {}).get("alertname") == name]
+    missing, stale, failed = "TensorRampBackupMissing", "TensorRampBackupStale", "TensorRampBackupFailed"
+    load(short)  # an earlier, broken-off run may have left the running Prometheus with another copy
+    pending = until(missing, "pending")
+    expect(checks, "missing_real_rule_counts", True, {"state": "pending", "after_seconds": pending})
+    try:
+        load(short.replace("for: 1560m", "for: 15s"))
+        expect(checks, "missing_fires", True, {"after_seconds": until(missing, "firing"), "note": "copy of the rule with 15 s instead of 26 h"})
+        with site.engine.begin() as connection:
+            from sqlalchemy import text
+            connection.execute(text("INSERT INTO console_audit_events (origin, action, outcome, reason) VALUES ('command_line', 'platform_backed_up', 'done', 'backup ' || to_char((now() - interval '30 hours') AT TIME ZONE 'UTC', 'YYYYMMDD\"T\"HH24MISS\"Z\"'))"))
+        expect(checks, "stale_fires", True, {"after_seconds": until(stale, "firing"), "note": "record of a backup 30 h ago, constructed in this disposable database"})
+        until(missing, None)
+        job = json.loads(kubectl("-n", CONTROL, "create", "job", "broken-backup", "--from=cronjob/backup", "--dry-run=client", "-o", "json").stdout)
+        job["spec"]["backoffLimit"] = 0
+        spec = job["spec"]["template"]["spec"]
+        for volume in spec["volumes"]:  # a real run of the real script that finds no key
+            if "secret" in volume:
+                volume.pop("secret")
+                volume["emptyDir"] = {}
+        kubectl("create", "-f", "-", input=json.dumps(job))
+        try:
+            local.finished("broken-backup")
+            ended = "succeeded"
+        except SystemExit:
+            ended = "failed"
+        expect(checks, "failed_fires", ended == "failed", {"job": ended, "after_seconds": until(failed, "firing")})
+        good = local.backup("first-backup")
+        ends = {name: until(name, None) for name in (failed, stale)}
+        expect(checks, "a_good_backup_ends_both", True, {"backup": good, "seconds": ends})
+        limit = time.monotonic() + 90
+        while time.monotonic() < limit and any(journal(name)[-1:] != ["resolved"] for name in (stale, failed)):
+            time.sleep(2)
+        delivered = {name: journal(name) for name in (missing, stale, failed)}
+        expect(checks, "delivered_to_the_receiver", "firing" in delivered[missing] and all(d[0] == "firing" and d[-1] == "resolved" for d in (delivered[stale], delivered[failed])), delivered)
+    finally:
+        load(short)
+        kubectl("-n", CONTROL, "delete", "job", "broken-backup", "first-backup", "--ignore-not-found")
+
+
 def preemption(checks):
     site = Site()
     pause("two", NODES["second"], 1.5)
@@ -375,8 +664,7 @@ def reset(checks):
     site.finished(reference)
     boot = lambda: kubectl("get", "node", NODES["second"], "-o", "jsonpath={.status.nodeInfo.bootID}").stdout
     before = boot()
-    # The job has checkpoints at steps 2 and 3 (its last). Long enough for the reset to fall between them: after the last checkpoint a LoRA
-    # job cannot recover (open fault, SECURITY_REVIEW.md), which is what happened in the first run on 2026-12-30.
+    # The job has checkpoints at steps 2 and 3 (its last). Long enough for the reset to fall between them.
     pause("two", NODES["second"], 15.0)
     job = site.submit(manifest, "two")
     site.wait(lambda: site.checkpoint(job, 1), "first checkpoint")
@@ -484,6 +772,19 @@ def outside(checks):
         port = lambda ns, target, number: f"http://127.0.0.1:{stack.enter_context(forward(ns, target, number))}"
         prometheus, grafana = port(MONITORING, "deploy/prometheus", 9090), port(MONITORING, "deploy/grafana", 3000)
         mlflow = port(CONTROL, "deploy/mlflow", 5105)
+        login = {"user": "tensorramp", "password": (local.PRIVATE / "mlflow-password").read_text().strip()}
+
+        def answer(path, **headers):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(mlflow + path, headers=headers), timeout=10) as response:
+                    return response.status
+            except urllib.error.HTTPError as error:
+                return error.code
+        search, right = "/api/2.0/mlflow/experiments/search?max_results=1", "Basic " + base64.b64encode(f"tensorramp:{login['password']}".encode()).decode()
+        seen = {"none": answer(search), "wrong": answer(search, Authorization="Basic " + base64.b64encode(b"tensorramp:wrong").decode()), "page": answer("/"),
+                "right": answer(search, Authorization=right), "foreign_name": answer(search, Authorization=right, Host="evil.example"), "health": answer("/health"),
+                "files": answer("/get-artifact?run_uuid=x&path=y", Authorization=right)}
+        expect(checks, "mlflow_needs_the_password", seen == {"none": 401, "wrong": 401, "page": 401, "right": 200, "foreign_name": 403, "health": 200, "files": 403}, seen)
         read = lambda: {t["labels"]["job"]: t["health"] for t in control.fetch(prometheus + "/api/v1/targets")["data"]["activeTargets"]}
         site.wait(lambda: "unknown" not in read().values(), "the first reading of every target", 45)
         targets = read()
@@ -498,8 +799,8 @@ def outside(checks):
         expect(checks, "grafana_needs_login", control.anonymous_refused(grafana + "/api/search"))
         results = site.one("SELECT count(*) AS n FROM managed_results")["n"]
         site.wait(lambda: site.one("SELECT count(*) AS n FROM tracking_outbox WHERE state <> 'delivered'")["n"] == 0, "delivery to MLflow", 150)  # a publisher that was removed in the middle keeps its claim for 120 s
-        experiments = [e["experiment_id"] for e in control.fetch(mlflow + "/api/2.0/mlflow/experiments/search", {"max_results": 100})["experiments"]]
-        runs = control.fetch(mlflow + "/api/2.0/mlflow/runs/search", {"experiment_ids": experiments, "max_results": 1000}).get("runs", [])
+        experiments = [e["experiment_id"] for e in control.fetch(mlflow + "/api/2.0/mlflow/experiments/search", {"max_results": 100}, **login)["experiments"]]
+        runs = control.fetch(mlflow + "/api/2.0/mlflow/runs/search", {"experiment_ids": experiments, "max_results": 1000}, **login).get("runs", [])
         finished = [r for r in runs if r["info"]["status"] == "FINISHED"]
         expect(checks, "mlflow_holds_every_result", results > 0 and len(finished) == results, {"results": results, "finished_runs": len(finished)})
     left = site.one("SELECT count(*) FILTER (WHERE state IN ('reserved','claimed')) AS active, count(*) AS total FROM resource_reservations")
@@ -508,7 +809,7 @@ def outside(checks):
         "SELECT a.id FROM resource_reservations a JOIN resource_reservations b ON a.worker_id = b.worker_id AND a.id < b.id "
         "AND a.reserved_at < coalesce(b.released_at, now()) AND b.reserved_at < coalesce(a.released_at, now())") == [])
     logs = "".join(kubectl("-n", ns, "logs", "-l", "app.kubernetes.io/part-of=tensorramp", "--all-containers", "--tail=-1", "--prefix").stdout for ns in (CONTROL, WORKERS, MONITORING))
-    hidden = [(PRIVATE / n).read_text().strip() for n in ("database-password", "grafana-password", "console-password")] + [p.read_text().split(":")[2].split("@")[0] for p in PRIVATE.glob("*-url") if p.name != "tensorramp_monitor-url"] + [
+    hidden = [(PRIVATE / n).read_text().strip() for n in ("database-password", "grafana-password", "console-password", "mlflow-password", "backup-key")] + [p.read_text().split(":")[2].split("@")[0] for p in PRIVATE.glob("*-url") if p.name != "tensorramp_monitor-url"] + [
         (PRIVATE / "tensorramp_monitor-url").read_text().split(":")[2].split("@")[0]]
     expect(checks, "no_secret_in_logs", len(logs) > 1000 and "PRIVATE KEY" not in logs and not any(s in logs for s in hidden), {"characters": len(logs)})
     expect(checks, "versions", True, {"kubernetes": json.loads(kubectl("version", "-o", "json").stdout)["serverVersion"]["gitVersion"],
@@ -638,6 +939,12 @@ def alerts(checks):
 SAME = ("training_jobs", "managed_results", "managed_checkpoints", "execution_attempts", "resource_reservations", "tenant_quotas", "tracking_outbox", "console_accounts", "submission_targets")
 
 
+def files_on_store(on_volume):
+    """Whether the store holds a file while every service is stopped, read on the node."""
+    volume = kubectl("get", "pv", kubectl("-n", CONTROL, "get", "pvc", "checkpoints", "-o", "jsonpath={.spec.volumeName}").stdout, "-o", "jsonpath={.spec.hostPath.path}{.spec.local.path}").stdout
+    return on_volume(f"find '{volume}/store' -type f").stdout.strip()
+
+
 def disaster(checks):
     """Database and checkpoints are lost with their volumes. Only the backup volume, the secrets and MLflow remain."""
     site = Site()
@@ -666,21 +973,57 @@ def disaster(checks):
     installed = time.monotonic()
     site = Site.bare()
     expect(checks, "really_empty", site.one("SELECT count(*) AS n FROM training_jobs")["n"] == 0 and files() == 0)
+    replicas = lambda: {n: kubectl("-n", ns, "get", "deployment", n, "-o", "jsonpath={.spec.replicas}").stdout for ns, names in local.SERVICES for n in names}
+    fenced = lambda: set(replicas().values()) == {"0"} and site.one("SELECT count(*) AS n FROM training_jobs")["n"] == 0
+
+    def refused_restore(which):
+        try:
+            return "accepted: " + local.restore(which)
+        except SystemExit as error:
+            return str(error)
+    # 1. Somebody who can write to the backup volume, but does not have the key.
+    volume = kubectl("get", "pv", kubectl("-n", CONTROL, "get", "pvc", "backups", "-o", "jsonpath={.spec.volumeName}").stdout, "-o", "jsonpath={.spec.hostPath.path}{.spec.local.path}").stdout
+    on_volume = lambda script: local.run("docker", "exec", NODES["control"], "sh", "-ec", f"cd '{volume}'; {script}")
+    made = {"20200101T000000Z": "echo 0 >{0}/jobs; (cd {0} && sha256sum database.dump store.tar jobs >SHA256SUMS)",  # other content, hashes made to fit
+            "20200102T000000Z": "true",                                                                             # genuine content under another name
+            "20200103T000000Z": "printf x >>{0}/store.tar",                                                         # changed file, hashes left
+            "20200104T000000Z": "rm {0}/SIGNATURE"}
+    answers = {}
+    for fake, change in made.items():
+        on_volume(f"cp -a {name} {fake}; " + change.replace("{0}", fake))
+        answers[fake] = refused_restore(fake)
+        answers[fake] = answers[fake][-160:] if fenced() and not files_on_store(on_volume) else "NOT FENCED " + answers[fake]
+        on_volume(f"rm -rf {fake}")
+    expect(checks, "substituted_backups_refused", all("proof" in a or "not made with the key" in a or "FAILED" in a for a in answers.values()) and not any(a.startswith(("accepted", "NOT FENCED")) for a in answers.values()), answers)
+    # 2. A genuine restore is killed while it is inside its transaction: a lock holds it there.
+    holder = subprocess.Popen(["kubectl", "--context", local.CONTEXT, "-n", CONTROL, "exec", "postgres-0", "--", "psql", "-U", "tensorramp", "-d", "tensorramp", "-c",
+                               "BEGIN; LOCK TABLE training_jobs IN ACCESS SHARE MODE; SELECT pg_sleep(120)"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=local.ENV)
+    said_first = []
+    thread = threading.Thread(target=lambda: said_first.append(refused_restore(name)))
+    thread.start()
+    try:
+        site.wait(lambda: site.one("SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND application_name = 'psql'")["n"], "the restore inside its transaction", 90)
+        kubectl("-n", CONTROL, "delete", "pod", "-l", "job-name=restore-" + name.lower(), "--grace-period=0", "--force")
+        thread.join(120)
+    finally:
+        site.rows("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND (query LIKE '%pg_sleep(120)%' OR wait_event_type = 'Lock')")
+        holder.wait(30)
+    expect(checks, "interrupted_restore_stays_closed", said_first and not said_first[0].startswith("accepted") and fenced(), {"said": said_first[0][-200:] if said_first else None, "replicas": replicas()})
     site.engine.dispose()
     site.stack.close()
+    began_restore = time.monotonic()
     said = local.restore(name)
     done = time.monotonic()
     site = Site.bare()
     after = {**state(), "files": files(), "sha256_of_all_files": hashes()}
     expect(checks, "everything_is_back", after == before, {"said": said, "different": [k for k in before if after[k] != before[k]], "jobs": after["jobs"], "checkpoints": after["checkpoints"], "files": after["files"],
-                                                           "seconds": {"install": round(installed - lost, 1), "restore": round(done - installed, 1)}})
+                                                           "seconds": {"install": round(installed - lost, 1), "restore": round(done - began_restore, 1)}})
     open_ = site.one("SELECT (SELECT count(*) FROM console_sessions WHERE ended_at IS NULL) + (SELECT count(*) FROM worker_credentials WHERE revoked_at IS NULL) AS n")["n"]
     expect(checks, "nobody_is_still_signed_in", open_ == 0)
-    refused = kubectl("-n", CONTROL, "delete", "job", "restore-" + name.lower()) and None
     try:
         refused = local.restore(name)
     except SystemExit as error:
-        refused = "already holds jobs" in str(error)
+        refused = "NOTHING CHANGED" in str(error) and "already holds jobs" in str(error)
     expect(checks, "never_over_existing_data", refused is True)
     site.reconnect()
     for worker, node in (("one", "control"), ("two", "second")):
@@ -713,7 +1056,8 @@ def timings(checks):
     expect(checks, "checkpoint_restore_seconds", True, {"n": len(restores), "max": round(max(restores), 3) if restores else None})
 
 
-DRILLS = {"client": client, "partition": lost_node, "reset": reset, "console": console, "alerts": alerts, "disaster": disaster, "timings": timings, "reinstall": reinstall, "bounds": bounds, "recovery": recovery, "restarts": restarts, "preemption": preemption, "lost-node": lost_node, "outside": outside}
+DRILLS = {"client": client, "partition": lost_node, "reset": reset, "console": console, "alerts": alerts, "disaster": disaster, "timings": timings, "reinstall": reinstall, "bounds": bounds, "recovery": recovery, "restarts": restarts, "preemption": preemption, "lost-node": lost_node, "outside": outside,
+          "backup-alerts": backup_alerts, "identities": identities, "image": image, "startup": startup, "given-up": given_up, "last-checkpoint": last_checkpoint, "transfer": transfer}
 
 
 def main():

@@ -86,7 +86,7 @@ Every result goes to MLflow through an outbox in the database: it arrives late r
 ## Console, monitoring, security
 
 - **Console:** login with roles, tenants, quotas, submitting and cancelling jobs, live state, analytics of the runs above. [FRONTEND.md](docs/FRONTEND.md)
-- **Monitoring:** 26 alert rules and Grafana dashboards. The receiver tells *ended* from *no data*: missing telemetry is reported as `UNKNOWN`, never as an all-clear. Optional e-mail over standard SMTP. [OBSERVABILITY.md](docs/OBSERVABILITY.md)
+- **Monitoring:** 29 alert rules and Grafana dashboards. The receiver tells *ended* from *no data*: missing telemetry is reported as `UNKNOWN`, never as an all-clear. Optional e-mail over standard SMTP. [OBSERVABILITY.md](docs/OBSERVABILITY.md)
 - **Security:** HTTPS with `__Host-` cookies, Argon2id, mutual TLS plus a revocable credential for workers, six restricted database roles, containers without network or rights, encrypted secrets in backups. Reviewed internally only. [SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md)
 - **Backup and restore** of the whole platform into an empty environment, with every table and file compared. [BACKUP_AND_RECOVERY.md](docs/BACKUP_AND_RECOVERY.md)
 
@@ -158,8 +158,8 @@ The complete list: [PROJECT_ACCEPTANCE.md](docs/PROJECT_ACCEPTANCE.md).
 - **No managed GPU job yet.** Pretrained LoRA, QLoRA and vLLM serving are not available as managed jobs. No machine with a GPU is available to the project, so this stays open: [RELEASE_PLAN.md](docs/RELEASE_PLAN.md), [GPU_ROADMAP.md](docs/GPU_ROADMAP.md).
 - Control plane and worker ran on two machines once, with one worker and one sample per fault: [AWS_DISTRIBUTED_PLAN.md](docs/AWS_DISTRIBUTED_PLAN.md).
 - No independent security review. Our own scan for published vulnerabilities (2026-12-30) led to repairs and left some known ones, each with its reason, in `docs/SECURITY_REVIEW.md`. **Do not put it on the internet.**
-- In Kubernetes no alert reports a failed nightly backup; look at `kubectl get jobs`.
-- A LoRA job that loses its container between its last checkpoint and its result cannot finish; it is reported as failed and keeps its checkpoints. Known limit of this release: [decision 0043](docs/decisions/0043-known-limit-last-checkpoint.md).
+- Whoever administers a worker machine is trusted: they could report false results or a false end of a container. [Decision 0044](docs/decisions/0044-corrections-after-the-codex-review.md) says what this means.
+- The corrections of 2026-12-30 were tested on one Mac. The earlier runs on AWS and in Kubernetes did not include them.
 - One organization, one PostgreSQL without a standby, no second factor. Containers share the kernel, so run only images you trust.
 - Benchmarks are single pilots on one GPU type, not general statements.
 

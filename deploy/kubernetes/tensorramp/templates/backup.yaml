@@ -55,10 +55,12 @@ spec:
                 - {name: config, mountPath: /config}
                 - {name: checkpoints, mountPath: /data, readOnly: true}
                 - {name: backups, mountPath: /backups}
+                - {name: key, mountPath: /key, readOnly: true}
                 - {name: tmp, mountPath: /tmp}
           volumes:
             - {name: config, configMap: {name: backup}}
             - {name: checkpoints, persistentVolumeClaim: {claimName: checkpoints}}
             - {name: backups, persistentVolumeClaim: {claimName: backups}}
+            - {name: key, secret: {secretName: {{ .Values.secrets.backup }}, defaultMode: 0440}}
             - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
 {{- end }}

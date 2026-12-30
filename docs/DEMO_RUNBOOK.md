@@ -37,7 +37,7 @@ caffeinate -i sh                                   # keeps the Mac awake; leave 
 .venv/bin/python scripts/demo.py prepare           # about 1 minute; asks for a new password for "presenter"
 ```
 
-5. Sign in to Grafana and MLflow in two further tabs, choose the last 15 minutes and the environment `demo`. Do this **before** recording, so that no password is ever filmed. The Grafana password is in the private file `.local/platform/demo/monitoring/grafana-password`.
+5. Sign in to Grafana and MLflow in two further tabs, choose the last 15 minutes and the environment `demo`. Do this **before** recording, so that no password is ever filmed. The Grafana password is in the private file `.local/platform/demo/monitoring/grafana-password`, that of MLflow (user `tensorramp`) in `.local/platform/demo/mlflow-password`.
 6. `.venv/bin/python scripts/demo.py check` after scene 3 shows whether everything answers.
 
 **Tabs, in this order, open before the recording:**

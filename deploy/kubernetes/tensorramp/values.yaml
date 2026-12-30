@@ -19,6 +19,8 @@ secrets:
   serverCertificate: tensorramp-worker-server  # ca.pem, server.pem
   monitoring: tensorramp-monitoring-url  # url of the read-only role
   grafana: tensorramp-grafana            # admin-password
+  backup: tensorramp-backup-key          # key: proves a backup; keep a copy outside the cluster, a restore needs it
+  mlflow: tensorramp-mlflow              # password: for MLflow and the publisher; user tensorramp
   consoleCertificate: tensorramp-console-tls  # server.pem: certificate, chain and key for console.name
   mail: tensorramp-mail                  # mail.json and, with a login, mail-password; docs/OBSERVABILITY.md
 

@@ -85,7 +85,8 @@ class DockerRuntime:
             verify_gpu_isolation(container, gpu_uuid, staging)
         return container_id
 
-    def start(self, owner, container_id, staging, stderr):
+    def start(self, owner, container_id, staging, stderr, authority=lambda: None):
+        authority()
         return subprocess.Popen(["docker", "--host", self.socket, "start", "-ai", container_id],
                                 env=_docker_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
                                 text=True, bufsize=1, close_fds=True, start_new_session=True)
@@ -152,8 +153,7 @@ class RemoteAttempt(LocalWorker):
     def _renew(self):
         self.lease.renew()
 
-    def _publish(self, step, source):
-        checkpoint_id = str(uuid4())
+    def _publish(self, step, source, checkpoint_id):
         names, limit = _checkpoint_files(self.manifest)
         with self.lease.kept():
             answer = self._upload(f"checkpoints/{checkpoint_id}", source, sorted(names), limit,
@@ -194,7 +194,9 @@ class RemoteAttempt(LocalWorker):
             files, limit = _checkpoint_files(self.manifest)
             names = ["manifest.json", "selection.json", "result.json",
                      *(f"checkpoints/step-{int(step):06d}/{name}" for step in steps for name in sorted(files))]
-            return self._upload("result", root, names, limit, checkpoint_id=self.parent_id)["result_id"]
+            # The server takes the last checkpoint out of this archive, so that it and the result become valid together.
+            return self._upload("result", root, names, limit, checkpoint_id=self.held_id,
+                                **({"parent_id": self.parent_id} if self.parent_id else {}))["result_id"]
 
     def _abort(self, error):
         pass  # reported once by the agent, for failures inside and outside this loop
@@ -228,6 +230,11 @@ class Lease:
 
     def post(self, path, **fields):
         return self.call("POST", path, {**self.authority, **fields})
+
+    def require(self):
+        """Nothing may start, and nothing be handed to a workload, after the lease ended by our own clock."""
+        if time.monotonic() >= self.deadline:
+            raise Unreachable("Lease ended without a renewal")
 
     def renew(self, *, force=False):
         now = time.monotonic()
@@ -406,7 +413,8 @@ class Agent:
             reason = "workload_failed"
             with lease.kept() if self.docker.startup_seconds else nullcontext():
                 attempt = self.start(lease, work, manifest, kind, staging)
-            outcome = attempt.run(stop_event=self.stop, on_checkpoint=lambda *_: self.stop.wait(self.pause))
+            outcome = attempt.run(stop_event=self.stop, on_checkpoint=lambda *_: self.stop.wait(self.pause),
+                                  on_held=lambda: self.stop.wait(self.pause))
             voluntary, reason = outcome.get("type") == "paused", None
         except (Refused, Unreachable) as error:
             reason = "authority_lost"
@@ -438,7 +446,7 @@ class Agent:
     def start(self, lease, work, manifest, kind, staging):
         stderr = (staging / "worker.stderr").open("xb")
         try:
-            process = self.docker.start(lease.authority["launch_id"], lease.container_id, staging, stderr)
+            process = self.docker.start(lease.authority["launch_id"], lease.container_id, staging, stderr, lease.require)
         except BaseException:
             stderr.close()
             raise
@@ -450,6 +458,7 @@ class Agent:
                 return self.gpu_evidence(gpu["uuid"])
             attempt.check_gpu = check
         try:
+            lease.require()
             process.stdin.write(json.dumps({"manifest": manifest.model_dump(mode="json"),
                                             "resume": work["checkpoint"] is not None, "host_processor": None,
                                             "heartbeat_seconds": self.heartbeat_seconds,
@@ -584,6 +593,7 @@ def main(argv=None):
     group.add_argument("--node", help="the node of this agent; its pods run nowhere else")
     group.add_argument("--volume-claim", help="claim that holds --staging; mounted at --volume-root")
     group.add_argument("--volume-root", type=Path)
+    group.add_argument("--pod", help="name of the agent's own pod, whose first container shows which image the name means on this node")
     group.add_argument("--image-reference", help="name under which the nodes hold the one allowed image")
     group.add_argument("--capacity-cpu-millicores", type=int)
     group.add_argument("--capacity-ram-bytes", type=int)
@@ -614,7 +624,7 @@ def main(argv=None):
         from .kubernetes_runtime import KubernetesRuntime, Cluster
         runtime = KubernetesRuntime(Cluster(), options.identity, node=options.node, claim=options.volume_claim,
                                     volume_root=options.volume_root, images={options.image_id[0]: options.image_reference},
-                                    cpu_millicores=options.capacity_cpu_millicores, ram_bytes=options.capacity_ram_bytes)
+                                    cpu_millicores=options.capacity_cpu_millicores, ram_bytes=options.capacity_ram_bytes, pod=options.pod)
     agent = Agent(Identity(options.identity), options.server, options.staging, options.image_id,
                   heartbeat_seconds=options.heartbeat_seconds, checkpoint_pause_seconds=options.checkpoint_pause_seconds,
                   on_event=lambda event: print(json.dumps(event), flush=True),

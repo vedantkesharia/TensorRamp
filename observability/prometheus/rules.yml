@@ -174,6 +174,27 @@ groups:
           summary: A tracking event was given up. It needs an explicit requeue.
           threshold_basis: any dead event needs a person
 
+  - name: tensorramp-backups
+    rules:
+      - alert: TensorRampBackupFailed
+        expr: tensorramp_backup_last_failure_timestamp_seconds > on (environment) (tensorramp_backup_last_success_timestamp_seconds or tensorramp_backup_scheduled * 0)
+        labels: {severity: warning, telemetry: exporter}
+        annotations:
+          summary: The newest scheduled backup failed. Older backups are kept.
+          threshold_basis: the job writes down each failed try; the next complete backup ends the alert
+      - alert: TensorRampBackupStale
+        expr: time() - tensorramp_backup_last_success_timestamp_seconds > 93600 and on (environment) tensorramp_backup_scheduled == 1
+        labels: {severity: critical, telemetry: exporter}
+        annotations:
+          summary: The newest complete backup is older than 26 hours.
+          threshold_basis: one backup a night, two hours for its run
+      - alert: TensorRampBackupMissing
+        expr: tensorramp_backup_scheduled == 1 unless on (environment) tensorramp_backup_last_success_timestamp_seconds
+        for: 1560m
+        labels: {severity: critical, telemetry: exporter}
+        annotations:
+          summary: This platform has never completed a scheduled backup.
+          threshold_basis: 26 hours, so that a new installation has its first night
   - name: tensorramp-remote-workers
     rules:
       - alert: TensorRampWorkerServerDown

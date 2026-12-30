@@ -247,3 +247,35 @@ def test_console_metrics_have_no_names(world):
     assert value(values, "tensorramp_console_database_up", connection="changes") == 1 and value(values, "tensorramp_console_service_up", service="mlflow") == 1
     assert value(values, "tensorramp_console_responses_total", result="signed_out") >= 1 and world.boss.username not in answer.text
     assert world.client.get("/metrics", headers={"host": "host.docker.internal:8010"}).status_code == 200
+
+
+def test_two_administrators_who_change_each_other_do_not_block_each_other(world, monkeypatch):
+    """Each request used to lock its own account before it waited for the other's: a deadlock, which PostgreSQL ends with an error."""
+    people, answers = [world.boss, world.person()], []
+    both, existing = threading.Barrier(2), console_api.auth._existing
+
+    def meet(session, account_id):
+        try:
+            both.wait(timeout=1)  # passes only if two changes hold their first locks at once
+        except threading.BrokenBarrierError:
+            pass
+        return existing(session, account_id)
+    monkeypatch.setattr(console_api.auth, "_existing", meet)
+
+    def change(person, other):
+        answers.append(person.post(f"accounts/{other.id}", {"role": "administrator", "disabled": False}).status_code)
+    threads = [threading.Thread(target=change, args=(person, other)) for person, other in (people, people[::-1])]
+    [thread.start() for thread in threads], [thread.join() for thread in threads]
+    assert answers == [200, 200]
+
+
+def test_the_same_browser_can_end_its_sessions_twice_at_once(world):
+    for _ in range(5):
+        person, answers, gate = world.person(), [], threading.Barrier(2)
+
+        def leave():
+            gate.wait()
+            answers.append(person.post("session/logout", {"everywhere": True}).status_code)
+        threads = [threading.Thread(target=leave) for _ in range(2)]
+        [thread.start() for thread in threads], [thread.join() for thread in threads]
+        assert 200 in answers and set(answers) <= {200, 401}

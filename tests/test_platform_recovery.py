@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import uuid
 
@@ -20,6 +21,7 @@ from platform_recovery import RecoveryError  # noqa: E402
 
 HEAD = "0035"
 WORD = "a passphrase for this test"
+KEY = b"k" * 64
 
 
 @pytest.fixture(scope="module")
@@ -80,14 +82,14 @@ def original(servers, tmp_path):
         secret = root / "env"
         secret.write_text("PASSWORD=very-secret-value\n")
         return recovery.back_up(**{**dict(url=server.url(database), container=server.container, owner="tensorramp", target=root / name, root=root, tracking=tracking,
-                                          secret_files=[("env", secret)], passphrase=WORD, environment="development", mlflow_version="1"), **changes}), root / name
+                                          secret_files=[("env", secret)], passphrase=WORD, environment="development", mlflow_version="1", key=KEY), **changes}), root / name
     return save, server, database, job, checkpoint, evidence, tracking
 
 
 def put_back(server, folder, home, database=None, **changes):
     database = database or "r" + uuid.uuid4().hex[:10]
     return recovery.restore(folder, **{**dict(url=server.url(database), container=server.container, owner="tensorramp", home=home / "platform/restored", tracking=home / "mlflow-restored", head=HEAD,
-                                              known_revisions={HEAD}, mlflow_version="1"), **changes}), database
+                                              known_revisions={HEAD}, mlflow_version="1", key=KEY), **changes}), database
 
 
 def state(server, database):
@@ -198,6 +200,62 @@ def test_a_restore_never_replaces_anything_and_a_failed_one_leaves_nothing(serve
     with pytest.raises(ZeroDivisionError):
         put_back(servers[1], folder, tmp_path / "other")
     assert servers[1].sql("SELECT count(*) FROM pg_database", "postgres") == count and not (tmp_path / "other/platform/restored").exists() and not (tmp_path / "other/mlflow-restored").exists()
+
+
+def test_a_replaced_backup_is_refused_although_its_own_hashes_fit(servers, original, tmp_path):
+    save, *_ = original
+    _, folder = save()
+    printed = recovery.digest(folder / "manifest.json")
+    content = json.loads((folder / "manifest.json").read_text())
+    (folder / "database.dump").write_bytes(b"another database")
+    content["files"]["database.dump"] = [16, recovery.digest(folder / "database.dump")]
+    (folder / "manifest.json").write_text(json.dumps(content))
+    assert recovery.check(folder), "the backup agrees with itself"
+    for proof in ({}, {"key": b"x" * 64}, {"expected": printed}, {"key": None}):
+        with pytest.raises(RecoveryError, match="not made with this key|not the expected one"):
+            put_back(servers[1], folder, tmp_path, **proof) if proof != {"key": None} else recovery.prove(folder, key=KEY)
+    (folder / "manifest.proof").unlink()
+    with pytest.raises(RecoveryError, match="Nothing proves"):
+        put_back(servers[1], folder, tmp_path)
+    assert not (tmp_path / "platform/restored").exists()
+
+
+def test_a_killed_restore_opens_nothing_and_can_be_repeated(servers, original, tmp_path):
+    save, *_ = original
+    _, folder = save()
+    database, home = "r" + uuid.uuid4().hex[:10], tmp_path / "platform/restored"
+    home.mkdir(parents=True)
+    # Killed after the files are there, with all sessions and identities of the backup still valid.
+    program = """if True:
+        import json, os, sys
+        from pathlib import Path
+        sys.path.insert(0, "scripts")
+        import platform_recovery as recovery
+        recovery._rewrite = lambda *_: os._exit(9)
+        o = json.load(sys.stdin)
+        recovery.restore(Path(o.pop("folder")), home=Path(o.pop("home")), tracking=Path(o.pop("tracking")), known_revisions={o["head"]}, key=o.pop("key").encode(), **o)
+    """
+    given = {"folder": str(folder), "url": servers[1].url(database), "container": servers[1].container, "owner": "tensorramp", "home": str(home),
+             "tracking": str(tmp_path / "mlflow-restored"), "head": HEAD, "mlflow_version": "1", "key": KEY.decode()}
+    done = subprocess.run([sys.executable, "-c", program], input=json.dumps(given), text=True, capture_output=True, cwd=ROOT, timeout=60)
+    assert done.returncode == 9, done.stderr[-2000:]
+    names = servers[1].sql("SELECT string_agg(datname, ' ') FROM pg_database", "postgres").split()
+    assert database not in names and database + "_restoring" in names and list(home.rglob("state.pt"))
+    assert recovery.unfinished(home, servers[1].url(database))
+    found, _ = put_back(servers[1], folder, tmp_path, database)
+    assert found["sessions_ended"] == 2 and not recovery.unfinished(home, servers[1].url(database))
+    assert recovery.verify(servers[1].url(database)) == (2, []) and not (home / recovery.MARK).exists()
+    assert database + "_restoring" not in servers[1].sql("SELECT string_agg(datname, ' ') FROM pg_database", "postgres").split()
+
+
+def test_a_restore_whose_files_do_not_fit_the_database_leaves_nothing(servers, original, tmp_path, monkeypatch):
+    save, *_ = original
+    _, folder = save()
+    monkeypatch.setattr(recovery, "verify", lambda *_: (2, ["checkpoint x"]))
+    count = servers[1].sql("SELECT count(*) FROM pg_database", "postgres")
+    with pytest.raises(RecoveryError, match="not as the database records"):
+        put_back(servers[1], folder, tmp_path)
+    assert servers[1].sql("SELECT count(*) FROM pg_database", "postgres") == count and not (tmp_path / "platform/restored").exists()
 
 
 def test_an_incomplete_platform_gives_no_backup(original, tmp_path):

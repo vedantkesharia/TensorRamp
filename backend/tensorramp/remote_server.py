@@ -8,7 +8,6 @@ Three listeners, on loopback unless --private-network is given:
 import argparse
 import asyncio
 import ipaddress
-import shutil
 import signal
 import tempfile
 import threading
@@ -286,14 +285,15 @@ def create_remote_app(database_url, store, authority, *, lease_seconds=30,
     @app.put(base + "result")
     async def result_bundle(dispatch_id: UUID, request: Request, owner_id: UUID, reservation_id: UUID, launch_id: UUID,
                             attempt_id: UUID, checkpoint_id: UUID, epoch: int = Query(..., ge=1),
-                            fencing_token: int = Query(..., ge=1), caller: Caller = Depends()):
+                            fencing_token: int = Query(..., ge=1), parent_id: Optional[UUID] = Query(None),
+                            caller: Caller = Depends()):
         names = Authority(owner_id=owner_id, epoch=epoch, reservation_id=reservation_id, launch_id=launch_id,
                           attempt_id=attempt_id, fencing_token=fencing_token)
         size = declared_size(request)
-        await run_in_threadpool(perform, caller, remote_dispatch.check_result, dispatch_id, names)
-        directory = Path(tempfile.mkdtemp(prefix=".result-", dir=transfer.stage_root(app.state.checkpoint_store)))
-        try:
-            archive, _ = await receive_archive(request, directory, size)
+        agent_id = await run_in_threadpool(perform, caller, remote_dispatch.check_result, dispatch_id, names)
+        root, outside = transfer.stage_root(app.state.checkpoint_store), app.state.outside
+        with app.state.transfers.admitted(agent_id, root, size, attempt_id):
+            directory = Path(tempfile.mkdtemp(prefix=".result-", dir=root))
 
             def publish():
                 try:
@@ -301,13 +301,12 @@ def create_remote_app(database_url, store, authority, *, lease_seconds=30,
                 except ValueError:
                     raise HTTPException(422, "Invalid result archive")
                 return perform(caller, remote_dispatch.publish_bundle, dispatch_id, names, str(checkpoint_id),
-                               directory / "bundle")
-            return {"result_id": await run_in_threadpool(publish)}
-        finally:
-            for path in (directory / "bundle", *(directory / "bundle").rglob("*")):
-                if path.is_dir():
-                    path.chmod(0o700)
-            shutil.rmtree(directory)
+                               str(parent_id) if parent_id else None, directory / "bundle", app.state.checkpoint_store)
+            try:
+                archive, _ = await receive_archive(request, directory, size, outside)
+                return {"result_id": await outside(publish)}
+            finally:
+                await outside(transfer.remove_work, directory)
 
     return _guarded(app)
 

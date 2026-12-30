@@ -280,19 +280,25 @@ class Platform:
         path = self.home / "worker.json"
         return json.loads(path.read_text()) if path.exists() else None
 
+    def mlflow_password(self):
+        path = self.home / "mlflow-password"
+        if not path.exists():
+            private(path, secrets.token_urlsafe(32))
+        return path
+
     def start_mlflow(self):
         home = ROOT / ".local/mlflow-venv"
         if not (home / "bin/python").exists():
             return "not installed, results wait in the database"
         self.tracking.mkdir(parents=True, exist_ok=True)
-        environment = self.environment(PATH=f"{home}/bin:/usr/bin:/bin", PYTHONPATH="", MLFLOW_DISABLE_TELEMETRY="true")
+        environment = self.environment(PATH=f"{home}/bin:/usr/bin:/bin", PYTHONPATH="", MLFLOW_DISABLE_TELEMETRY="true", TENSORRAMP_MLFLOW_PASSWORD_FILE=str(self.mlflow_password()))
         return self.launch("mlflow", [home / "bin/python", "-m", "mlflow", "server", "--host", "127.0.0.1", "--port", self.config["mlflow"], "--workers", 1, "--gunicorn-opts", "-c " + shlex.quote(str(ROOT / "backend/tensorramp/mlflow_guard.py")), "--backend-store-uri",
                                       f"sqlite:///{self.tracking}/mlflow.db", "--default-artifact-root", self.tracking / "artifacts", "--no-serve-artifacts"],
                            environment, check=lambda: answers(self.url("mlflow", "/health")), port=self.config["mlflow"], cwd=self.tracking, seconds=90)
 
     def start_publisher(self):
         return self.launch("publisher", [sys.executable, "-m", "tensorramp.tracking_cli", "watch"],
-                           self.environment(TENSORRAMP_DATABASE_URL=self.role_url("tracking"), TENSORRAMP_MLFLOW_TRACKING_URI=self.url("mlflow")), check=lambda: True)
+                           self.environment(TENSORRAMP_DATABASE_URL=self.role_url("tracking"), TENSORRAMP_MLFLOW_TRACKING_URI=self.url("mlflow"), TENSORRAMP_MLFLOW_PASSWORD_FILE=str(self.mlflow_password())), check=lambda: True)
 
     def start_api(self):
         roles = {f"TENSORRAMP_CONSOLE_{name}_DATABASE_URL": self.role_url(f"console_{name.lower()}") for name in ("READ", "AUTH", "CHANGES")}
@@ -433,6 +439,12 @@ def say(name, text):
     print(f"  {name:<14}{text}", flush=True)
 
 
+def refuse_unfinished(platform):
+    import platform_recovery
+    if platform_recovery.unfinished(platform.home, platform.owner_url()):
+        raise Problem("A restore into this platform did not finish. Repeat the restore command; nothing is started before it is complete.")
+
+
 def setup(platform, options):
     """Every step looks first and changes only what is missing."""
     print(f"Setting up the platform ({platform.name})")
@@ -456,6 +468,7 @@ def setup(platform, options):
     if missing:
         raise Problem("Images are missing, and this command downloads nothing. Run first: " + "; ".join(f"docker pull {name}" for name in missing))
     platform.start_database()
+    refuse_unfinished(platform)
     database = platform.config["database"]
     if platform.psql(f"SELECT 1 FROM pg_database WHERE datname = '{database}'") != "1":
         platform.psql(f"CREATE DATABASE {database} OWNER {OWNER}")
@@ -513,6 +526,7 @@ def setup_monitoring(platform, database):
 def start(platform, options):
     print(f"Starting the platform ({platform.name})")
     platform.start_database()
+    refuse_unfinished(platform)
     say("database", "running")
     current, head = platform.revision()
     if current != head:
@@ -780,6 +794,17 @@ def passphrase(options, again):
     return value
 
 
+BACKUP_KEY = ROOT / ".local/backup-key"  # never inside a backup: who can change a backup must not be able to prove it
+
+
+def backup_key(options=None):
+    path = getattr(options, "key", None) or BACKUP_KEY
+    if path is BACKUP_KEY and options is None and not path.exists():
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private(path, secrets.token_hex(32) + "\n")
+    return path.read_text().strip().encode() if path.exists() else None
+
+
 def backup(platform, options):
     import platform_recovery as recovery
     platform.start_database()
@@ -798,7 +823,7 @@ def backup(platform, options):
     word = None if options.without_secrets else passphrase(options, True)
     manifest = recovery.back_up(url=platform.owner_url(), container=CONTAINER, owner=OWNER, target=target, root=ROOT, tracking=platform.tracking, environment=platform.name,
                                 settings=[platform.home / name for name in ("worker.json", "https.json", "remote-workers.json")], secret_files=sorted(files.items()), passphrase=word,
-                                evidence=not options.without_evidence, mlflow_version=mlflow_version())
+                                evidence=not options.without_evidence, mlflow_version=mlflow_version(), key=backup_key())
     say("backup", str(target.relative_to(ROOT) if ROOT in target.parents else target))
     say("content", f"{sum(rows for rows, _ in manifest['database']['tables'].values())} rows, {len(manifest['files'])} files, {sum(size for size, _ in manifest['files'].values()) / 1e6:.1f} MB, {manifest['seconds']} s")
     if manifest["left_out"]:
@@ -810,6 +835,7 @@ def backup(platform, options):
 
 def check_backup(platform, options):
     import platform_recovery as recovery
+    recovery.prove(options.backup.resolve(), expected=options.manifest, key=backup_key(options), unproven=options.accept_unproven)
     manifest = recovery.check(options.backup.resolve(), options.manifest)
     say("backup", f"of {manifest['environment']}, {manifest['created_at']}, revision {manifest['database']['revision']}")
     say("files", f"{len(manifest['files'])} are complete and unchanged")
@@ -821,6 +847,7 @@ def restore(platform, options):
     from alembic.config import Config
     from alembic.script import ScriptDirectory
     source = options.backup.resolve()
+    recovery.prove(source, expected=options.manifest, key=backup_key(options), unproven=options.accept_unproven)
     manifest = recovery.check(source, options.manifest)
     platform.start_database()
     original = manifest["environment"]
@@ -830,7 +857,8 @@ def restore(platform, options):
     config.set_main_option("script_location", str(ROOT / "migrations"))
     scripts = ScriptDirectory.from_config(config)
     found = recovery.restore(source, url=platform.owner_url(), container=CONTAINER, owner=OWNER, home=platform.home, tracking=platform.tracking, head=scripts.get_current_head(),
-                             known_revisions={script.revision for script in scripts.walk_revisions()}, mlflow_version=mlflow_version(), keep_workers=options.keep_remote_workers, expected=options.manifest)
+                             known_revisions={script.revision for script in scripts.walk_revisions()}, mlflow_version=mlflow_version(), keep_workers=options.keep_remote_workers, expected=options.manifest,
+                             key=backup_key(options), unproven=options.accept_unproven)
     say("backup", f"of {found['from_environment']}, {found['backup_of']}")
     say("database", f"{platform.config['database']}, every table as in the backup")
     if found["migrate"]:
@@ -867,6 +895,7 @@ def restore(platform, options):
 
 def restore_secrets(platform, options):
     import platform_recovery as recovery
+    recovery.prove(options.backup.resolve(), expected=options.manifest, key=backup_key(options), unproven=options.accept_unproven)
     recovery.check(options.backup.resolve(), options.manifest)
     if options.to.exists():
         raise Problem("The folder exists already")
@@ -943,6 +972,8 @@ def main(argv=None):
     for command in (back, unlock, commands.add_parser("check-backup")):
         command.add_argument("backup", type=Path)
         command.add_argument("--manifest", help="the SHA-256 that was printed with the backup")
+        command.add_argument("--key", type=Path, help="the backup key of the platform that made it, if that was another machine")
+        command.add_argument("--accept-unproven", action="store_true", help="a backup from before backups were signed; only if you know where it was")
     for command in (save, unlock):
         command.add_argument("--passphrase-stdin", action="store_true")
     for name in ("create-administrator", "reset-password"):

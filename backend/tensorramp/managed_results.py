@@ -2,7 +2,7 @@
 from pathlib import Path
 from uuid import UUID, uuid5
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from tensorramp.domain import Manifest
@@ -13,8 +13,8 @@ from tensorramp_ml.llm_contract import validate_llm_bundle, validate_llm_manifes
 from tensorramp_ml.spec import digest, validate_manifest
 
 from . import oplog
-from .checkpoints import latest_for_recovery
-from .models import ExecutionAttempt, Job, ManagedResult
+from .checkpoints import latest_for_recovery, publish
+from .models import ExecutionAttempt, Job, LatestCheckpoint, ManagedCheckpoint, ManagedResult
 
 
 def _authority(session, job, worker_id, token, checkpoint_id, final_step, *, require_physical_cpu=False):
@@ -130,6 +130,40 @@ def publish_final_result(session: Session, *, job_id: str, worker_id: str, token
         "validation": metrics.model_dump(mode="json"),
     }
     return _finish(session, job, attempt, checkpoint, existing, metadata, "cpu")
+
+
+def publish_llm_completion(session: Session, *, job_id: str, worker_id: str, token: int, checkpoint_id: str,
+                           parent_id, bundle: Path, store: Path):
+    """Publish the last checkpoint out of a finished bundle together with its result: both or neither.
+
+    A program that has its last step behind it cannot be resumed there. A last checkpoint without its result would
+    therefore end the job for good; without it, the next attempt repeats the part after the checkpoint before.
+    """
+    job_id, worker_id, checkpoint_id = _arguments(job_id, worker_id, token, checkpoint_id)
+    parent_id = str(UUID(parent_id)) if parent_id is not None else None
+    bundle = Path(bundle)
+    # Before anything of it is copied into the store.
+    bundle_manifest, bundle_result = validate_llm_bundle(bundle)
+    if bundle_result.status != "completed":
+        raise ValueError("Completed LLM result required")
+    latest = session.get(LatestCheckpoint, job_id, populate_existing=True)
+    if latest is None or latest.checkpoint_id != checkpoint_id:
+        job = session.get(Job, job_id)
+        if job is None:
+            raise ValueError("Unknown job")
+        if Manifest.model_validate(job.specification) != bundle_manifest:
+            raise ValueError("LLM result does not match the job manifest")
+        final_step = job.specification["training_config"]["steps"]
+        publish(session, job_id=job_id, worker_id=worker_id, token=token, checkpoint_id=checkpoint_id, parent_id=parent_id,
+                source=bundle / "checkpoints" / f"step-{final_step:06d}", store=store)
+        # The database's own check of the checkpoint wants a running job. It runs here, under the locks of this transaction,
+        # because the job ends below. The check of the result repeats lease and token at commit.
+        session.execute(text("SET CONSTRAINTS checkpoint_commit_lease_guard IMMEDIATE"))
+        session.execute(text("SET CONSTRAINTS checkpoint_commit_lease_guard DEFERRED"))
+    elif session.get(ManagedCheckpoint, checkpoint_id).parent_id != parent_id:
+        raise ValueError("Conflicting checkpoint publication")
+    return publish_final_llm_result(session, job_id=job_id, worker_id=worker_id, token=token,
+                                    checkpoint_id=checkpoint_id, bundle=bundle)
 
 
 def publish_final_llm_result(session: Session, *, job_id: str, worker_id: str, token: int,

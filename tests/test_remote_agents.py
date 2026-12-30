@@ -233,6 +233,28 @@ def test_managed_lora_recovers_from_one_agent_on_another_and_matches_the_referen
     assert "PRIVATE KEY" not in logs and private[0] not in logs and private[2] not in logs and URL not in logs
 
 
+def test_a_container_lost_after_its_last_step_does_not_end_the_job(site, client):
+    """The gap between last checkpoint and result: the training program cannot start at its last step, so none may be saved alone."""
+    site = site()
+    worker = site.member(LLM_IMAGE)
+    site.start_agent(worker, pause=1.9)
+    job = site.submit(client, _resource_manifest(LLM_IMAGE), worker, resourced=True)
+    staging = site.root / ("staging-" + worker.agent_id)
+    # The agent pauses after each saved step, so the container is still there when the last step is on disk.
+    site.wait(lambda: site.running(job) and list(staging.rglob("checkpoints/step-000003")), "last step on disk")
+    assert docker("kill", site.running(job).container_id).returncode == 0
+    site.wait(lambda: site.job(job).state in ("succeeded", "failed"), "end of the job", 90)
+    assert site.job(job).state == "succeeded"
+    assert [(a.state, a.fencing_token) for a in site.attempts(job)] == [("failed", 1), ("succeeded", 2)]
+    with Session(site.engine) as session:
+        steps = session.execute(select(ManagedCheckpoint.step, ManagedCheckpoint.fencing_token).where(
+            ManagedCheckpoint.job_id == job).order_by(ManagedCheckpoint.step)).all()
+        result = session.scalar(select(ManagedResult).where(ManagedResult.job_id == job))
+        assert session.get(LatestCheckpoint, job).checkpoint_id == result.checkpoint_id
+    assert [tuple(row) for row in steps] == [(2, 1), (3, 2)] and result.fencing_token == 2
+    site.wait(lambda: all(r.state == "released" for r in site.reservations(job)), "final reclamation")
+
+
 def test_agent_crash_restart_and_control_plane_restart(site, client):
     site = site(lease_seconds=15)  # longer than a server start, also on a busy machine
     worker = site.member(CPU_IMAGE)

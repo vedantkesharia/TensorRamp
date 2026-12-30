@@ -1,6 +1,6 @@
 # 0043: The gap between last checkpoint and result stays a known limit
 
-Status: **accepted by the owner on 2026-12-29** (local time).
+Status: **accepted by the owner on 2026-12-29** (local time). *Replaced on 2026-12-30 by [0044](0044-corrections-after-the-codex-review.md): the review is over and the gap is closed.*
 
 ## Situation
 

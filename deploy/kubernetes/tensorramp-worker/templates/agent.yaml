@@ -1,6 +1,19 @@
 {{- $node := required "node is required: one release per node" .Values.node }}
 {{- $name := printf "agent-%s" .Release.Name }}
 {{- $server := printf "https://worker-server.%s.svc" .Values.controlNamespace }}
+# One account for each agent, so that the rules can tell agents apart. It stays after an uninstall: the ending agent still needs it to
+# prove the end of its pods.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: {{ $name }}, namespace: {{ .Values.namespace }}, annotations: {helm.sh/resource-policy: keep}}
+automountServiceAccountToken: false  # only the agent's own pod asks for it
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: {{ $name }}, namespace: {{ .Values.namespace }}, annotations: {helm.sh/resource-policy: keep}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: tensorramp-agent}
+subjects: [{kind: ServiceAccount, name: {{ $name }}, namespace: {{ .Values.namespace }}}]
+---
 apiVersion: apps/v1
 kind: StatefulSet  # at most one pod: two processes with one identity would fight over the same workloads
 metadata:
@@ -18,7 +31,7 @@ spec:
   template:
     metadata: {labels: *labels}
     spec:
-      serviceAccountName: tensorramp-agent
+      serviceAccountName: {{ $name }}
       automountServiceAccountToken: true  # creates and removes training pods in this namespace; nothing else
       enableServiceLinks: false
       terminationGracePeriodSeconds: 60  # stop the workload, prove its end, report it
@@ -79,6 +92,7 @@ spec:
             - --staging=/staging/agent
             - --server={{ $server }}:9443
             - --node=$(NODE_NAME)
+            - --pod=$(POD_NAME)
             - --volume-root=/staging
             - --volume-claim=staging-{{ $name }}-0
             - --image-id={{ required "training.imageId is required" .Values.training.imageId }}
@@ -94,6 +108,7 @@ spec:
             {{- end }}
           env:
             - {name: NODE_NAME, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
             {{- if .Values.gpu.enabled }}
             - {name: NVIDIA_VISIBLE_DEVICES, value: all}  # to observe; training pods get theirs from the device plugin
             - {name: NVIDIA_DRIVER_CAPABILITIES, value: utility}

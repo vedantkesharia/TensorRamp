@@ -53,6 +53,9 @@ CASES = {
     "TensorRampOutboxGrowing": {"grow": f'tensorramp_outbox_events{{{E},kind="manual",state="pending"}}', "labels": {}},
     "TensorRampOutboxOld": level(f'tensorramp_outbox_oldest_undelivered_seconds{{{E},kind="manual"}}', 4000, 2, kind="manual"),
     "TensorRampOutboxDead": level(f'tensorramp_outbox_events{{{E},kind="managed",state="dead"}}', 1, 0, kind="managed"),
+    "TensorRampBackupFailed": level(f"tensorramp_backup_last_failure_timestamp_seconds{{{E}}}", 900, 100) | {"beside": {f"tensorramp_backup_last_success_timestamp_seconds{{{E}}}": 500, f"tensorramp_backup_scheduled{{{E}}}": 1}},
+    "TensorRampBackupStale": level(f"tensorramp_backup_last_success_timestamp_seconds{{{E}}}", -100000, 0) | {"beside": {f"tensorramp_backup_scheduled{{{E}}}": 1}},
+    "TensorRampBackupMissing": level(f"tensorramp_backup_scheduled{{{E}}}", 1, 0),
     "TensorRampWorkerServerDown": level(f'up{{job="worker-server",{E}}}', 0, 1, job="worker-server"),
     "TensorRampRemoteAgentSilent": level(f'tensorramp_worker_server_agents{{{E},status="silent"}}', 1, 0, status="silent") | {"beside": {f"tensorramp_worker_server_reservations{{{E}}}": 1}},
     "TensorRampGpuQuarantined": level(f'tensorramp_worker_server_gpu_quarantine_seconds{{{E},device="d",source="nvidia-smi"}}', 9, 0, device="d"),
@@ -60,6 +63,8 @@ CASES = {
 }
 # The same conditions where the alert must stay silent.
 SILENT = {
+    "TensorRampBackupStale": {f"tensorramp_backup_last_success_timestamp_seconds{{{E}}}": -100000, f"tensorramp_backup_scheduled{{{E}}}": 0},
+    "TensorRampBackupFailed": {f"tensorramp_backup_last_failure_timestamp_seconds{{{E}}}": 500, f"tensorramp_backup_last_success_timestamp_seconds{{{E}}}": 900},
     "TensorRampPhysicalCapacityStuck": {f'tensorramp_reservations{{{E},class="simulated",occupancy="quarantined"}}': 1},
     "TensorRampGpuQuarantined": {f'tensorramp_worker_server_gpu_quarantine_seconds{{{E},device="d",source="simulated"}}': 99},
     "TensorRampGpuUnusable": {f'tensorramp_worker_server_gpu_status{{{E},device="d",source="simulated",status="missing"}}': 1},

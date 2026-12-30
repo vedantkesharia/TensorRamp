@@ -33,7 +33,7 @@ On an empty Linux machine follow `LINUX_INSTALLATION.md`.
 |---|---|---|
 | Console | 3100, its API 8010 | PostgreSQL |
 | PostgreSQL | 55439 | Docker volume `tensorramp-postgres-data` |
-| MLflow and publisher | 5105 | `.local/mlflow` |
+| MLflow and publisher | 5105; user `tensorramp`, password in `.local/platform/development/mlflow-password` | `.local/mlflow` |
 | Scheduler and worker | no port | `.local/platform/development/{store,staging,worker-logs}` |
 | Prometheus, Grafana, exporter | 9090, 3000 | Docker volumes |
 

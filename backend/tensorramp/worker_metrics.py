@@ -76,6 +76,8 @@ requests = Counter(P + "requests_total", "Finished requests by result.", "result
 request_seconds = Histogram(P + "request_seconds", "Server time per request.", "operation", OPERATIONS)
 transfer_bytes = Counter(P + "transfer_bytes_total", "Checkpoint and result archive bytes.", "direction",
                          ("upload", "download"))
+transfers_refused = Counter(P + "transfers_refused_total", "Transfers that had to wait, by the limit they met.", "outcome",
+                            ("transfers", "worker_storage", "storage"))
 acknowledgement_seconds = Histogram(P + "acknowledgement_seconds", "Dispatch creation until acknowledgement.")
 readiness_seconds = Histogram(P + "readiness_seconds", "Dispatch creation until the workload is ready.", "resource", ("cpu", "gpu"))
 initialization_seconds = Histogram(P + "initialization_seconds", "Model and data preparation, measured by the workload.", "resource", ("cpu", "gpu"))

@@ -1,0 +1,72 @@
+# 0044: Corrections after the Codex review
+
+Status: **accepted 2026-12-30 (UTC). The owner accepted trusted administrators of worker machines for this release.** Replaces the first and last point of decision 0043.
+
+## Last checkpoint and result
+
+The broker holds back the **last** checkpoint of a LoRA job and publishes it in one transaction with the result. A container lost before that resumes from the checkpoint before. No migration; no rule of the database, of checkpoints or of leases is weaker; no file named by the Kaggle evidence is changed.
+
+- An exact repetition changes nothing, a different one is refused.
+- A job with a single checkpoint starts again from zero.
+- A job that is **already** stuck at its last step stays stuck. Submit it again.
+- Update the control plane before the agents: an old server does not know the new request.
+
+**Why no rule was weakened.** Migrations are unchanged. The rule for checkpoints (migration 0005) normally runs at commit and wants a *running* job. Here the job ends in the same transaction, so that rule is run right after the checkpoint is written, under row locks that last until the commit. What it asks for is asked again at commit by the rule for results (0007):
+
+| Checked | Checkpoint rule, now inside the transaction | Result rule, at commit |
+|---|---|---|
+| Fencing token of job and attempt | Yes | Yes |
+| Worker of the attempt | Yes | Yes |
+| Lease still valid by the database clock | Yes | Yes, with the end of the lease noted when the result was written |
+| State of job and attempt | Both `running` | Both `succeeded` |
+| Checkpoint is the latest of this job | It is this one | Yes |
+
+And the rule that a managed job may only succeed with a result (0008) is untouched. `test_last_checkpoint_and_result_become_valid_together` lets a lease run out between the last check and the commit: the database refuses both.
+
+**This differs from the database migration that Codex is said to have proposed.** The two can only be compared once the original report is there.
+
+## Backups
+
+- Whoever can write to the backup folder must not be able to make a backup that is restored. So each backup carries an HMAC. Its key lies elsewhere: `.local/backup-key`, or the secret `tensorramp-backup-key`.
+- **The key is part of what must be kept.** Without it: the written-down manifest hash, or `--accept-unproven` as a deliberate choice.
+- A restore becomes visible only when it is complete. Until then the services stay stopped, and the same command repeats it.
+
+## Workers: what we trust
+
+| Who | Trusted? | What holds them |
+|---|---|---|
+| Person with an account | No | Session, role, tenant, approved images and targets |
+| Training code | No | Container without network, token, secrets or foreign files |
+| Agent, stolen certificate or credential | Not for others' work | Lease, fencing token, own jobs only; in Kubernetes own account, own volume, own pods |
+| **Administrator of a worker machine** | **Yes** | Nothing technical: see below |
+
+**Mutual TLS proves who speaks, not that it is true.** Whoever controls a worker machine can report an end that did not happen, false measurements, or a false result in the right form for a job of that worker. The database checks form, order, authority and hashes, not the truth.
+
+| Situation | In this release |
+|---|---|
+| An untrusted user of a tenant | Guaranteed: cannot leave the tenant, choose an image or reach a worker |
+| An enrolled worker on a trusted machine, also when its certificate and credential are stolen | Guaranteed: acts only for its own jobs, under a valid lease; nothing of another worker or tenant |
+| **A worker machine whose administrator is hostile or whose system was taken over** | **Outside the guarantees.** It can falsify the results and measurements of its own jobs, read their data, and report an end that did not happen. It still cannot act for other workers |
+
+Protection against the last case would need a new design: a witness outside the machine, attested hardware, or each job computed twice. **Not built, not claimed.** Consequence: add only machines whose administrators you trust.
+
+**In Kubernetes** the kubelet reports the end of a pod, not the agent, but the agent passes it on. The control plane could read the pod itself. It would then need access to the cluster of the workers, which it deliberately does not have. **Not built: the owner accepted this trust on 2026-12-30.** Fencing, authorization, quarantine and isolation stay as they are.
+
+## A pod that is given up while it starts
+
+Found on 2026-12-30 in the local cluster, older than these corrections. Kubernetes reports a pod that is deleted before its container exists as `ContainerStatusUnknown`, exactly like a container that a node lost. That is no proof, so the capacity stayed held for good. On a healthy node it happened in 10 of 10 tries within about 0.1 s after the pod was assigned, and in 0 of 10 after 0.3 s or more.
+
+**The proof rule stays.** Instead the agent does not delete such a pod yet. It lets the node start the container, which waits and gets no job, and ends it then: that end is a real proof. A container that a node cannot start within 60 s is given up as before, and its capacity stays held.
+
+## Image
+
+The agent compares the approved image ID with the one its own pod got under this name on the same node, before it creates a pod, and with the pod's own once it runs, before any data is passed. **Left:** if the name is moved in between, the other image starts, without data or network, and is then ended.
+
+## MLflow
+
+- **Login:** MLflow's own needs a package that is not installed, so our guard in front of it checks one password (user `tensorramp`). Each environment has its own file `mlflow-password`; in the chart it is the secret `tensorramp-mlflow`. Only `/health` answers without it. A program of the same user can read the file: this is a lock against other accounts and containers, not against the owner's own programs.
+- **MLflow's file routes are closed.** The documents said that MLflow "serves no files". That was wrong: even with `--no-serve-artifacts` it reads and writes files as its own user, in a place that whoever creates an experiment chooses. Shown by a test. The guard now lets pass only looking at experiments and runs, and what the publisher writes.
+- MLflow started by hand without `TENSORRAMP_MLFLOW_PASSWORD_FILE` has no login, as before. The scripts in `deploy/aws` start it so.
+
+- **At least once, not exactly once.** A run carries the ID of its event and is looked up before it is created. A lock in PostgreSQL lets only one publisher work at a time. Two runs are still possible if an answer is lost while MLflow is still creating the run, because MLflow has no rule that an event ID occurs once. The publisher then reports `tracking-duplicate-event-runs` and stops for that event instead of choosing one.
+- PostgreSQL stays the truth. An event that failed too often is `dead`, raises an alert and waits for a person.

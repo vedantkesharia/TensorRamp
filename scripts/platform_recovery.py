@@ -12,6 +12,7 @@ Guide: docs/BACKUP_AND_RECOVERY.md
 """
 import base64
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -117,6 +118,25 @@ def unseal(sealed, passphrase):
     return {name: base64.b64decode(value) for name, value in json.loads(content).items()}
 
 
+def proof(key, folder):
+    """What only the holder of the key can make for this manifest, which in turn names the SHA-256 of every file."""
+    return hmac.new(key, b"tensorramp-backup-manifest-1\n" + (folder / "manifest.json").read_bytes(), hashlib.sha256).hexdigest()
+
+
+def prove(folder, *, expected=None, key=None, unproven=False):
+    """Refuse a backup nobody vouches for: a manifest inside a backup cannot show that the whole was not replaced."""
+    path = folder / "manifest.proof"
+    if expected:
+        return  # check() compares it
+    if not (folder / "manifest.json").is_file():
+        raise RecoveryError("There is no manifest; this is not a complete backup")
+    if key and path.is_file() and not path.is_symlink():
+        if not hmac.compare_digest(path.read_text().strip(), proof(key, folder)):
+            raise RecoveryError("This backup was not made with this key, or it was changed. Nothing was restored")
+    elif not unproven:
+        raise RecoveryError("Nothing proves where this backup comes from. Give the hash printed with it (--manifest), or the key of the platform that made it (--key)")
+
+
 def _relative(name):
     path = PurePosixPath(name)
     if path.is_absolute() or not path.parts or any(part in ("..", ".") for part in path.parts) or "\\" in name or "\0" in name:
@@ -138,7 +158,7 @@ def restore_secrets(folder, passphrase, target):
 
 # Backup ---------------------------------------------------------------------------------------------------------------
 
-def back_up(*, url, container, owner, target, root, tracking, settings=(), secret_files=(), passphrase=None, evidence=True, environment="", mlflow_version=None):
+def back_up(*, url, container, owner, target, root, tracking, settings=(), secret_files=(), passphrase=None, evidence=True, environment="", mlflow_version=None, key=None):
     """Writes the folder `target`. It has another name until it is complete and was read back."""
     began = time.monotonic()
     if target.exists():
@@ -216,6 +236,9 @@ def back_up(*, url, container, owner, target, root, tracking, settings=(), secre
         listed = subprocess.run(["docker", "exec", "-i", container, "pg_restore", "--list"], stdin=open(work / "database.dump", "rb"), capture_output=True, timeout=600)
         if listed.returncode:
             raise RecoveryError("The database copy cannot be read back")
+        if key:
+            (work / "manifest.proof").write_text(proof(key, work) + "\n")
+            (work / "manifest.proof").chmod(0o600)
         check(work)
         work.rename(target)
     except BaseException:
@@ -241,7 +264,7 @@ def check(folder, expected=None):
         if item.is_file():
             found.add(item.relative_to(folder).as_posix())
     listed = {_relative(name).as_posix(): value for name, value in manifest["files"].items()}
-    if found - {"manifest.json"} != set(listed):
+    if found - {"manifest.json", "manifest.proof"} != set(listed):
         raise RecoveryError("Files are missing from the backup or were added to it")
     for name, (size, sha256) in listed.items():
         if (folder / name).stat().st_size != size or digest(folder / name) != sha256:
@@ -250,6 +273,26 @@ def check(folder, expected=None):
 
 
 # Restore --------------------------------------------------------------------------------------------------------------
+
+MARK = ".restoring"  # in the folder of the platform from the first restored file until the database has its name
+
+
+def unfinished(home, url):
+    """Whether a restore into this platform began and did not end. Its database gets its real name last, so without it nothing is ready."""
+    from sqlalchemy.engine import make_url
+    if not (home / MARK).exists():
+        return False
+    server = create_engine(make_url(url).set(database="postgres"))
+    with server.connect() as connection:
+        present = connection.scalar(text("SELECT 1 FROM pg_database WHERE datname = :name"), {"name": make_url(url).database})
+    server.dispose()
+    return not present
+
+
+def _clear(folder):
+    for path in folder.iterdir():
+        shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+
 
 def _moved(uri, stores, evidence, home):
     """The new address of a file, or the old one if the backup left the file out."""
@@ -284,16 +327,21 @@ def _rewrite(connection, manifest, stores, home, keep_workers):
     return counts
 
 
-def restore(folder, *, url, container, owner, home, tracking, head, known_revisions, mlflow_version=None, keep_workers=False, expected=None):
+def restore(folder, *, url, container, owner, home, tracking, head, known_revisions, mlflow_version=None, keep_workers=False, expected=None, key=None, unproven=False):
     """Into an environment that has no tables and no files yet. Returns what a person must know afterwards."""
     from sqlalchemy.engine import make_url
     began = time.monotonic()
+    prove(folder, expected=expected, key=key, unproven=unproven)
     manifest = check(folder, expected)
     checked = time.monotonic()
     if manifest["database"]["revision"] not in known_revisions:
         raise RecoveryError("The backup was made by a newer version. Restore it with that version")
     if manifest["mlflow"] and mlflow_version and manifest["mlflow"]["version"] != mlflow_version:
         raise RecoveryError(f"The backup needs MLflow {manifest['mlflow']['version']}, installed is {mlflow_version}")
+    if unfinished(home, url):  # everything in both folders came from that attempt; they were empty before it
+        for path in (tracking, home):
+            if path.exists():
+                _clear(path)
     for path in (home, tracking):
         if path.exists() and any(item.is_file() for item in path.rglob("*")):
             raise RecoveryError(f"{path.name} already holds files. A restore needs an empty environment")
@@ -302,17 +350,20 @@ def restore(folder, *, url, container, owner, home, tracking, head, known_revisi
         raise RecoveryError("Unexpected database name")
     server = create_engine(make_url(url).set(database="postgres"), isolation_level="AUTOCOMMIT")
     created, made = False, [path for path in (home, tracking) if not path.exists()]
-    engine = create_engine(url)
+    waiting = database + "_restoring"  # no service knows this name, so nothing can open an incomplete platform
+    engine = create_engine(make_url(url).set(database=waiting))
     try:
         with server.connect() as connection:
             if int(connection.scalar(text("SHOW server_version_num"))) // 10000 < int(manifest["database"]["server"]) // 10000:
                 raise RecoveryError("The database server is older than the one of the backup")
             if connection.scalar(text("SELECT 1 FROM pg_database WHERE datname = :name"), {"name": database}):
                 raise RecoveryError(f"The database {database} exists already. A restore never writes into an existing one")
-            connection.exec_driver_sql(f'CREATE DATABASE "{database}" OWNER "{owner}"')
+            connection.exec_driver_sql(f'DROP DATABASE IF EXISTS "{waiting}"')  # of an attempt that was killed
+            connection.exec_driver_sql(f'CREATE DATABASE "{waiting}" OWNER "{owner}"')
             created = True
+            connection.exec_driver_sql(f'REVOKE CONNECT ON DATABASE "{waiting}" FROM PUBLIC')
         with open(folder / "database.dump", "rb") as stream:
-            done = subprocess.run(["docker", "exec", "-i", container, "pg_restore", "-U", owner, "-d", database, "--no-owner", "--no-privileges", "--exit-on-error", "--single-transaction"],
+            done = subprocess.run(["docker", "exec", "-i", container, "pg_restore", "-U", owner, "-d", waiting, "--no-owner", "--no-privileges", "--exit-on-error", "--single-transaction"],
                                   stdin=stream, capture_output=True, timeout=3600)
         if done.returncode:
             raise RecoveryError("pg_restore failed: " + done.stderr.decode(errors="replace").strip()[-300:])
@@ -324,6 +375,7 @@ def restore(folder, *, url, container, owner, home, tracking, head, known_revisi
         in_database = time.monotonic()
 
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (home / MARK).touch(mode=0o600)
         home, tracking = home.resolve(), tracking.resolve()
         own = [store for store in manifest["stores"] if Path(store["root"]).name == "store" and Path(store["root"]).parent.name == manifest["environment"]]
         stores = {Path(store["root"]): home / ("store" if store in own[:1] else f"store-{number + 1}") for number, store in enumerate(manifest["stores"])}
@@ -352,14 +404,26 @@ def restore(folder, *, url, container, owner, home, tracking, head, known_revisi
         with engine.connect() as connection:
             held = connection.execute(text("SELECT container_id FROM resource_reservations WHERE state <> 'released' AND container_id IS NOT NULL")).scalars().all()
             pools = connection.execute(text("SELECT daemon_id FROM local_cpu_pools WHERE agent_id IS NULL")).scalars().all()
+        engine.dispose()
+        compared, problems = verify(make_url(url).set(database=waiting))
+        if problems and not manifest["left_out"]:
+            raise RecoveryError("These registered files are not as the database records them: " + ", ".join(problems[:10]))
+        with server.connect() as connection:
+            connection.exec_driver_sql(f'ALTER DATABASE "{waiting}" RENAME TO "{database}"')
+            created = False
+        (home / MARK).unlink()
     except BaseException:
         engine.dispose()
         if created:  # by this very call, and never used by anything
             with server.connect() as connection:
-                connection.exec_driver_sql(f'DROP DATABASE "{database}"')
+                connection.exec_driver_sql(f'DROP DATABASE "{waiting}"')
         for path in made:
             if path.exists():
                 shutil.rmtree(path)
+        if home.exists() and (home / MARK).exists():  # the folder was there before, without files
+            _clear(home)
+            if tracking.exists():
+                _clear(tracking)
         raise
     finally:
         engine.dispose()

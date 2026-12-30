@@ -5,8 +5,10 @@ import re
 import shutil
 import stat
 import tempfile
+import threading
 import time
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 from uuid import UUID
@@ -34,7 +36,49 @@ MAX_RESULT_ENTRIES = 403  # three documents and up to 100 checkpoints
 _RESULT_FILE = re.compile(r"(?:manifest|selection|result)\.json|checkpoints/step-[0-9]{6}/"
                           r"(?:checkpoint\.json|state\.pt|adapter_model\.safetensors|adapter_config\.json)")
 
+MAX_TRANSFERS = 8  # at once, of all workers
+MAX_AGENT_TRANSFERS = 2
+MAX_AGENT_STAGED = 2 * MAX_BUNDLE  # what may wait in staging for one attempt, with the transfer that asks
+FREE_BYTES = 1024**3  # what transfers leave free on the disk of the store
+COPIES = 3  # the archive, its unpacked files and the snapshot exist at the same moment
+
 STAGED_NAME = re.compile(r"attempt-([0-9a-f-]{36})-fence-[0-9]+-checkpoint-[0-9a-f-]{36}")
+
+
+class Busy(Exception):
+    """No room for this transfer now. The worker asks again until its lease ends."""
+
+
+class Transfers:
+    """Bounds what transfers of checkpoints and results may use at once, in total and for each worker."""
+
+    def __init__(self):
+        self._lock, self._active = threading.Lock(), {}
+
+    @contextmanager
+    def admitted(self, agent_id, root, size, attempt_id=None):
+        size, key = MAX_TRANSFER_BYTES if size is None else size, object()
+        waiting = 0
+        for path in root.glob(f"attempt-{attempt_id}-*") if attempt_id else ():
+            try:
+                waiting += sum(item.stat().st_size for item in path.iterdir())
+            except FileNotFoundError:
+                continue  # published or discarded at this moment
+        with self._lock:
+            mine = [amount for owner, amount in self._active.values() if owner == agent_id]
+            if len(self._active) >= MAX_TRANSFERS or len(mine) >= MAX_AGENT_TRANSFERS:
+                raise Busy("transfers")
+            if waiting + sum(mine) + size > MAX_AGENT_STAGED:
+                raise Busy("worker_storage")
+            expected = COPIES * (size + sum(amount for _, amount in self._active.values()))
+            if shutil.disk_usage(root).free - expected < FREE_BYTES:
+                raise Busy("storage")
+            self._active[key] = agent_id, size
+        try:
+            yield
+        finally:
+            with self._lock:
+                del self._active[key]
 
 
 def _checkpoint_files(manifest):
@@ -423,6 +467,13 @@ def discard_staged(path):
         pass
 
 
+def remove_work(path):
+    """Remove a temporary folder of this module, also when its unpacked folders are read-only."""
+    for folder, _, _ in os.walk(path):
+        os.chmod(folder, 0o700)
+    shutil.rmtree(path)
+
+
 def sweep_staging(engine, store, *, stale_seconds=3600):
     """Remove what a crashed control plane left in staging. Copies of running attempts stay: their worker may retry."""
     removed = 0
@@ -439,8 +490,9 @@ def sweep_staging(engine, store, *, stale_seconds=3600):
                 if path.name.startswith(".upload-") and path.is_file() and not path.is_symlink():
                     path.unlink()
                     removed += 1
-                elif path.name.startswith(".worker-upload-") and path.is_dir() and not path.is_symlink():
-                    shutil.rmtree(path)
+                elif (path.name.startswith((".worker-upload-", ".result-", ".checkpoint-download-"))
+                      and path.is_dir() and not path.is_symlink()):
+                    remove_work(path)
                     removed += 1
         except FileNotFoundError:
             continue

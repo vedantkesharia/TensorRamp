@@ -6,12 +6,15 @@ import platform
 import queue
 import subprocess
 import threading
+import time
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from time import perf_counter
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from tensorramp.domain import Manifest
@@ -63,6 +66,7 @@ class LocalWorker:
         self.acknowledged_dispatch = acknowledged_dispatch
         self.worker_authorization = worker_authorization
         self._running = False
+        self.held_id = None  # the last checkpoint of an LLM job, published together with the result
         self.startup_timeout = None  # longer limit for the first message only
         self.initialization_seconds = None
 
@@ -85,6 +89,22 @@ class LocalWorker:
             self.process.stdin.close()
             self.process.stdout.close()
             self.stderr.close()
+
+    @staticmethod
+    def _repeated(operation):
+        """Run one transaction, and again after a short fault of the database: a deadlock, or a lost connection.
+
+        Only for operations that change nothing when they had already succeeded. Lease and token are checked each time, so a
+        repetition cannot bring back authority. Every other error is final.
+        """
+        for pause in (0.1, 0.4, None):
+            try:
+                return operation()
+            except DBAPIError as error:
+                if pause is None or not (error.connection_invalidated or getattr(error.orig, "sqlstate", None) in ("40P01", "40001")):
+                    raise
+                oplog.observed("control_plane_database_error", error_class=type(error.orig).__name__)
+                time.sleep(pause)
 
     # The control-plane operations of one attempt. A remote agent replaces them with authenticated requests.
     def _ready(self, restore_seconds):
@@ -120,8 +140,7 @@ class LocalWorker:
             if not renewed:
                 raise RuntimeError("Worker lease or dispatch authority lost")
 
-    def _publish(self, step, source):
-        checkpoint_id = str(uuid4())
+    def _publish(self, step, source, checkpoint_id):
         with Session(self.engine) as session, session.begin():
             publish(session, job_id=self.job_id, worker_id=self.worker_id, token=self.token,
                     checkpoint_id=checkpoint_id, parent_id=self.parent_id, source=source, store=self.store)
@@ -141,11 +160,11 @@ class LocalWorker:
     def _complete(self, event):
         with Session(self.engine) as session, session.begin():
             if self.workload_kind == "llm-fixture":
-                from .managed_results import publish_final_llm_result
-                return publish_final_llm_result(
+                from .managed_results import publish_llm_completion
+                return publish_llm_completion(
                     session, job_id=self.job_id, worker_id=self.worker_id,
-                    token=self.token, checkpoint_id=self.parent_id,
-                    bundle=self.staging / "llm-output",
+                    token=self.token, checkpoint_id=self.held_id, parent_id=self.parent_id,
+                    bundle=self.staging / "llm-output", store=self.store,
                 )
             return publish_final_result(
                 session, job_id=self.job_id, worker_id=self.worker_id, token=self.token,
@@ -159,7 +178,7 @@ class LocalWorker:
                 session.get(Job, self.job_id, with_for_update=True)
                 abort_attempt(session, self.job_id, self.token, "broker_failure", failed=True)
 
-    def run(self, *, on_checkpoint=None, stop_event=None):
+    def run(self, *, on_checkpoint=None, on_held=None, stop_event=None):
         if self._running:
             raise RuntimeError("Worker has already been run")
         self._running = True
@@ -237,7 +256,7 @@ class LocalWorker:
                         fields["initialization_seconds"] = initialization_seconds
                     self.emit("worker_ready", **fields)
                 elif kind == "heartbeat" and event == {"type": "heartbeat"}:
-                    self._renew()
+                    self._repeated(self._renew)
                 elif (kind == "checkpoint" and started and
                       set(event) == {"type", "step", "compute_cpu_seconds", "compute_wall_seconds",
                                      "checkpoint_save_seconds"}):
@@ -246,11 +265,18 @@ class LocalWorker:
                         raise ValueError("Invalid worker checkpoint progression")
                     metrics = {key: _duration(event[key]) for key in
                                ("compute_cpu_seconds", "compute_wall_seconds", "checkpoint_save_seconds")}
+                    if self.workload_kind == "llm-fixture" and step == self.manifest.training_config["steps"]:
+                        self.held_id, last_step, held = str(uuid4()), step, metrics
+                        if on_held:
+                            on_held()
+                        self.process.stdin.write(json.dumps({"type": "continue"}) + "\n")
+                        self.process.stdin.flush()
+                        continue
                     publication_start = perf_counter()
                     checkpoint_root = self.staging / (
                         "llm-output/checkpoints" if self.workload_kind == "llm-fixture" else "checkpoints"
                     )
-                    checkpoint_id = self._publish(step, checkpoint_root / f"step-{step:06d}")
+                    checkpoint_id = self._repeated(partial(self._publish, step, checkpoint_root / f"step-{step:06d}", str(uuid4())))
                     self.parent_id, last_step = checkpoint_id, step
                     self.emit("checkpoint_published", step=step, checkpoint_id=checkpoint_id,
                               publication_seconds=perf_counter() - publication_start, **metrics)
@@ -275,7 +301,12 @@ class LocalWorker:
                         raise ValueError("Worker did not publish its final checkpoint")
                     if self.process.wait(timeout=5) != 0:
                         raise RuntimeError("Worker exited unsuccessfully")
-                    result_id = self._complete(event)
+                    publication_start = perf_counter()
+                    result_id = self._repeated(partial(self._complete, event))
+                    if self.held_id is not None:
+                        self.parent_id = self.held_id
+                        self.emit("checkpoint_published", step=last_step, checkpoint_id=self.held_id,
+                                  publication_seconds=perf_counter() - publication_start, **held)
                     self.emit("worker_completed", step=event["step"], result_id=result_id)
                     return {**event, "result_id": result_id}
                 else:

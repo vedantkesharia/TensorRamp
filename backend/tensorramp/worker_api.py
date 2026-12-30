@@ -8,7 +8,9 @@ import ipaddress
 import os
 import shutil
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from contextvars import copy_context
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Optional
@@ -19,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 from starlette.responses import FileResponse, JSONResponse
 
@@ -32,6 +35,7 @@ from . import worker_checkpoint_transfer as checkpoint_transfer
 
 MAX_BODY_BYTES = 65536
 BODY_IDLE_SECONDS = 30
+TRANSFER_THREADS = 4
 PEER_CERTIFICATE = "tensorramp.peer_certificate"  # ASGI scope key, set by the TLS transport and by nothing else
 
 
@@ -134,21 +138,33 @@ def declared_size(request):
     return length
 
 
-async def receive_archive(request, directory, declared_length):
-    """Stream a bounded archive into a private temporary file. The caller deletes it; a partial one is deleted here."""
+async def receive_archive(request, directory, declared_length, run):
+    """Stream a bounded archive into a private temporary file. The caller deletes it; a partial one is deleted here.
+
+    `run` executes a function outside the event loop, because the disk may be slow.
+    """
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/zip":
         raise HTTPException(415, "Checkpoint uploads require application/zip")
     fd, filename = tempfile.mkstemp(prefix=".upload-", suffix=".zip", dir=directory)
-    path, size, complete = Path(filename), 0, False
+    path, size, complete, waiting = Path(filename), 0, False, bytearray()
     try:
         with os.fdopen(fd, "wb") as target:
             async for chunk in request.stream():
                 size += len(chunk)
                 if size > checkpoint_transfer.MAX_TRANSFER_BYTES:
                     raise HTTPException(413, "Checkpoint transfer exceeds size limit")
-                target.write(chunk)
-            target.flush()
-            os.fsync(target.fileno())
+                if declared_length is not None and size > declared_length:
+                    raise HTTPException(400, "Incomplete checkpoint request body")  # room was given for less
+                waiting += chunk
+                if len(waiting) >= 1024 * 1024:
+                    await run(target.write, bytes(waiting))
+                    waiting.clear()
+
+            def finish():
+                target.write(waiting)
+                target.flush()
+                os.fsync(target.fileno())
+            await run(finish)
         if declared_length is not None and size != declared_length:
             raise HTTPException(400, "Incomplete checkpoint request body")
         complete = True
@@ -167,12 +183,26 @@ def create_worker_app(database_url=None, checkpoint_store=None, *, remote=False,
         app.state.engine = create_engine(database_url or Settings.from_env().database_url,
                                          pool_pre_ping=True, hide_parameters=True,
                                          connect_args={"connect_timeout": 3})
+        app.state.threads = ThreadPoolExecutor(TRANSFER_THREADS, thread_name_prefix="transfer")
         yield
+        app.state.threads.shutdown(wait=True)
         app.state.engine.dispose()
 
     app = FastAPI(title="TensorRamp worker reporting", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(BoundedRequests, remote=remote)
+    # Archives are written, unpacked and checked here, not in the event loop and not in the threads that renew leases.
+    app.state.threads = None  # made when the server starts
+
+    async def outside(function, *arguments):
+        return await asyncio.get_running_loop().run_in_executor(app.state.threads, copy_context().run, function, *arguments)
+
+    app.state.transfers, app.state.outside = checkpoint_transfer.Transfers(), outside
+
+    @app.exception_handler(checkpoint_transfer.Busy)
+    async def busy(request, error):
+        worker_metrics.transfers_refused.add(str(error))
+        return JSONResponse({"detail": "No room for this transfer now"}, status_code=503, headers={"Retry-After": "1"})
     configured_store = checkpoint_store or os.getenv("TENSORRAMP_WORKER_CHECKPOINT_STORE")
     app.state.checkpoint_store = Path(configured_store) if configured_store else None
 
@@ -276,78 +306,68 @@ def create_worker_app(database_url=None, checkpoint_store=None, *, remote=False,
         if store is None:
             raise HTTPException(503, "Worker checkpoint storage is not configured")
         declared_length = declared_size(request)
-        with Session(app.state.engine) as session, session.begin():
-            agent, store, manifest = checkpoint_authority(
-                session, caller, dispatch_id, owner_id, epoch,
-                reservation_id, launch_id, attempt_id, fencing_token,
-            )
 
+        def check():
+            with Session(app.state.engine) as session, session.begin():
+                agent, _, manifest = checkpoint_authority(
+                    session, caller, dispatch_id, owner_id, epoch,
+                    reservation_id, launch_id, attempt_id, fencing_token,
+                )
+                return agent.id, manifest
+        agent_id, manifest = await run_in_threadpool(check)
         try:
             transfer_root = checkpoint_transfer.stage_root(store)
         except ValueError:
             raise HTTPException(503, "Checkpoint storage is unavailable")
-        if declared_length != 0:
-            archive_path, size = await receive_archive(request, transfer_root, declared_length)
-            try:
-                if size:
-                    try:
-                        source = checkpoint_transfer.stage_archive(
-                            archive_path, store, attempt_id, fencing_token,
-                            checkpoint_id, manifest,
-                        )
-                    except ValueError as error:
-                        raise HTTPException(422, str(error)) from error
-                else:
-                    source = checkpoint_transfer.staged_path(
-                        store, attempt_id, fencing_token, checkpoint_id
-                    )
-            finally:
-                if archive_path.exists():
-                    archive_path.unlink()
-        else:
-            source = checkpoint_transfer.staged_path(
-                store, attempt_id, fencing_token, checkpoint_id
-            )
 
-        try:
-            with Session(app.state.engine) as session, session.begin():
-                agent, store, _ = checkpoint_authority(
-                    session, caller, dispatch_id, owner_id, epoch,
-                    reservation_id, launch_id, attempt_id, fencing_token,
-                )
-                if source.is_dir():
-                    checkpoint_id_value, step, parent = checkpoint_transfer.publish_staged(
-                        session, agent, store, dispatch_id=str(dispatch_id),
-                        owner_id=str(owner_id), epoch=epoch,
-                        reservation_id=str(reservation_id), launch_id=str(launch_id),
-                        attempt_id=str(attempt_id), token=fencing_token,
-                        checkpoint_id=str(checkpoint_id),
-                        parent_id=str(parent_id) if parent_id else None,
-                        source=source,
+        def unpack(archive_path):
+            try:
+                return checkpoint_transfer.stage_archive(
+                    archive_path, store, attempt_id, fencing_token, checkpoint_id, manifest)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+
+        def publish(source):
+            names = dict(
+                dispatch_id=str(dispatch_id), owner_id=str(owner_id), epoch=epoch,
+                reservation_id=str(reservation_id), launch_id=str(launch_id), attempt_id=str(attempt_id),
+                token=fencing_token, checkpoint_id=str(checkpoint_id), parent_id=str(parent_id) if parent_id else None,
+            )
+            try:
+                with Session(app.state.engine) as session, session.begin():
+                    agent, _, _ = checkpoint_authority(
+                        session, caller, dispatch_id, owner_id, epoch,
+                        reservation_id, launch_id, attempt_id, fencing_token,
                     )
-                else:
-                    checkpoint = checkpoint_transfer.existing_publication(
-                        session, agent, store, dispatch_id=str(dispatch_id),
-                        owner_id=str(owner_id), epoch=epoch,
-                        reservation_id=str(reservation_id), launch_id=str(launch_id),
-                        attempt_id=str(attempt_id), token=fencing_token,
-                        checkpoint_id=str(checkpoint_id),
-                        parent_id=str(parent_id) if parent_id else None,
-                    )
-                    checkpoint_id_value, step, parent = checkpoint.id, checkpoint.step, checkpoint.parent_id
-        except (PermissionError, HTTPException) as error:
-            # Authority ended after the first check. Nobody may finish this upload, so its staged copy must not remain.
-            if isinstance(error, PermissionError) or error.status_code in (401, 404):
-                checkpoint_transfer.discard_staged(source)
-            if isinstance(error, HTTPException):
-                raise
-            raise HTTPException(404, "Dispatch unavailable")
-        except FileNotFoundError:
-            raise HTTPException(409, "No complete staged checkpoint is available")
-        except ValueError as error:
-            raise HTTPException(409, str(error)) from error
-        checkpoint_transfer.discard_staged(source)
-        return {"checkpoint_id": checkpoint_id_value, "step": step, "parent_id": parent}
+                    if source.is_dir():
+                        found = checkpoint_transfer.publish_staged(session, agent, store, source=source, **names)
+                    else:
+                        checkpoint = checkpoint_transfer.existing_publication(session, agent, store, **names)
+                        found = checkpoint.id, checkpoint.step, checkpoint.parent_id
+            except (PermissionError, HTTPException) as error:
+                # Authority ended after the first check. Nobody may finish this upload, so its staged copy must not remain.
+                if isinstance(error, PermissionError) or error.status_code in (401, 404):
+                    checkpoint_transfer.discard_staged(source)
+                if isinstance(error, HTTPException):
+                    raise
+                raise HTTPException(404, "Dispatch unavailable")
+            except FileNotFoundError:
+                raise HTTPException(409, "No complete staged checkpoint is available")
+            except ValueError as error:
+                raise HTTPException(409, str(error)) from error
+            checkpoint_transfer.discard_staged(source)
+            return dict(zip(("checkpoint_id", "step", "parent_id"), found))
+
+        source = checkpoint_transfer.staged_path(store, attempt_id, fencing_token, checkpoint_id)
+        with app.state.transfers.admitted(agent_id, transfer_root, declared_length, attempt_id):
+            if declared_length != 0:
+                archive_path, size = await receive_archive(request, transfer_root, declared_length, outside)
+                try:
+                    if size:
+                        source = await outside(unpack, archive_path)
+                finally:
+                    archive_path.unlink(missing_ok=True)
+            return await outside(publish, source)
 
     @app.get("/worker/dispatches/{dispatch_id}/checkpoints/{checkpoint_id}")
     async def download_checkpoint(
@@ -367,49 +387,46 @@ def create_worker_app(database_url=None, checkpoint_store=None, *, remote=False,
         store = app.state.checkpoint_store
         if store is None:
             raise HTTPException(503, "Worker checkpoint storage is not configured")
-        with Session(app.state.engine) as session, session.begin():
-            agent, store, _ = checkpoint_authority(
-                session, caller, dispatch_id, owner_id, epoch,
-                reservation_id, launch_id, attempt_id, fencing_token, require_runtime=False,
-            )
-            try:
-                checkpoint = checkpoint_transfer.retrieve_latest(
-                    session, agent, store, dispatch_id=str(dispatch_id),
-                    owner_id=str(owner_id), epoch=epoch,
-                    reservation_id=str(reservation_id), launch_id=str(launch_id),
-                    attempt_id=str(attempt_id), token=fencing_token,
-                    checkpoint_id=str(checkpoint_id),
+
+        def find():
+            with Session(app.state.engine) as session, session.begin():
+                agent, _, _ = checkpoint_authority(
+                    session, caller, dispatch_id, owner_id, epoch,
+                    reservation_id, launch_id, attempt_id, fencing_token, require_runtime=False,
                 )
-            except PermissionError:
-                raise HTTPException(404, "Checkpoint unavailable")
-            except ValueError as error:
-                raise HTTPException(409, "Checkpoint integrity or authority conflict") from error
-            job = session.get(Job, checkpoint.job_id)
-            manifest = Manifest.model_validate(job.specification)
-            checkpoint = SimpleNamespace(
-                id=checkpoint.id,
-                uri=checkpoint.uri,
-                step=checkpoint.step,
-                artifact_manifest=checkpoint.artifact_manifest,
-            )
+                try:
+                    checkpoint = checkpoint_transfer.retrieve_latest(
+                        session, agent, store, dispatch_id=str(dispatch_id),
+                        owner_id=str(owner_id), epoch=epoch,
+                        reservation_id=str(reservation_id), launch_id=str(launch_id),
+                        attempt_id=str(attempt_id), token=fencing_token,
+                        checkpoint_id=str(checkpoint_id),
+                    )
+                except PermissionError:
+                    raise HTTPException(404, "Checkpoint unavailable")
+                except ValueError as error:
+                    raise HTTPException(409, "Checkpoint integrity or authority conflict") from error
+                manifest = Manifest.model_validate(session.get(Job, checkpoint.job_id).specification)
+                return agent.id, manifest, SimpleNamespace(
+                    id=checkpoint.id, uri=checkpoint.uri, step=checkpoint.step,
+                    artifact_manifest=checkpoint.artifact_manifest)
+        agent_id, manifest, checkpoint = await outside(find)
         try:
             root = checkpoint_transfer.stage_root(store)
         except ValueError:
             raise HTTPException(503, "Checkpoint storage is unavailable")
-        directory = Path(tempfile.mkdtemp(prefix=".checkpoint-download-", dir=root))
-        archive_path = directory / "checkpoint.zip"
-        export_ready = False
-        try:
+        with app.state.transfers.admitted(agent_id, root, sum(item["size"] for item in checkpoint.artifact_manifest)):
+            directory = Path(tempfile.mkdtemp(prefix=".checkpoint-download-", dir=root))
+            archive_path = directory / "checkpoint.zip"
+            export_ready = False
             try:
-                archive_sha256 = checkpoint_transfer.export_checkpoint(
-                    checkpoint, manifest, archive_path
-                )
+                archive_sha256 = await outside(checkpoint_transfer.export_checkpoint, checkpoint, manifest, archive_path)
+                export_ready = True
             except ValueError as error:
                 raise HTTPException(409, str(error)) from error
-            export_ready = True
-        finally:
-            if not export_ready:
-                shutil.rmtree(directory)
+            finally:
+                if not export_ready:
+                    shutil.rmtree(directory)
         worker_metrics.transfer_bytes.add("download", amount=archive_path.stat().st_size)
         return FileResponse(
             archive_path,

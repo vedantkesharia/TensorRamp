@@ -139,7 +139,7 @@ def test_empty_database_reports_true_zeros_and_leaves_unavailable_values_out(dat
     control = {key: number for key, number in values.items() if not key[0].startswith("tensorramp_exporter_")}
     assert set(control.values()) == {0.0}
     absent = set(METRICS) - set(declared)
-    assert absent == {"tensorramp_queue_oldest_age_seconds", "tensorramp_queue_oldest_ready_seconds",
+    assert absent == {"tensorramp_backup_last_success_timestamp_seconds", "tensorramp_backup_last_failure_timestamp_seconds", "tensorramp_queue_oldest_age_seconds", "tensorramp_queue_oldest_ready_seconds",
                       "tensorramp_active_checkpoint_age_seconds", "tensorramp_active_heartbeat_age_seconds",
                       "tensorramp_outbox_oldest_undelivered_seconds"}
     assert all(kind == {**METRICS, **SELF}[name][0] for name, kind in declared.items())
@@ -782,9 +782,26 @@ def check_expression(expression):
         assert {**METRICS, **SELF, **CONSOLE}.get(name, {**METRICS, **SELF}.get(base))[0] in ("counter", "summary"), f"rate of a gauge: {name}"
 
 
+def test_the_time_of_a_backup_comes_from_its_own_record(database, monkeypatch):
+    """The monitoring role reads it through the view it already has. A record with another form is ignored."""
+    from datetime import datetime, timezone
+    success, failure = ("tensorramp_backup_last_" + name + "_timestamp_seconds" for name in ("success", "failure"))
+    first = database.read()
+    assert (value(first, "tensorramp_backup_scheduled"), value(first, success), value(first, failure)) == (0, None, None)
+    with database.engine.begin() as connection:
+        for action, reason in (("platform_backed_up", "backup 20261229T023000Z"), ("platform_backed_up", "backup 20261230T023000Z"),
+                               ("platform_backed_up", "backup 20269930T023000Z"), ("platform_backed_up", "backup now"), ("platform_backup_failed", "backup 20261228T023000Z")):
+            connection.execute(text("INSERT INTO console_audit_events (origin, action, outcome, reason) VALUES ('command_line', :action, 'done', :reason)"), {"action": action, "reason": reason})
+    monkeypatch.setenv("TENSORRAMP_BACKUPS_SCHEDULED", "true")
+    found = database.read()
+    assert value(found, "tensorramp_backup_scheduled") == 1
+    assert value(found, success) == datetime(2026, 12, 30, 2, 30, tzinfo=timezone.utc).timestamp()
+    assert value(found, failure) == datetime(2026, 12, 28, 2, 30, tzinfo=timezone.utc).timestamp()
+
+
 def test_alert_rules_are_complete_and_use_existing_series():
     names = [rule.get("alert") or rule["record"] for group in RULES["groups"] for rule in group["rules"]]
-    assert len(names) == len(set(names)) and len(ALERTS) == 26
+    assert len(names) == len(set(names)) and len(ALERTS) == 29
     for name, rule in ALERTS.items():
         check_expression(rule["expr"])
         assert set(rule) <= {"alert", "expr", "for", "labels", "annotations"}

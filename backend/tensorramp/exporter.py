@@ -41,7 +41,7 @@ KINDS = ("job_enrolled", "policy_selected", "resource_admitted", "admission_reje
          "preemption_requested", "preemption_checkpoint_accepted", "preemption_termination_confirmed",
          "preemption_completed", "preemption_aborted", "job_reassigned", "job_cancelled")
 QUERY_NAMES = ("jobs", "queue", "active", "events", "admission_wait", "next_claim", "attempts", "reservations",
-               "capacity", "workers", "access", "preemption", "outbox", "registry", "console")
+               "capacity", "workers", "access", "preemption", "outbox", "registry", "console", "backups")
 # What people do in the console. An action that is not listed counts as "other"; a name, account or job is never a label.
 ACTIONS = {"login": "login", "job_submitted": "job_submitted", "job_cancelled": "job_cancelled", "job_retried": "job_retried",
            **dict.fromkeys(("logout", "logout_everywhere"), "logout"),
@@ -108,6 +108,10 @@ METRICS = {
     # People in the console, from the audit trail
     "tensorramp_console_actions_total": ("counter", "Actions people completed in the console or its command line.", {"action": tuple(dict.fromkeys(ACTIONS.values())) + ("other",)}),
     "tensorramp_console_refusals_total": ("counter", "Refused attempts. authentication: a wrong name or password; authorization: a signed-in account without the right, or a foreign tenant.", {"kind": REFUSALS}),
+    # The nightly backup of a cluster, from what the backup itself writes into the audit trail
+    "tensorramp_backup_scheduled": ("gauge", "1 if this deployment makes scheduled backups.", {}),
+    "tensorramp_backup_last_success_timestamp_seconds": ("gauge", "Time of the newest complete scheduled backup. Absent if none.", {}),
+    "tensorramp_backup_last_failure_timestamp_seconds": ("gauge", "Time of the newest failed scheduled backup. Absent if none.", {}),
     # Registered evidence. History, not live serving.
     "tensorramp_inference_benchmarks": ("gauge", "Registered inference benchmarks. Historical evidence, not live monitoring.", {"evidence_class": ("manual_gpu", "other"), "completeness": ("complete", "partial")}),
     "tensorramp_registry_records": ("gauge", "Registered evidence records.", {"record": ("manual_result", "managed_result", "artifact", "training_comparison", "training_comparison_pair", "inference_cell")}),
@@ -207,6 +211,10 @@ QUERIES = {
             AND s.next_attempt_at <= now() AND (s.launch_expires_at IS NULL OR s.launch_expires_at <= now()) GROUP BY 2
         UNION ALL SELECT 'target', CASE WHEN withdrawn_at IS NOT NULL THEN 'withdrawn' WHEN approved_at IS NULL THEN 'awaiting_approval'
             ELSE 'approved' END, count(*) FROM submission_targets GROUP BY 2""",
+    # The time is in the name of the backup, "backup 20261230T023000Z", so the monitoring role needs no further right.
+    "backups": """SELECT action, max(extract(epoch FROM to_timestamp(right(reason, 16), 'YYYYMMDD"T"HH24MISS"Z"') AT TIME ZONE current_setting('TimeZone') AT TIME ZONE 'UTC'))::float
+        FROM tensorramp_monitoring.console_events WHERE action IN ('platform_backed_up', 'platform_backup_failed')
+        AND reason ~ '^backup 20[0-9]{2}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3])[0-5][0-9][0-5][0-9]Z$' GROUP BY 1""",
 }
 PARAMETERS = {"stale": STALE_SECONDS, "fresh": FRESH_SECONDS, "kinds": list(KINDS), "reasons": list(REASONS), "actions": list(ACTIONS),
               "job_states": ["queued", "running", "succeeded", "failed", "cancelled"],
@@ -288,7 +296,8 @@ def translate(rows):
     s = Samples(METRICS)
     optional = {"tensorramp_queue_oldest_age_seconds", "tensorramp_queue_oldest_ready_seconds",
                 "tensorramp_active_checkpoint_age_seconds", "tensorramp_active_heartbeat_age_seconds",
-                "tensorramp_outbox_oldest_undelivered_seconds"}
+                "tensorramp_outbox_oldest_undelivered_seconds", "tensorramp_backup_last_success_timestamp_seconds",
+                "tensorramp_backup_last_failure_timestamp_seconds"}
     s.zero(*(name for name in METRICS if name not in optional))
     for state, lease, count, failures in rows["jobs"]:
         s.set("tensorramp_jobs", count, state=state)
@@ -385,6 +394,9 @@ def translate(rows):
             s.set("tensorramp_queue_blocked_jobs", count, reason=value)
         else:
             s.set("tensorramp_execution_targets", count, state=value)
+    s.set("tensorramp_backup_scheduled", int(os.environ.get("TENSORRAMP_BACKUPS_SCHEDULED") == "true"))
+    for action, moment in rows["backups"]:
+        s.set(f"tensorramp_backup_last_{'success' if action == 'platform_backed_up' else 'failure'}_timestamp_seconds", moment)
     for source, value, completeness, count in rows["registry"]:
         if source == "record":
             s.set("tensorramp_registry_records", count, record=value)

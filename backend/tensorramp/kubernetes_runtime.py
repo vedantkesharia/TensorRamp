@@ -25,6 +25,7 @@ import stat
 import subprocess
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import pki
@@ -37,6 +38,7 @@ PRIORITY_CLASS, SERVICE_ACCOUNT = "tensorramp-training", "tensorramp-training"
 PIPES = ("worker.stdin", "worker.stdout")
 COMMAND = "exec python -m tensorramp_ml.local_worker <worker.stdin >worker.stdout 2>>worker.stderr"
 SCHEDULE_SECONDS, STOP_SECONDS = 45, 20
+START_SECONDS = 60  # a container that a node could not start in this time is given up, even without a proof
 ROOM_SECONDS = 10  # the scheduler may still count the pod that just ended
 _ID = re.compile(r"[0-9a-f]{64}")
 
@@ -213,6 +215,21 @@ def never_ran(pod):
     return bool(pod["metadata"].get("deletionTimestamp")) and not pod["spec"].get("nodeName") and not _statuses(pod)
 
 
+def starting(pod):
+    """Whether a node has the pod but has not made its container yet.
+
+    Deleted now, it would end as "ContainerStatusUnknown", the same as a lost container, and its capacity would be held for good. The
+    container gets no job, so letting it start and then ending it is harmless, and its end is a proof.
+    """
+    if not pod["spec"].get("nodeName") or pod["metadata"].get("deletionTimestamp"):
+        return False
+    if any(state.get("containerID") for item in _statuses(pod) for state in (item, *(item.get("state") or {}).values())) or any(
+            (item.get("state") or {}).get("running") for item in _statuses(pod)):
+        return False
+    seen = pod.get("status", {}).get("startTime")  # set by the node when it first knows the pod
+    return seen is None or datetime.now(timezone.utc) - datetime.fromisoformat(seen.replace("Z", "+00:00")) < timedelta(seconds=START_SECONDS)
+
+
 class PodProcess:
     """A running pod with the part of subprocess.Popen that the broker loop uses."""
 
@@ -277,10 +294,10 @@ class PodProcess:
 class KubernetesRuntime:
     startup_seconds = 90  # the first import of the libraries from a cold volume
 
-    def __init__(self, cluster, directory, *, node, claim, volume_root, images, cpu_millicores, ram_bytes):
+    def __init__(self, cluster, directory, *, node, claim, volume_root, images, cpu_millicores, ram_bytes, pod=None):
         if 0 in (os.getuid(), os.getgid()):
             raise RuntimeError("The agent and its workloads need a non-root identity")
-        self.cluster, self.node, self.claim = cluster, node, claim
+        self.cluster, self.node, self.claim, self.pod = cluster, node, claim, pod
         self.volume_root, self.images = Path(volume_root).resolve(), dict(images)
         self.capacity = cpu_millicores, ram_bytes
         self.proofs = pki.private_directory(directory / "terminated", create=True)
@@ -302,6 +319,13 @@ class KubernetesRuntime:
     def approve_image(self, image_id):
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id) or not self.images.get(image_id):
             raise ValueError("An immutable image ID and its name on the nodes are required")
+        if self.pod:
+            # The agent's own pod ran a container with this name on this node. If the name means another image there, nothing is created.
+            # A name that is given to another image later is noticed in start(), before the workload gets any data.
+            own = self.cluster.get(self.pod) or {}
+            seen = [item.get("imageID", "") for item in own.get("status", {}).get("initContainerStatuses", ()) if item["name"] == "training-image"]
+            if len(seen) != 1 or not seen[0].endswith(image_id):
+                raise RuntimeError("The name of the training image means another image on this node")
 
     def container_id(self, pod):
         """64 hexadecimal digits that stand for exactly this pod of exactly this namespace."""
@@ -330,17 +354,21 @@ class KubernetesRuntime:
         self._image_id = image_id
         return self.container_id(pod)
 
-    def start(self, owner, container_id, staging, stderr):
-        """Release the gate and return once the node runs the approved image. Nothing was sent to the workload yet."""
+    def start(self, owner, container_id, staging, stderr, authority=lambda: None):
+        """Release the gate and return once the node runs the approved image. Nothing was sent to the workload yet.
+
+        `authority` raises when the lease has ended: then the pod is not started, or is given up at once."""
         pod = self.owned(owner, container_id)
         if pod is None:
             raise RuntimeError("The pod disappeared before its start")
         process = PodProcess(self, owner, container_id, staging)
         try:
+            authority()
             self.cluster.patch(pod["metadata"]["name"], pod["metadata"]["uid"], {"op": "remove", "path": "/spec/schedulingGates"})
             until = time.monotonic() + SCHEDULE_SECONDS
             room = time.monotonic() + ROOM_SECONDS
             while True:
+                authority()
                 pod = self.owned(owner, container_id)
                 if pod is None or pod["metadata"].get("deletionTimestamp") or ended(pod) is not None:
                     raise RuntimeError("The pod ended before it was used")
@@ -387,12 +415,13 @@ class KubernetesRuntime:
         if voluntary and ended(pod) != 0:
             raise RuntimeError("Preempted pod is not confirmed voluntarily exited")
         container_id = self.container_id(pod)
-        self.stop(owner, container_id)
         until = time.monotonic() + STOP_SECONDS
         while True:
             pod = self.owned(owner, container_id)
             if pod is None:
                 raise RuntimeError("The pod's record vanished before the proof")
+            if not starting(pod):
+                self.stop(owner, container_id)
             if never_ran(pod) or ended(pod) is not None and pod["spec"].get("nodeName") == self.node:
                 break
             if time.monotonic() >= until:

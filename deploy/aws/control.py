@@ -28,10 +28,10 @@ PROMETHEUS, GRAFANA, API, MLFLOW = (f"http://127.0.0.1:{port}" for port in (9090
 LOOPBACK_PORTS = {3000, 5105, 8000, 9090, 9095, 9464, 9465, 55439}
 
 
-def fetch(url, body=None, password=None):
+def fetch(url, body=None, password=None, user="admin"):
     headers = {"Content-Type": "application/json"}
     if password:
-        headers["Authorization"] = "Basic " + base64.b64encode(f"admin:{password}".encode()).decode()
+        headers["Authorization"] = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
     request = urllib.request.Request(url, None if body is None else json.dumps(body).encode(), headers)
     with urllib.request.urlopen(request, timeout=10) as response:
         data = response.read()

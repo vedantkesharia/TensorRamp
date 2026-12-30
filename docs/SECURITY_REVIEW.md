@@ -131,8 +131,35 @@ Python 3.9 on this Mac no longer gets security updates and has no TLS 1.3. The L
 | In k3s mode the installation script did not give the admission policy the name of the x86-64 training image | Every training pod refused: safe, but nothing could run | `scripts/kubernetes_local.py` passes the name |
 | Directly after a pod ended, Kubernetes could still count its CPU and answer "no room" to the next one. Found in AWS on two CPUs | The agent gave up at once; the job lost an attempt without having run | The agent waits up to 10 s; `test_room_that_is_still_being_freed_does_not_cost_an_attempt` |
 | k3s refuses the connections of a new pod until its network rules know it, a fraction of a second. Found in AWS | **Every try of a backup failed,** because it connected at once. The nightly backup would have failed too | `backup.sh` and `restore.sh` wait up to a minute; `test_backup_and_restore_wait_until_the_network_rules_know_their_pod` |
-| **OPEN: no alert reports a failed nightly backup in Kubernetes** | The fault above would have stayed unnoticed until somebody looked | Not built. Until then: `kubectl -n tensorramp-control get jobs` |
-| **OPEN: a LoRA job that loses its container after its last checkpoint and before its result cannot finish** | Every further attempt resumes at the last step, is refused by `llm_runner.py` and fails, until the job counts as failed. The checkpoints stay intact; no false result | Not repaired: `llm_runner.py` and `llm_artifacts.py` are named by hash in the Kaggle evidence and are part of the approved training image. **Kept as a known limit of this release by the owner** (decision 0043); the independent review looks for a safe alternative |
+| **Closed on 2026-12-30, see the next section:** no alert reports a failed nightly backup in Kubernetes | The fault above would have stayed unnoticed until somebody looked | Not built. Until then: `kubectl -n tensorramp-control get jobs` |
+| **Closed on 2026-12-30, see the next section:** a LoRA job that loses its container after its last checkpoint and before its result cannot finish | Every further attempt resumes at the last step, is refused by `llm_runner.py` and fails, until the job counts as failed. The checkpoints stay intact; no false result | Not repaired: `llm_runner.py` and `llm_artifacts.py` are named by hash in the Kaggle evidence and are part of the approved training image. **Kept as a known limit of this release by the owner** (decision 0043); the independent review looks for a safe alternative |
+
+## Corrections after the Codex review (2026-12-30 UTC)
+
+Codex, a program, reviewed the code. **Its report itself did not reach the author of these corrections;** the work followed the owner's list made from it. So it is **not claimed that every finding is answered.** Each fault below was first confirmed in the code. "Failed before" means that a test showed it on the old code.
+
+| Kind | Finding | Correction | Evidence |
+|---|---|---|---|
+| Fault | LoRA job stuck after its last checkpoint | Last checkpoint and result in one transaction | Failed before |
+| Fault | A slow disk during a transfer stopped the heartbeats of all workers (1.8 s measured) | Transfers in their own threads | Failed before |
+| Fault | A worker could fill the disk, and crashed transfers left files | Limits per worker and in total, 503 with a retry; leftovers removed | Tests |
+| Fault | Two administrators who change each other at the same moment: deadlock | One order of locks | Failed before |
+| Fault | One deadlock or lost connection ended a healthy attempt | At most two repetitions, for these errors only; lease and token are checked again | Tests |
+| Fault | Migration in the chart repeated every error for ever | Waits only for the database, for a limited time | Test |
+| Security | Whoever could write to the backup folder could substitute a backup together with its hashes | Signature with a key kept elsewhere | Failed before |
+| Security | An interrupted restore could be opened as if complete | Visible only when complete; sessions and workers revoked in the same transaction | Killed at several points |
+| Security | Retention counted bad backups and could remove the last good one | Only proven ones count | Failed before |
+| Fault | No alert for a failed, old or missing backup | Three alerts | Rule engine |
+| Security | In Kubernetes every agent could remove, change or imitate the pods of others and use their volumes | One account per agent, rules on volume, label and owner | **Rendered only; not yet evaluated by an API server** |
+| Security | The training image was known by name only until it ran | Compared before a pod is made | Stand-in |
+| Security | An agent whose lease had ended while the pod started still passed on the job | Checked before the start, during it and before any data | Stand-in |
+| Security | MLflow had no login | Password from a private file | Real MLflow server |
+| **Security, critical** | MLflow read and wrote any file of its user, for whoever could reach it, in spite of `--no-serve-artifacts`. **Our earlier statement "no artifact service" was wrong** | Only needed calls pass the guard | Failed before |
+| Fault, found in the cluster | Capacity held for good when a pod was given up in its first moments | The agent lets the container start without a job and then ends it; the proof rule is unchanged | Failed before |
+
+**Trust that remains:** the administrator of a worker machine (decision 0044). Mutual TLS proves who speaks, not that it is true.
+
+**Remaining vulnerabilities:** unchanged, see the tables above and `REVIEW_PACKAGE.md`, topic C. No package was changed and nothing was scanned again. Each one sorted by reachability, and the proposal: `DEPENDENCY_REQUEST.md`. The rows about MLflow above say "no login": since this correction it has one.
 
 ## Not examined
 

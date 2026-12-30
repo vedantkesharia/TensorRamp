@@ -302,6 +302,9 @@ def create_console(database_url=None, *, environment=None, engine=None, origin=N
     def changing(role, accounts=False):
         """A transaction for one change. The session, role and tenants are read again and cannot change before the commit."""
         with Session(app.state.accounts if accounts else app.state.writer) as session, session.begin():
+            if accounts and role == "administrator":
+                # Before the own account is locked: two administrators who change each other would wait for one another.
+                auth._account_lock(session)
             identity = auth.identify(session, _current.get()["token"], lock=True)
             if identity is None:
                 raise auth.Refused(401, "signed_out", "Sign in to continue")

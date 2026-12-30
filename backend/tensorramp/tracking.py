@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from tensorramp.domain import Manifest
 from tensorramp_ml.spec import digest
 
-from . import oplog
+from . import mlflow_guard, oplog
 from .models import (
     Artifact,
     ExperimentComparison,
@@ -447,6 +447,7 @@ class MLflowRESTClient:
     def __init__(self, tracking_uri, *, timeout=5):
         self.base = validate_tracking_uri(tracking_uri)
         self.timeout = timeout
+        self.login = mlflow_guard.expected()  # the server reads the same file
 
     def _request(self, method, path, *, query=None, body=None):
         url = f"{self.base}/api/2.0/mlflow/{path}"
@@ -459,7 +460,7 @@ class MLflowRESTClient:
             url,
             data=data,
             method=method,
-            headers={"Accept": "application/json", "Content-Type": "application/json"},
+            headers={"Accept": "application/json", "Content-Type": "application/json", **({"Authorization": self.login} if self.login else {})},
         )
         try:
             with _opener.open(request, timeout=self.timeout) as response:
@@ -468,7 +469,7 @@ class MLflowRESTClient:
                     raise TrackingError("tracking-response-too-large", retryable=False)
                 return json.loads(raw) if raw else {}
         except HTTPError as exc:
-            raise TrackingError(f"tracking-http-{exc.code}", retryable=exc.code >= 500 or exc.code in (408, 429)) from None
+            raise TrackingError(f"tracking-http-{exc.code}", retryable=exc.code >= 500 or exc.code in (401, 403, 408, 429)) from None
         except (URLError, TimeoutError, OSError):
             raise TrackingError("tracking-transport-error") from None
         except (UnicodeDecodeError, json.JSONDecodeError):

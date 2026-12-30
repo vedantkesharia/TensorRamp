@@ -53,6 +53,8 @@ $P scripts/kubernetes_local.py status
 - `install` creates passwords and a certificate authority in `.local/k8s/private` and passes them to the cluster as secrets. The charts contain only their names.
 - `worker` creates a one-time invitation, approves one CPU and 1 GiB, starts the agent and deletes the invitation. It also tries the training image and offers the worker as a target; an administrator approves it in the console. **That check needs Docker, so it runs on the operator's machine, not in a pod.**
 - Both can be repeated. An existing secret is never replaced.
+- **A cluster from before 2026-12-30:** first `install` (makes the secrets `tensorramp-backup-key` and `tensorramp-mlflow`, and the new rules), then `worker` again for each agent. Between the two an old agent cannot create or remove pods, because each agent now has its own account.
+- A migration that fails ends the pod with the kind of its error. A database that is missing is awaited for three minutes, then Kubernetes starts the pod again.
 
 **On another cluster:** apply the namespaces, create the secrets named in `values.yaml`, and set `workers.apiServer` to the addresses behind the `kubernetes` service. The network plugin **must** enforce network policies, and the kubelets need `podPidsLimit`; the `bounds` drill checks both.
 
@@ -63,7 +65,7 @@ Nothing is published. Use a forward, for example:
 ```sh
 export KUBECONFIG=$PWD/.local/k8s/kubeconfig
 kubectl -n tensorramp-control port-forward deploy/api 8000
-kubectl -n tensorramp-control port-forward deploy/mlflow 5105
+kubectl -n tensorramp-control port-forward deploy/mlflow 5105            # user tensorramp, .local/k8s/private/mlflow-password
 kubectl -n tensorramp-monitoring port-forward deploy/grafana 3001:3000   # user admin, .local/k8s/private/grafana-password
 ```
 
@@ -114,4 +116,5 @@ Most take under a minute, `alerts` about seven, `disaster` two to three. **`disa
 - One Mac, one Docker, three node containers: two nodes are separate kubelets, not separate machines.
 - The volumes are directories of one node. On network storage a volume can get a new device number, and TensorRamp then refuses the registered store. This must be solved before cloud use.
 - PostgreSQL traffic inside the cluster is limited by network policy but not encrypted. Worker traffic uses mutual TLS.
+- An agent can still **read** the pods of other agents in its namespace (names, sizes, image). It cannot change, remove or create them.
 - PostgreSQL is a single instance. Its nightly backup stays in the same cluster and is not encrypted.

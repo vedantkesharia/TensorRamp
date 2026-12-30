@@ -228,6 +228,121 @@ def test_wrong_node_or_image_gets_no_work(cluster, runtime, launch, where):
         runtime.start(owner, container_id, staging, None)
 
 
+def test_nothing_starts_or_goes_on_after_the_lease_ended(cluster, runtime, launch, monkeypatch):
+    """Without a control plane the agent used to release the pod and hand it the job, although another worker might already have it."""
+    owner, staging, container_id = launch()
+
+    def over():
+        raise RuntimeError("Lease ended")
+    with pytest.raises(RuntimeError, match="Lease ended"):
+        runtime.start(owner, container_id, staging, None, over)
+    assert k8s.gated(cluster.get(pod_name(owner))), "the pod was never offered to a node"
+    # It ends while the node still prepares the container.
+    owner, staging, container_id = launch()
+    monkeypatch.setattr(cluster, "run", lambda name: None)
+    asked = []
+
+    def soon():
+        asked.append(1)
+        if len(asked) > 3:
+            over()
+    began = time.monotonic()
+    with pytest.raises(RuntimeError, match="Lease ended"):
+        runtime.start(owner, container_id, staging, None, soon)
+    assert time.monotonic() - began < 5
+
+
+def test_a_pod_given_up_while_it_starts_still_leaves_a_proof(cluster, runtime, launch, monkeypatch):
+    """Measured on Kubernetes 1.36: a pod that is deleted before its container exists ends as ContainerStatusUnknown. That is no proof, so
+    the capacity stayed held for good. The agent now lets the node start the container, which gets no job, and ends it then."""
+    owner, staging, container_id = launch()
+    name = pod_name(owner)
+
+    def assigned(name):
+        cluster.pods[name]["spec"]["nodeName"] = "node-a"
+        cluster.pods[name]["status"] = {}
+    started, delete = cluster.run, cluster.delete
+
+    def deleted(name, uid):
+        delete(name, uid)
+        if not cluster.pods[name]["status"].get("containerStatuses", [{}])[0].get("state", {}).get("terminated", {}).get("containerID") or not begun:
+            cluster.pods[name]["status"] = {"containerStatuses": [{"state": {"terminated": {"exitCode": 137, "reason": "ContainerStatusUnknown"}}}]}
+    begun = []
+    monkeypatch.setattr(cluster, "run", assigned)
+    monkeypatch.setattr(cluster, "delete", deleted)
+    monkeypatch.setattr(k8s, "STOP_SECONDS", 0.5)
+
+    def over():
+        if cluster.pods[name]["spec"].get("nodeName"):
+            raise RuntimeError("Lease ended")
+    with pytest.raises(RuntimeError, match="Lease ended"):
+        runtime.start(owner, container_id, staging, None, over)
+    # The node does not even know the pod yet: nothing is claimed, and nothing is destroyed that could become the proof.
+    with pytest.raises(RuntimeError, match="has not confirmed"):
+        runtime.remove(owner, container_id, False)
+    assert not cluster.deleted
+
+    def later():
+        begun.append(1)
+        started(name)
+    timer = threading.Timer(0.2, later)
+    timer.start()
+    assert runtime.remove(owner, container_id, False) == container_id
+    assert cluster.deleted == [name] and begun
+
+
+def test_a_container_that_can_never_start_is_given_up_without_a_proof(cluster, runtime, launch, monkeypatch):
+    owner, staging, container_id = launch()
+    pod = cluster.pods[pod_name(owner)]
+    del pod["spec"]["schedulingGates"]
+    pod["spec"]["nodeName"] = "node-a"
+    pod["status"] = {"startTime": "2026-01-01T00:00:00Z", "containerStatuses": [{"state": {"waiting": {"reason": "CreateContainerError"}}}]}
+    cluster.stops = False
+    monkeypatch.setattr(k8s, "STOP_SECONDS", 0.3)
+    with pytest.raises(RuntimeError, match="has not confirmed"):
+        runtime.remove(owner, container_id, False)
+    assert cluster.deleted == [pod_name(owner)]
+
+
+def test_an_ended_lease_is_known_without_the_control_plane():
+    lease = worker_agent.Lease(None, "d", {}, 3, time.monotonic())
+    lease.require()
+    lease.deadline = time.monotonic() - 0.1
+    with pytest.raises(worker_agent.Unreachable):
+        lease.require()
+
+
+@pytest.mark.parametrize("seen, accepted", [(IMAGE, True), ("sha256:" + "c" * 64, False), (None, False)])
+def test_a_name_that_means_another_image_on_the_node_creates_no_pod(cluster, runtime, launch, seen, accepted):
+    runtime.pod = "agent-one-0"
+    statuses = [{"name": "training-image", "imageID": "docker.io/library/x@" + seen}] if seen else []
+    cluster.pods["agent-one-0"] = {"metadata": {"uid": "u"}, "spec": {}, "status": {"initContainerStatuses": statuses}}
+    if accepted:
+        launch()
+    else:
+        with pytest.raises(RuntimeError, match="another image"):
+            launch()
+    assert len(cluster.pods) == 1 + accepted
+
+
+@pytest.mark.parametrize("state, repeated", [("40P01", True), ("40001", True), ("23514", False)])
+def test_a_short_database_fault_does_not_cost_the_attempt(state, repeated):
+    from sqlalchemy.exc import DBAPIError
+    calls = []
+
+    def renew():
+        calls.append(1)
+        if len(calls) == 1:
+            raise DBAPIError("x", {}, type("Fault", (Exception,), {"sqlstate": state})())
+        return "done"
+    if repeated:
+        assert local_execution.LocalWorker._repeated(renew) == "done" and len(calls) == 2
+    else:  # a refusal by a guard is final
+        with pytest.raises(DBAPIError):
+            local_execution.LocalWorker._repeated(renew)
+        assert len(calls) == 1
+
+
 def test_pipes_replaced_by_links_are_refused(runtime, launch, tmp_path):
     owner, staging, container_id = launch()
     (staging / "worker.stdout").unlink()
@@ -527,33 +642,105 @@ def test_store_registration_is_part_of_both_deployments():
     assert "register-store, --store, /data/store" in (CHARTS / "tensorramp/templates/control-plane.yaml").read_text()
 
 
-def test_a_cluster_backup_can_be_restored_and_an_incomplete_one_is_never_shown():
-    """The script of the nightly job in the image it runs in, against a throwaway PostgreSQL inside that container."""
+CLUSTER = r"""
+set -eu
+mkdir -p /tmp/db /data/store /backups /key /tmp/bin; head -c 32 /dev/urandom | sha256sum | cut -c1-64 >/key/key
+chown -R postgres /tmp/db /data /backups /key; chmod 711 /tmp/bin
+run() { gosu postgres "$@"; }
+fail() { echo "FAILED: $1"; exit 1; }
+run initdb -D /tmp/db -A trust >/dev/null; run pg_ctl -D /tmp/db -o "-c listen_addresses=" -l /tmp/db.log -w start >/dev/null
+export PGUSER=postgres PGDATABASE=postgres KEEP=2
+one() { psql -qAtc "$1"; }
+schema() { one "
+  CREATE TABLE training_jobs (id int); CREATE TABLE managed_checkpoints (uri text, artifact_manifest json);
+  CREATE TABLE snapshot_stores (root text, device bigint, inode bigint); CREATE TABLE console_sessions (ended_at timestamptz, end_reason text);
+  CREATE TABLE worker_certificates (revoked_at timestamptz); CREATE TABLE worker_credentials (revoked_at timestamptz); CREATE TABLE worker_identities (revoked_at timestamptz);
+  CREATE TABLE console_audit_events (id serial, origin text, action text, outcome text, reason text)"; }
+schema
+run mkdir /data/store/checkpoint-a; run sh -c 'echo weights >/data/store/checkpoint-a/state.pt'
+sum=$(sha256sum /data/store/checkpoint-a/state.pt | cut -c1-64)
+one "INSERT INTO training_jobs VALUES (1), (2); INSERT INTO snapshot_stores VALUES ('/data/store', 1, 1); INSERT INTO console_sessions VALUES (NULL, NULL);
+  INSERT INTO worker_certificates VALUES (NULL); INSERT INTO worker_credentials VALUES (NULL); INSERT INTO worker_identities VALUES (NULL);
+  INSERT INTO managed_checkpoints VALUES ('file:///data/store/checkpoint-a', '[{\"path\": \"state.pt\", \"sha256\": \"$sum\"}]')"
+backup() { run sh /backup.sh >/tmp/said || fail "backup"; sleep 1.1; ls /backups | grep -v ^2999 | sort | tail -n 1; }
+lose() { one "DROP SCHEMA public CASCADE; CREATE SCHEMA public"; schema; rm -rf /data/store /data/.restoring; run mkdir /data/store; }
+empty() { [ "$(one "SELECT (SELECT count(*) FROM training_jobs) + (SELECT count(*) FROM console_sessions) + (SELECT count(*) FROM worker_identities)")" = 0 ] || fail "$1: something became visible"; }
+refused() { if run sh /restore.sh "$@" >/tmp/said 2>&1; then fail "accepted: $*"; fi; }
+"""
+
+
+def in_postgres(script):
+    """The scripts of the chart in the image they run in, against a throwaway PostgreSQL inside that container."""
     if subprocess.run(["docker", "image", "inspect", "postgres:17"], capture_output=True).returncode:
         pytest.skip("The PostgreSQL image is not here")
-    script = r"""
-set -eu
-mkdir -p /tmp/db /data/store/a /backups; echo weights >/data/store/a/file; chown -R postgres /tmp/db /data /backups
-run() { gosu postgres "$@"; }
-run initdb -D /tmp/db -A trust >/dev/null; run pg_ctl -D /tmp/db -o "-c listen_addresses=" -w start >/dev/null
-export PGUSER=postgres PGDATABASE=postgres KEEP=2
-psql -qc "CREATE TABLE jobs AS SELECT n, md5(n::text) AS word FROM generate_series(1, 5000) n"
-for round in 1 2 3; do run sh /backup.sh; sleep 1.1; done
-[ "$(ls /backups | wc -l)" = 2 ] || { echo "kept: $(ls /backups)"; exit 1; }
-last=/backups/$(ls /backups | tail -n 1)
-(cd "$last" && sha256sum --quiet -c SHA256SUMS)
-createdb copy; pg_restore --no-owner -d copy "$last/database.dump"
-sum="SELECT md5(string_agg(jobs::text, ',' ORDER BY n)) FROM jobs"
-[ "$(psql -Atc "$sum")" = "$(psql -At -d copy -c "$sum")" ]
-mkdir /tmp/files; tar -C /tmp/files -xf "$last/store.tar"; cmp /tmp/files/store/a/file /data/store/a/file
-before=$(ls /backups)
-if PGDATABASE=missing run sh /backup.sh 2>/dev/null; then echo "a failed dump was accepted"; exit 1; fi
-[ "$(ls /backups | grep -v unfinished)" = "$before" ]
-echo equal
-"""
-    done = subprocess.run(["docker", "run", "--rm", "-i", "--pull=never", "--network=none", "--tmpfs", "/tmp:exec,mode=1777", "-v", f"{ROOT}/deploy/kubernetes/tensorramp/files/backup.sh:/backup.sh:ro",
-                           "--entrypoint", "bash", "postgres:17", "-c", script], capture_output=True, text=True, timeout=120)
-    assert done.returncode == 0 and done.stdout.strip().endswith("equal"), done.stdout[-500:] + done.stderr[-800:]
+    files = CHARTS / "tensorramp/files"
+    done = subprocess.run(["docker", "run", "--rm", "-i", "--pull=never", "--network=none", "--tmpfs", "/tmp:exec,mode=1777", "-v", f"{files}/backup.sh:/backup.sh:ro",
+                           "-v", f"{files}/restore.sh:/restore.sh:ro", "--entrypoint", "bash", "postgres:17", "-c", CLUSTER + script + "\necho equal"], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0 and done.stdout.strip().endswith("equal"), done.stdout[-800:] + done.stderr[-1500:]
+
+
+def test_a_cluster_backup_is_kept_until_it_is_replaced_by_a_proven_one():
+    in_postgres(r"""
+for round in 1 2 3; do last=$(backup); done
+[ "$(ls /backups | wc -l)" = 2 ] || fail "kept: $(ls /backups)"
+[ "$(one "SELECT count(*) FROM console_audit_events WHERE action = 'platform_backed_up'")" = 3 ] || fail "not recorded"
+[ "$(one "SELECT reason FROM console_audit_events ORDER BY id DESC LIMIT 1")" = "backup $last" ] || fail "name"
+# A failed backup changes nothing, is not shown, and is recorded.
+before=$(ls /backups); printf '#!/bin/sh\nexit 1\n' >/tmp/bin/pg_dump; chmod 755 /tmp/bin/pg_dump
+if PATH=/tmp/bin:$PATH run sh /backup.sh >/dev/null 2>&1; then fail "a failed dump was accepted"; fi
+[ "$(ls /backups | grep -v unfinished)" = "$before" ] && [ "$(one "SELECT action FROM console_audit_events ORDER BY id DESC LIMIT 1")" = platform_backup_failed ] || fail "failure"
+# Folders that only look like backups push out no real one.
+for fake in 29990101T000000Z 29990102T000000Z 29990103T000000Z; do run mkdir /backups/$fake; done; sleep 1.1
+good=$(backup)
+[ -d "/backups/$last" ] && [ -d "/backups/$good" ] && [ -d /backups/29990101T000000Z ] || fail "a fake displaced a backup: $(ls /backups)"
+rmdir /backups/2999*
+# After a loss the nightly backups of the empty platform do not remove the ones that still hold the jobs.
+lose; for round in 1 2 3 4; do backup >/dev/null; done
+[ -d "/backups/$last" ] && [ -d "/backups/$good" ] && [ "$(ls /backups | wc -l)" = 4 ] || fail "after a loss: $(ls /backups)"
+""")
+
+
+def test_a_cluster_restore_is_complete_or_invisible_and_can_be_repeated():
+    in_postgres(r"""
+name=$(backup); lose
+printf '#!/bin/sh\n[ -e /tmp/killed ] && exit 0\ntouch /tmp/killed\nfor p in /proc/[0-9]*; do [ "$(cat $p/comm 2>/dev/null)" != psql ] || kill -9 ${p#/proc/}; done\n' >/tmp/bin/sync; chmod 755 /tmp/bin/sync
+# Killed after the files moved and before the database committed: the worst moment.
+if PATH=/tmp/bin:$PATH run sh /restore.sh $name >/dev/null 2>&1; then fail "the kill had no effect"; fi
+[ -e /tmp/killed ] && [ -f /data/store/checkpoint-a/state.pt ] || fail "not killed at the right moment"
+sleep 1; empty "after the kill"
+run sh /restore.sh $name >/tmp/said || fail "the repetition"
+grep -q "restored $name: 2 jobs, 1 files" /tmp/said || fail "$(cat /tmp/said)"
+[ "$(one "SELECT (SELECT count(*) FROM console_sessions WHERE ended_at IS NULL) + (SELECT count(*) FROM worker_certificates WHERE revoked_at IS NULL)
+  + (SELECT count(*) FROM worker_credentials WHERE revoked_at IS NULL) + (SELECT count(*) FROM worker_identities WHERE revoked_at IS NULL)")" = 0 ] || fail "still signed in"
+[ "$(one "SELECT inode FROM snapshot_stores")" = "$(stat -c %i /data/store)" ] && [ ! -e /data/.restoring ] || fail "store identity"
+refused $name; grep -q "NOTHING CHANGED: the database already holds jobs" /tmp/said || fail "$(cat /tmp/said)"
+[ "$(one "SELECT count(*) FROM training_jobs")" = 2 ] || fail "existing data"
+""")
+
+
+@pytest.mark.parametrize("change, said", [
+    ("echo x >>$b/store.tar; resum", "was not made with the key"),  # files and list replaced together
+    ("mv $b /backups/20200101T000000Z; name=20200101T000000Z", "was not made with the key"),  # an old backup under another name
+    ("rm $b/SIGNATURE", "carries no proof"),
+    ("echo x >>$b/database.dump", "FAILED"),
+    ("tar -C /tmp/evil -cf $b/store.tar store; resign", "not a file or folder"),
+    ("tar -C /data -cf $b/store.tar --transform 's,^store/checkpoint-a/state.pt,store/../../escaped,' -P store; resign", "outside the store"),
+    ("run sh -c 'echo other >/data/store/checkpoint-a/state.pt'; tar -C /data -cf $b/store.tar store; resign", "missing or differs from the database"),
+    ("mkdir -p /tmp/none/store; tar -C /tmp/none -cf $b/store.tar store; resign", "missing or differs from the database"),
+])
+def test_a_substituted_or_inconsistent_cluster_backup_is_refused(change, said):
+    in_postgres(rf"""
+name=$(backup); b=/backups/$name
+mkdir -p /tmp/evil/store; ln -s /etc/passwd /tmp/evil/store/link
+resum() {{ (cd $b; sha256sum database.dump store.tar jobs >SHA256SUMS); }}
+resign() {{ resum; perl -MDigest::SHA=hmac_sha256_hex -e 'local $/; open K, "<", "/key/key"; $k = <K>; print hmac_sha256_hex("tensorramp-backup-1
+$ARGV[0]
+" . <STDIN>, $k)' $name <$b/SHA256SUMS >$b/SIGNATURE; }}
+{change}
+chown -R postgres /backups; lose
+refused $name; grep -q "{said}" /tmp/said || fail "$(cat /tmp/said)"
+empty "a refused backup"; [ ! -e /escaped ] && [ ! -e /data/escaped ] || fail "escaped"
+""")
 
 
 @needs_helm
@@ -587,3 +774,33 @@ def test_backup_and_restore_wait_until_the_network_rules_know_their_pod(script, 
         (tmp_path / name).chmod(0o755)
     done = subprocess.run(["sh", "-euc", "#" + wait + "echo reachable"], capture_output=True, text=True, timeout=30, env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"})
     assert (done.returncode == 0 and "reachable" in done.stdout) if opens else (done.returncode == 1 and "not reachable" in done.stderr)
+
+
+@needs_helm
+def test_an_agent_has_its_own_account_and_only_its_own_pods():
+    items = render("tensorramp-worker", *WORKER)
+    account, = [i["metadata"]["name"] for i in items if i["kind"] == "ServiceAccount"]
+    pod, agent = templates(items)["agent-one"], next(i for i in items if i["kind"] == "StatefulSet")
+    assert account == pod["serviceAccountName"] == agent["metadata"]["name"] == "agent-one"
+    assert next(i for i in items if i["kind"] == "RoleBinding")["subjects"] == [{"kind": "ServiceAccount", "name": "agent-one", "namespace": "tensorramp-workers"}]
+    assert f"--volume-claim=staging-{account}-0" in pod["containers"][0]["args"], "the rule derives the volume from the account"
+    rules = {i["metadata"]["name"]: i["spec"] for i in render("tensorramp", *API) if i["kind"] == "ValidatingAdmissionPolicy"}
+    assert set(rules) == {"tensorramp-agent-pods", "tensorramp-agent-own-pods"}
+    for rule in rules.values():  # every account of the namespace, so an account without a volume of its own may do nothing
+        assert rule["failurePolicy"] == "Fail" and "startsWith('system:serviceaccount:tensorramp-workers:')" in rule["matchConditions"][0]["expression"]
+    text = json.dumps(rules)
+    assert text.count("'staging-' + ") == 2 and "startsWith('staging-')" not in text
+    assert not [i for i in render("tensorramp", *API) if i["kind"] == "ServiceAccount" and i["metadata"]["name"] == "tensorramp-agent"]
+
+
+@needs_helm
+def test_a_failed_migration_and_a_missing_database_end_the_pod():
+    """It used to try for ever and say only that it waits, whatever the reason was."""
+    items = render("tensorramp", *API)
+    scripts = next(i["data"] for i in items if i["kind"] == "ConfigMap" and "migrate.py" in i.get("data", {}))
+    environment = {**os.environ, "TENSORRAMP_DATABASE_URL": "postgresql+psycopg://somebody:secret-word@127.0.0.1:1/x", "WAIT_SECONDS": "1"}
+    done = subprocess.run([sys.executable, "-c", scripts["migrate.py"]], env=environment, capture_output=True, text=True, timeout=30, cwd=ROOT)
+    assert done.returncode == 1 and "cannot be reached: OperationalError" in done.stderr and "secret-word" not in done.stderr and "somebody" not in done.stderr
+    migrate = next(c for c in templates(items)["worker-server"]["initContainers"] if c["name"] == "migrate")
+    assert {"name": "config", "mountPath": "/config"} in migrate["volumeMounts"]
+    assert "WAIT_SECONDS" in scripts["wait-for-schema.py"]

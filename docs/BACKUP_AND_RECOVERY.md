@@ -12,6 +12,14 @@ sh scripts/tensorramp.sh check-backup FOLDER --manifest HASH
 
 The platform may keep running. **Write down two things in another place:** the passphrase, and the manifest hash that is printed last. The folder `.local/backups` is on the same disk as the original, so copy backups elsewhere. There is no schedule and nothing is deleted automatically.
 
+**Keep a third thing elsewhere: `.local/backup-key`.** It proves that a backup is yours. `check-backup` and `restore` refuse one that it does not prove. It is never written into a backup.
+
+| The backup | Do |
+|---|---|
+| Made on this machine | Nothing: the key is found |
+| Made on another machine | `--key FILE` with its key, or `--manifest HASH` with the hash you wrote down |
+| Older than this rule, hash not written down | `--accept-unproven`. **Then nothing shows whether somebody changed it** |
+
 | Included | How |
 |---|---|
 | Database: jobs, attempts, results, registry, outbox, tenants, accounts, roles, audit trail | `pg_dump`, one snapshot |
@@ -30,7 +38,7 @@ The platform may keep running. **Write down two things in another place:** the p
 
 ## Restore
 
-A restore writes only into the **empty** environment `restored` (ports 3130, 8030, 5130). It never replaces anything. If it fails, it removes what it created itself.
+A restore writes only into the **empty** environment `restored` (ports 3130, 8030, 5130). It never replaces anything. The database gets its final name as the very last step. If a restore is interrupted, even by `kill -9` or a power cut, `start` and `setup` refuse; **the same command repeats it** and first removes what the interrupted one left.
 
 ```sh
 sh scripts/tensorramp.sh --environment restored restore FOLDER --manifest HASH
@@ -70,7 +78,13 @@ Afterwards every table is compared with the manifest and every registered file w
 
 ## In a cluster
 
-`backup.enabled` in the chart starts a job every night: `pg_dump`, then the checkpoint store, both with SHA-256, on their own volume; the last seven are kept. A failed run is never shown as a backup. The drill `disaster` runs this job, deletes the volumes of database and checkpoints, installs again and restores.
+`backup.enabled` in the chart starts a job every night: `pg_dump`, then the checkpoint store, signed with a key from the secret `tensorramp-backup-key`, on their own volume. A failed run is never shown as a backup.
+
+- **Seven are kept** (`backup.keep`). Only proven ones count, and one that holds more jobs than the new one is never removed: an empty database must not push out the good backups.
+- **Alerts:** `TensorRampBackupFailed`, `TensorRampBackupStale` (last success older than 26 hours), `TensorRampBackupMissing` (switched on, but none for 26 hours).
+- **Copy the key too:** `.local/k8s/private/backup-key`. With the cluster its secret is gone, and backups without a key are only accepted with `--accept-unproven`.
+
+ The drill `disaster` runs this job, deletes the volumes of database and checkpoints, installs again and restores.
 
 **Not encrypted, and in the same cluster:** copy the backups out and encrypt them. MLflow, passwords and authorities are not included; in the drill they survived on their own volume and in the private folder.
 
@@ -79,7 +93,10 @@ kubectl -n tensorramp-control create job backup-now --from=cronjob/backup       
 python scripts/kubernetes_local.py restore --name 20261229T224023Z               # into a newly installed, empty release
 ```
 
-`restore` stops API, worker server, publisher, console and exporter, runs `files/restore.sh` of the chart in the pod of the backup job, and starts them again. It checks the hashes and **refuses when a job or a checkpoint file exists**. Afterwards all sessions are over and all workers are revoked: sign in again, enroll workers again. Restored targets of old workers stay in the list without a worker.
+`restore` stops API, worker server, publisher, console and exporter, runs `files/restore.sh` of the chart in the pod of the backup job, and starts them again **only after a complete restore**. It checks the signature, the exact list of files and every entry of the archive before it unpacks, and **refuses when a job or a checkpoint file exists**. Database, revoked sessions and workers, and the comparison of files with the database are one transaction. After a failure the services stay stopped: repeat the same command. Afterwards all sessions are over and all workers are revoked: sign in again, enroll workers again. Restored targets of old workers stay in the list without a worker.
+
+**Status of these rules (2026-12-30):** tested with the real scripts against PostgreSQL in a container, with interrupted runs and changed backups. **Not yet run in a cluster**; the drill of 2026-12-29 used the scripts before.
+
 ## Measured
 
 | | Development data | Drill: running platform with jobs |

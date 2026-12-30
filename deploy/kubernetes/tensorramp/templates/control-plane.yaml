@@ -5,15 +5,35 @@ kind: ConfigMap
 metadata: {name: control-plane, namespace: {{ $n }}}
 data:
   # Waits for the schema of this image and for the role it connects with. Only the worker server changes the schema.
+  migrate.py: |
+    # Waits for a database that is not there yet, for a limited time. A migration that fails is not repeated blindly: the pod ends and says so.
+    import os, re, subprocess, sys, time
+    from sqlalchemy import create_engine
+    from sqlalchemy.exc import SQLAlchemyError
+    engine = create_engine(os.environ["TENSORRAMP_DATABASE_URL"], hide_parameters=True, connect_args={"connect_timeout": 3})
+    until = time.monotonic() + float(os.environ.get("WAIT_SECONDS", 180))
+    while True:
+        try:
+            engine.connect().close()
+            break
+        except SQLAlchemyError as error:
+            if time.monotonic() >= until:
+                sys.exit("the database cannot be reached: " + type(getattr(error, "orig", None) or error).__name__)
+        time.sleep(1)
+    done = subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], capture_output=True, text=True)
+    if done.returncode:  # the kind of the error only: a message can name an account
+        kinds = re.findall(r"^([A-Za-z_.]+(?:Error|Exception|[A-Z][a-z]+))(?=:|$)", done.stderr, re.M)
+        sys.exit("the migration failed: " + (kinds[-1] if kinds else "see alembic"))
+    print("the schema is current")
   wait-for-schema.py: |
-    import os, time
+    import os, sys, time
     from alembic.config import Config
     from alembic.script import ScriptDirectory
     from sqlalchemy import create_engine, text
     from sqlalchemy.exc import SQLAlchemyError
     head = ScriptDirectory.from_config(Config("/opt/tensorramp/alembic.ini")).get_current_head()
     engine = create_engine(os.environ["TENSORRAMP_DATABASE_URL"], hide_parameters=True, connect_args={"connect_timeout": 3})
-    said = None
+    said, until = None, time.monotonic() + float(os.environ.get("WAIT_SECONDS", 600))
     while True:
         try:
             with engine.connect() as connection:
@@ -26,6 +46,8 @@ data:
         if reason != said:
             print("waiting:", reason, flush=True)
             said = reason
+        if time.monotonic() >= until:
+            sys.exit("gave up: " + reason)  # the pod starts again, and its restarts are visible
         time.sleep(1)
 ---
 # The API has no authentication, so no policy lets anything in. Operators use `kubectl port-forward`.
@@ -101,10 +123,10 @@ spec:
         - name: migrate
           image: {{ include "tr.image" .Values.images.control }}
           {{- include "tr.container" . | nindent 10 }}
-          command: [sh, -c, "until alembic upgrade head >/tmp/log 2>&1; do echo waiting for the database; sleep 1; done; alembic current 2>/dev/null"]
+          command: [python, /config/migrate.py]
           env: {{- include "tr.databaseOwner" . | nindent 12 }}
           resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: "1", memory: 384Mi}}
-          volumeMounts: [{name: tmp, mountPath: /tmp}]
+          volumeMounts: [{name: config, mountPath: /config}, {name: tmp, mountPath: /tmp}]
         - name: roles  # gives every service its own limited account, with the passwords of the secret; repeating this corrects them
           image: {{ include "tr.image" .Values.images.control }}
           {{- include "tr.container" . | nindent 10 }}
@@ -168,6 +190,7 @@ spec:
         - {name: certificate, secret: {secretName: {{ .Values.secrets.serverCertificate }}, defaultMode: 0440}}
         - {name: roles, secret: {secretName: {{ .Values.secrets.databaseRoles }}, defaultMode: 0440}}
         - {name: keys, emptyDir: {medium: Memory, sizeLimit: 1Mi}}
+        - {name: config, configMap: {name: control-plane}}
         - {name: checkpoints, persistentVolumeClaim: {claimName: checkpoints}}
         {{- if .Values.backup.enabled }}
         # Mounted by no container here. Named, so that the volume exists from the start: `helm upgrade --wait` waits for every claim.

@@ -725,6 +725,122 @@ def test_fenced_managed_llm_result_and_final_checkpoint_recovery(llm_bundles, tm
                 result(session, worker=1, token=2)
 
 
+def test_last_checkpoint_and_result_become_valid_together(llm_bundles, tmp_path):
+    from uuid import uuid4
+    from fastapi.testclient import TestClient
+    from sqlalchemy import func, select, text
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session
+    from tensorramp import managed_results, snapshot_lifecycle
+    from tensorramp.app import create_app
+    from tensorramp.checkpoints import publish
+    from tensorramp.leases import claim, reconcile_expired, register_worker
+    from tensorramp.models import Job, LatestCheckpoint, ManagedCheckpoint, ManagedResult, SnapshotReservation
+    url = os.getenv("TENSORRAMP_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Dedicated PostgreSQL test URL not configured")
+    assert make_url(url).database == "tensorramp_test"
+    manifest, *_, bundle = llm_bundles
+    store = (tmp_path / "store").resolve()
+    store.mkdir()
+    first_step = bundle / "checkpoints/step-000002"
+    with TestClient(create_app(url)) as client:
+        engine = client.app.state.engine
+        store_id = snapshot_lifecycle.register_store(engine, store)
+
+        def start():
+            job_id, worker = client.post("/jobs", json=manifest.model_dump(mode="json")).json()["id"], str(uuid4())
+            with Session(engine) as session, session.begin():
+                register_worker(session, worker, 0, simulated=True)
+                assert claim(session, job_id, worker, 300) == 1
+            return job_id, worker
+
+        def complete(job_id, worker, checkpoint_id, parent_id, *, token=1, source=bundle, spoil=None):
+            with Session(engine) as session, session.begin():
+                done = managed_results.publish_llm_completion(session, job_id=job_id, worker_id=worker, token=token,
+                    checkpoint_id=checkpoint_id, parent_id=parent_id, bundle=source, store=store)
+                if spoil:
+                    spoil(session, job_id)
+                return done
+
+        def state(job_id):
+            with Session(engine) as session:
+                latest = session.get(LatestCheckpoint, job_id)
+                return (session.get(Job, job_id).state, latest and latest.checkpoint_id,
+                        session.scalar(select(func.count()).select_from(ManagedCheckpoint).where(ManagedCheckpoint.job_id == job_id)),
+                        session.scalar(select(func.count()).select_from(ManagedResult).where(ManagedResult.job_id == job_id)))
+
+        def expire(session, job_id):
+            session.get(Job, job_id, with_for_update=True).lease_expires_at = session.scalar(
+                select(func.clock_timestamp() - text("interval '1 second'")))
+
+        # A job whose only checkpoint is its last one, and an exact repeat after a lost answer.
+        job_id, worker = start()
+        only = str(uuid4())
+        result = complete(job_id, worker, only, None)
+        assert state(job_id) == ("succeeded", only, 1, 1)
+        assert complete(job_id, worker, only, None) == result and state(job_id) == ("succeeded", only, 1, 1)
+        # Repeats that say something else.
+        for change in ({"checkpoint_id": str(uuid4())}, {"parent_id": str(uuid4())}, {"worker": str(uuid4())}, {"token": 2}):
+            wrong = {"job_id": job_id, "worker": worker, "checkpoint_id": only, "parent_id": None, **change}
+            with pytest.raises(ValueError):
+                complete(**wrong)
+        assert state(job_id) == ("succeeded", only, 1, 1)
+
+        # Neither becomes visible when the transaction ends after both were written.
+        job_id, worker = start()
+        earlier, last = str(uuid4()), str(uuid4())
+        if first_step.is_dir():
+            with Session(engine) as session, session.begin():
+                publish(session, job_id=job_id, worker_id=worker, token=1, checkpoint_id=earlier, parent_id=None, source=first_step, store=store)
+        else:
+            earlier = None
+        before = state(job_id)
+
+        def lose(*_):
+            raise RuntimeError("connection lost")
+        with pytest.raises(RuntimeError, match="connection lost"):
+            complete(job_id, worker, last, earlier, spoil=lose)
+        assert state(job_id) == before and before[0] == "running"
+        # The wrong parent, an incomplete bundle, and authority that ended.
+        with pytest.raises(ValueError):
+            complete(job_id, worker, last, str(uuid4()))
+        with pytest.raises(ValueError):
+            complete(job_id, worker, last, earlier, source=llm_bundles[-2])
+        with Session(engine) as session, session.begin():
+            expire(session, job_id)
+        with pytest.raises(ValueError, match="lease"):
+            complete(job_id, worker, last, earlier)
+        with Session(engine) as session, session.begin():
+            assert reconcile_expired(session, job_id) == "queued"
+        with pytest.raises(ValueError, match="lease"):
+            complete(job_id, worker, last, earlier)
+        assert state(job_id)[1:] == before[1:]
+        with Session(engine) as session, session.begin():
+            assert claim(session, job_id, worker, 300) == 2
+        # The database itself refuses if the lease runs out between the last check and the commit.
+        with pytest.raises(IntegrityError, match="lease is not current"):
+            with Session(engine) as session, session.begin():
+                session.execute(text("UPDATE training_jobs SET lease_expires_at = clock_timestamp() + interval '2 seconds' WHERE id = :id"), {"id": job_id})
+                managed_results.publish_llm_completion(session, job_id=job_id, worker_id=worker, token=2, checkpoint_id=last,
+                                                       parent_id=earlier, bundle=bundle, store=store)
+                session.execute(text("SELECT pg_sleep(2.2)"))
+        assert state(job_id)[1:] == before[1:]
+        assert complete(job_id, worker, last, earlier, token=2) and state(job_id)[:2] == ("succeeded", last)
+
+        # Copies of refused publications are known, unused and can be reclaimed; the ones in use stay.
+        with Session(engine) as session, session.begin():
+            rows = session.scalars(select(SnapshotReservation).where(SnapshotReservation.store_id == store_id)).all()
+            used = set(session.scalars(select(ManagedCheckpoint.uri).where(ManagedCheckpoint.uri.in_([row.uri for row in rows]))))
+            assert len(rows) > len(used) > 0
+            for row in rows:
+                row.created_at = session.scalar(select(func.clock_timestamp() - text("interval '1 day'")))
+        report = snapshot_lifecycle.collect(engine, store, dry_run=False, grace_seconds=60)
+        assert {item["status"] for item in report["items"]} == {"deleted"} and len(report["items"]) == len(rows) - len(used)
+        assert {path.as_uri() for path in store.iterdir()} == used
+
+
 def test_safe_archive_transfer(llm_bundles, tmp_path):
     import zipfile
     from tensorramp_ml.llm_transfer import export_bundle, import_archive

@@ -91,6 +91,7 @@ ${=A} add-pool --agent-id AGENT --cpu-millicores 1000 --ram-bytes 1073741824 \
   --staging .local/worker-staging --image-id sha256:...
 ```
 
+- **Whom you trust with a worker:** its administrator. The certificate proves which machine speaks, not that it tells the truth. A hostile administrator could falsify the results of the jobs on that machine and report an end that did not happen, but not act for other workers. Decision 0044.
 - **Where trust starts:** the invitation directory holds the CA certificate and a one-time token. Whoever moves it must protect it. Everything later depends on this step.
 - The worker creates its private key and credential itself. Only a signing request and a hash leave it.
 - The server uses only the public key of the request. Requested names or extra rights are ignored.

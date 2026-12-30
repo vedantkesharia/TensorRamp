@@ -161,7 +161,9 @@ Events in the journal:
 | `unknown` | Prometheus ended the alert, but its source was gone. Look yourself |
 | `monitoring_lost`, `monitoring_back` | Prometheus itself no longer answers, or answers again |
 
-**What was seen** (2026-12-28 UTC). All 26 rules start and end in the rule engine of this Prometheus version with invented series. 19 of them were also delivered live by `scripts/alert_drill.py` from a disposable platform, 18 with start and end, `WorkerServerDown` with its start and `unknown`:
+**Added on 2026-12-30:** `TensorRampBackupFailed`, `TensorRampBackupStale`, `TensorRampBackupMissing`, for the nightly backup in Kubernetes. They read `tensorramp_backup_scheduled`, `tensorramp_backup_last_success_timestamp_seconds` and `tensorramp_backup_last_failure_timestamp_seconds`, which come from the audit trail in the database, so monitoring needs no new right. All three start and end in the rule engine; none was seen live yet. **If the database is down, a failed backup cannot be recorded:** then the alerts for the exporter and, after 26 hours, `Stale` report it. Now 29 rules.
+
+**What was seen** (2026-12-28 UTC). All 26 rules of that day start and end in the rule engine of this Prometheus version with invented series. 19 of them were also delivered live by `scripts/alert_drill.py` from a disposable platform, 18 with start and end, `WorkerServerDown` with its start and `unknown`:
 
 | Cause | Alerts |
 |---|---|

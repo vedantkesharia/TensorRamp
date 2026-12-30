@@ -21,10 +21,10 @@ No earlier criterion was lowered: `PROJECT_ACCEPTANCE.md`, section 5, stays open
 |---|---|---|
 | R1 | Installation by the guide on an empty Linux machine | **Done** 2026-12-29 |
 | R2 | Control plane and worker on two machines, all stages of `AWS_DISTRIBUTED_PLAN.md` | **Done** 2026-12-29 |
-| R3 | The present Helm charts installed, drilled, backed up, restored and removed | **Done:** local 2026-12-29, two AWS machines 2026-12-30, there after repairs and repeated stages |
+| R3 | The present Helm charts installed, drilled, backed up, restored and removed | **Done:** local 2026-12-29, two AWS machines 2026-12-30, there after repairs and repeated stages. **To repeat locally** for the changes of 2026-12-30 |
 | R4 | Scan for known vulnerabilities; every serious finding fixed or explained | **Done** 2026-12-30, results and remaining risks in `SECURITY_REVIEW.md` |
-| R5 | Review by somebody who did not write the code | **Open**, `REVIEW_PACKAGE.md` |
-| R6 | Full regression and browser suite on the released code | Passed 2026-12-30 on the code of commit `fffb539` (`TESTING.md`); repeat after corrections from the review |
+| R5 | Review by somebody who did not write the code | First review by Codex done; corrections made; **follow-up review open**, `REVIEW_PACKAGE.md` |
+| R6 | Full regression and browser suite on the released code | Passed 2026-12-30 on the code of commit `fffb539` (`TESTING.md`); again on 2026-12-30 on the code with the corrections from the review, not committed yet: 1,046 and 97 |
 | R7 | README, console and documents name what is simulated or unverified | Done; check again at the end |
 | R8 | No secret or private file can enter Git | Checked by `test_repository_hygiene.py` at every run |
 | R9 | **A complete real end-to-end TensorRamp demonstration has been successfully rehearsed, recorded and reviewed** | Runbook and separate environment ready: `DEMO_RUNBOOK.md`. **Not recorded.** Comes after R3, R5 and R6 |
@@ -36,7 +36,7 @@ No earlier criterion was lowered: `PROJECT_ACCEPTANCE.md`, section 5, stays open
 1. **On the Mac: done** on 2026-12-29. Results: `TESTING.md`; use: `KUBERNETES_RUNBOOK.md`.
 2. **Two machines in AWS with k3s: done** on 2026-12-30, about $0.27. k3s enforces our network rules and the limit of processes per pod. Results and faults: `AWS_KUBERNETES_PLAN.md`.
 
-**Known limit, accepted by the owner on 2026-12-29 (decision 0043):** a LoRA job cut off after its last checkpoint and before its result cannot finish. The independent review (R5) looks for a safe alternative. **Until the review is complete: no further implementation, download, AWS or GPU session.**
+**After the review (2026-12-30):** the gap after the last checkpoint is closed, and rules, backup and agent accounts of the charts were changed (decision 0044). **The runs above did not contain these changes.** They need a new run on the local cluster, with newly built images.
 
 GPU pods stay unverified whatever these runs show.
 

@@ -126,7 +126,27 @@ Critical and high ones, for the versions now in use. The last column is **our vi
 - **Not allowed without the owner:** cloud accounts, GPU sessions, sending the source elsewhere, changing evidence files or Git history.
 - **Report** for each finding: place, how to repeat it, what an attacker gains, severity, a proposed test. Name what you did not look at.
 
-## Request for Codex, ready to paste
+## Follow-up review: only the corrections (2026-12-30)
+
+The first review by Codex is done. The follow-up covers what was changed after it: `SECURITY_REVIEW.md`, section "Corrections after the Codex review", and decision 0044. The topics above describe the state **before** the corrections.
+
+> Review only the corrections made after your first review. Compare the commit you reviewed with the present one. Rules as before: read-only, no network, no cloud, no GPU, never the environment `development`; do not trust the documents.
+>
+> 1. Take your own first report and mark each finding: closed, partly closed, open, or not addressed. **The author did not have your report, only a summary by the owner.** Name what is missing.
+> 2. `publish_llm_completion` in `managed_results.py`, with `local_execution.py`, `worker_agent.py`, `remote_dispatch.py`: can a checkpoint become valid without its result, or a result without a valid lease? What does an old agent with a new server do, and the reverse?
+> 3. `_repeated` in `local_execution.py`: can a repetition do something twice or bring back authority?
+> 4. `backup.sh`, `restore.sh`, `platform_recovery.py`: can a changed backup be accepted, or an incomplete restore be opened? Can retention remove the last good one?
+> 5. `worker-rules.yaml`, `accounts.yaml`, `agent.yaml`: can one agent touch the pod or volume of another? Can the rule be passed by with an update instead of a create?
+> 6. `kubernetes_runtime.py`: can a workload get data after the lease ended, or with another image? `starting()` and `remove()`: can capacity now be released without proof, or be held for ever?
+> 7. `Transfers` in `worker_checkpoint_transfer.py` and the threads in `worker_api.py`: can one worker still stop the others or fill the disk?
+> 8. `mlflow_guard.py`: can the login or the list of allowed calls be passed by, for example by another spelling of a path?
+> 9. You proposed a database migration for the gap after the last checkpoint. The author closed it without one. Compare both: is a rule of the migrations 0004, 0005, 0007, 0008 now checked later, or not at all? Look at `SET CONSTRAINTS`.
+> 10. `DEPENDENCY_REQUEST.md`: which "No" in the column "Reachable" is wrong?
+> 11. Is anything in decision 0044 stronger than the code? Administrators of worker machines are trusted by decision of the owner; do not report that itself, but report what an ordinary user could reach through it.
+>
+> Report as before.
+
+## First request for Codex (done)
 
 Commit first, so that the review names one exact state; let Codex write down the result of `git rev-parse HEAD`. Start a **new** Codex session in read-only mode, without the handoff of earlier sessions as an argument for anything.
 
@@ -149,4 +169,4 @@ Tests that need no database: `.venv/bin/python -m pytest -q tests/test_kubernete
 
 **Afterwards:** findings go into a new section of `SECURITY_REVIEW.md` with their source; each is confirmed by a failing test before it is corrected. **Codex is a program: such a review is independent of the author, but it is not a professional security audit and is never called one.**
 
-Nobody has done this review yet.
+Codex finished the first review on 2026-12-29 (local time). The follow-up is open.

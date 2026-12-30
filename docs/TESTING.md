@@ -1,5 +1,21 @@
 # Testing
 
+## Corrections after the Codex review (2026-12-30 UTC)
+
+One Mac, no cloud, no GPU, no download, $0. What was corrected: `SECURITY_REVIEW.md`. **Separate runs; the numbers must not be added.**
+
+| Run | Result |
+|---|---|
+| Regression before the MLflow login, `full-20261230T023104` | 1,045 passed, 0 failed, 4 skipped |
+| **Regression on the final code**, 17 parallel parts, `full-20261230T024509` | **1,046 passed, 0 failed, 4 skipped** (live drill stack not running) |
+| **Browser suite on the final code** | **97 of 97** in one run. Its MLflow runs without a password |
+| `recovery_drill.py`: platform lost during a job, restored, job finished | Passed, 86 s |
+| `deployment_acceptance.py`: installation, HTTPS, remote worker, killed worker, MLflow with login, mail, backup, restore | Passed, 123 s |
+| Frontend unit tests, type check | 20 passed; no error |
+| Evidence and development data | 41 of 41 hashes; 5 jobs, schema 0035; 29 MLflow runs |
+
+**Not run:** anything in a Kubernetes cluster. The scripts for backup and restore ran against PostgreSQL in a container, the admission rules were only rendered. **The runs on AWS and in local clusters did not contain this code.**
+
 ## Kubernetes on two AWS machines, scans, final code (2026-12-30 UTC)
 
 **AWS:** every stage passed in the end, after repairs and repeated stages; not one uninterrupted run. Results, failures, cost: `AWS_KUBERNETES_PLAN.md`.
