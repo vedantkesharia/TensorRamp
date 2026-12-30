@@ -2,7 +2,7 @@
 
 **A small, self-hosted control plane for training and evaluating open-weight language models.** It decides which job may use which processor or GPU, starts it in an isolated container, keeps its checkpoints, recovers it after a failure, and records what happened.
 
-> **State, 2026-12-29.** Everything on CPU is verified on one development Mac, including a local Kubernetes cluster, and on Linux machines in AWS. LoRA, QLoRA and vLLM were measured on real GPUs, but **by hand on Kaggle, outside TensorRamp's control. TensorRamp has not yet managed a job on a physical GPU.** See [What is verified](#what-is-verified) and [Limits](#limits).
+> **State, 2026-12-30.** Everything on CPU is verified on one development Mac, including a local Kubernetes cluster, and on Linux machines in AWS, there also with Kubernetes. LoRA, QLoRA and vLLM were measured on real GPUs, but **by hand on Kaggle, outside TensorRamp's control. TensorRamp has not yet managed a job on a physical GPU.** See [What is verified](#what-is-verified) and [Limits](#limits).
 
 ![A job whose container was killed at step 40 and that continued from there](docs/images/console/recovery.png)
 
@@ -146,6 +146,7 @@ It installs, sets up HTTPS, enrolls a worker over mutual TLS, trains a small LoR
 | Helm charts: recovery on another node, lost node, preemption, console over HTTPS in a browser, alert by e-mail, loss of all data and restore | **Locally verified** on 2026-12-29 on a cluster of three node containers, CPU only: [KUBERNETES_RUNBOOK.md](docs/KUBERNETES_RUNBOOK.md) |
 | Installation on an empty Linux machine, restart and hard reset during a job | **Verified** on one Ubuntu 24.04 machine in AWS on 2026-12-29: [AWS_CPU_REHEARSAL.md](docs/AWS_CPU_REHEARSAL.md) |
 | Control plane and worker on two machines: five faults, a 3-minute network loss, a machine reset, restore | **Verified** on two AWS machines on 2026-12-29, CPU only: [AWS_DISTRIBUTED_PLAN.md](docs/AWS_DISTRIBUTED_PLAN.md) |
+| Helm charts on two machines with k3s: recovery, network loss, machine reset, alert, loss of all data and restore | **Verified** on two AWS machines on 2026-12-30, CPU only, after repairs and repeated stages: [AWS_KUBERNETES_PLAN.md](docs/AWS_KUBERNETES_PLAN.md) |
 | Control plane for the GPU session on AWS | Verified there too, without a GPU |
 | Reservation, isolation and release of GPUs | **Simulated** |
 | LoRA, QLoRA, vLLM, FP16 recovery on a T4 | **GPU-verified by hand**, not managed by TensorRamp |

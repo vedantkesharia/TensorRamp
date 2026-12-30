@@ -12,8 +12,8 @@ Three node containers on one Mac, CPU only, $0, deleted afterwards. Twelve drill
 | Alert that began and ended, both by encrypted e-mail | **Locally verified**, test mail server |
 | Nightly backup, loss of database and checkpoints, restore into a new installation | **Locally verified**; the backup stays in the same cluster and is not encrypted |
 | Recovery on the other node, lost node, preemption, restarts, reinstallation, complete removal | **Locally verified** |
-| The same on two AWS machines with k3s (`AWS_KUBERNETES_PLAN.md`) | Scripts implemented; tool and order of stages **simulated**. **Pending approval** |
-| x86-64 images of control plane, MLflow and frontend | Recipes exist; **never built** |
+| The same on two AWS machines with k3s (`AWS_KUBERNETES_PLAN.md`) | **Done** 2026-12-30: every stage passed after repairs, not in one uninterrupted run. CPU only |
+| x86-64 images of control plane, MLflow and frontend | Built and used on the two AWS machines, 2026-12-30 |
 | GPU pods | **Pending** |
 
 ## Control plane and worker on two machines (2026-12-29; no migration)
@@ -77,6 +77,7 @@ One empty Ubuntu 24.04 machine in AWS, removed afterwards; about $0.13. **No GPU
 | Rehearsal on an independent Linux machine | **Pending**, needs approval (`AWS_CPU_REHEARSAL.md`) |
 | Scan for published vulnerabilities | **Done** 2026-12-30; repairs and remaining risks in `SECURITY_REVIEW.md` |
 | Recovery of a LoRA job after its last checkpoint, before its result | **Open fault**, `SECURITY_REVIEW.md` |
+| Alert for a failed nightly backup in Kubernetes | **Pending** |
 | Independent review | **Pending** (`REVIEW_PACKAGE.md`) |
 
 ## Release readiness: HTTPS, recovery, alerts, Linux, review (2026-12-28 UTC)

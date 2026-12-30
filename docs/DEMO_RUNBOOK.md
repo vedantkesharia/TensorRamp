@@ -11,7 +11,7 @@
 | **Live, managed by TensorRamp, on a CPU** | The job of the video: real service, real container, real checkpoints. The model is tiny and has random weights: **it shows the path, not model quality** |
 | **Recorded, run by hand on Kaggle GPUs** | LoRA against QLoRA, vLLM benchmark, FP16 recovery. TensorRamp did not start them |
 | **Recorded, AWS, CPU** | Two machines, 2026-12-29 |
-| **Recorded, Kubernetes, CPU** | Local cluster of three node containers, 2026-12-29 |
+| **Recorded, Kubernetes, CPU** | Local cluster of three node containers, 2026-12-29; two AWS machines with k3s, 2026-12-30 |
 | **Simulated** | GPU reservation and quarantine. In the video only as part of the limitations |
 
 ## Environment
@@ -92,7 +92,7 @@ Calm, about 130 words a minute. Text in brackets is an instruction.
 
 **9.** "These results come from real GPUs, and they were run by hand on Kaggle, not by TensorRamp. LoRA against QLoRA on a Tesla T4: here QLoRA was slower and saved no memory at this small size. And vLLM: serving our adapter cost more than half of the throughput."
 
-**10.** "We also ran control plane and worker on two machines in AWS, on CPUs. We cut the network for three minutes and reset the whole worker. Each time the job ended with exactly the same result. On a local Kubernetes cluster, a deleted pod continued on the other node, and we deleted the whole database and brought it back from the backup."
+**10.** "We also ran control plane and worker on two machines in AWS, on CPUs. We cut the network for three minutes and reset the whole worker. Each time the job ended with exactly the same result. We repeated that with Kubernetes on two machines: a deleted pod continued on the other one, and we deleted the whole database and brought it back from the backup. That run found faults which one computer had never shown."
 
 **11.** "And what is missing? TensorRamp has never managed a job on a real GPU. The code for it exists and is tested with simulated GPUs only. That is the next step. Thank you."
 
@@ -170,6 +170,6 @@ The same scenes, plus: `kill-agent`; a job above the quota and its refusal; canc
 ## After the recording
 
 1. Watch it completely, once without sound (secrets, names, paths) and once with a second person (is anything unclear or overstated?).
-2. Compare every spoken number with its source: `QLORA_COMPARISON_EVIDENCE.md`, `VLLM_KAGGLE_EVIDENCE.md`, `AWS_DISTRIBUTED_PLAN.md`, `KUBERNETES_RUNBOOK.md`.
+2. Compare every spoken number with its source: `QLORA_COMPARISON_EVIDENCE.md`, `VLLM_KAGGLE_EVIDENCE.md`, `AWS_DISTRIBUTED_PLAN.md`, `AWS_KUBERNETES_PLAN.md`, `KUBERNETES_RUNBOOK.md`.
 3. **Clean up:** `.venv/bin/python scripts/demo.py remove` stops the demo and deletes its database, files, containers and passwords, nothing else. `sh scripts/tensorramp.sh status` shows that the daily platform is untouched. End `caffeinate` with `exit`. Raw material stays in the ignored `recordings/`; video files are ignored everywhere in the repository.
 4. The owner decides whether and where it is published.

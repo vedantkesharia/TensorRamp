@@ -37,6 +37,8 @@ Drain backfills historical registry rows in bounded batches before delivery. The
 
 ## Isolated local server and live verification
 
+**Since 2026-12-30 the pinned version is 2.22.5** (security fix, same database layout); the numbers below are from the first installation.
+
 The project venv is Python 3.9.6 and still has neither `mlflow` nor `mlflow-skinny` installed. A loopback MLflow server/UI requires the full distribution pinned at `mlflow==2.22.1`; `mlflow-skinny` alone is not the selected server/UI dependency. No local MLflow image is needed.
 
 With approval, the Python 3.9/macOS ARM64 wheelhouse was staged at `.local/mlflow-wheelhouse/` and installed offline into `.local/mlflow-venv/`. It contains **76 wheels totaling exactly 155,681,661 file bytes** (155,840,512 filesystem-allocated bytes). The accompanying `.local/mlflow-requirements.lock` pins every package version and SHA-256; all 76 wheel hashes match. The lock is 7,825 bytes with SHA-256 `d89e4e7387d7cc1b1f7f24d98902387abd20cc5ca994fc8b9d983b5d55843faf`. The full package list and per-wheel hashes are in that lock. Largest wheels include `pyarrow==19.0.1` (30,701,112 bytes), `scipy==1.13.1` (30,324,538), and `mlflow==2.22.1` (29,003,480; SHA-256 `d9702186ba15e4537bd49364adc6256f3ccc03b00b79fcef4e3fda231eaf98b8`). `pip check` passed. The isolated venv occupies **527,896 KiB (~515.5 MiB)**; this wheel set is specific to macOS ARM64/Python 3.9 and is not suitable for a different platform or interpreter.

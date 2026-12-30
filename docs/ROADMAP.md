@@ -42,7 +42,7 @@ Migration 0030 adds the minimal pair row. Development is at 0030 without schema 
 
 **Completed (2026-12-29 UTC) — installation on an empty Linux machine in AWS**, with the whole chain, a restart and a hard reset. See `AWS_CPU_REHEARSAL.md`.
 
-**Next, not approved — release without a managed GPU** (decision of 2026-12-29, 0042): two CPU machines on AWS (**done** 2026-12-29), then the present Helm charts, scans, independent review, final regression and the demonstration video (R9). Order, criteria and cost: `RELEASE_PLAN.md`.
+**Next, not approved — release without a managed GPU** (decision of 2026-12-29, 0042): two CPU machines on AWS (**done** 2026-12-29), the present Helm charts and the scans (**done** 2026-12-30), then independent review, final regression and the demonstration video (R9). Order, criteria and cost: `RELEASE_PLAN.md`.
 
 **On hold — first AWS GPU validation** (the quota of 4 vCPU is active; the account plan is still the Free plan)**:** one session, one T4, at most 4 hours and $10. Commands: `AWS_GPU_RUNBOOK.md`; design: `AWS_GPU_VALIDATION_PLAN.md`. **Control plane verified in AWS; the GPU part is on hold: the account stays on the Free plan.** Afterwards, each separately approved: pretrained LoRA on a managed GPU and one GPU node on Kubernetes (`KUBERNETES_PLAN.md`).
 

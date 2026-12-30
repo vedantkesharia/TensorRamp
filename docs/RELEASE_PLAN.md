@@ -21,10 +21,10 @@ No earlier criterion was lowered: `PROJECT_ACCEPTANCE.md`, section 5, stays open
 |---|---|---|
 | R1 | Installation by the guide on an empty Linux machine | **Done** 2026-12-29 |
 | R2 | Control plane and worker on two machines, all stages of `AWS_DISTRIBUTED_PLAN.md` | **Done** 2026-12-29 |
-| R3 | The present Helm charts installed, drilled, backed up, restored and removed | **Local part done** 2026-12-29. Two AWS machines: **needs approval**, below |
+| R3 | The present Helm charts installed, drilled, backed up, restored and removed | **Done:** local 2026-12-29, two AWS machines 2026-12-30, there after repairs and repeated stages |
 | R4 | Scan for known vulnerabilities; every serious finding fixed or explained | **Done** 2026-12-30, results and remaining risks in `SECURITY_REVIEW.md` |
 | R5 | Review by somebody who did not write the code | **Open**, `REVIEW_PACKAGE.md` |
-| R6 | Full regression and browser suite on the released code | Passed 2026-12-29 before the commit (`TESTING.md`); repeat on the final commit |
+| R6 | Full regression and browser suite on the released code | Passed 2026-12-30 on the uncommitted final code (`TESTING.md`); repeat on the final commit |
 | R7 | README, console and documents name what is simulated or unverified | Done; check again at the end |
 | R8 | No secret or private file can enter Git | Checked by `test_repository_hygiene.py` at every run |
 | R9 | **A complete real end-to-end TensorRamp demonstration has been successfully rehearsed, recorded and reviewed** | Runbook and separate environment ready: `DEMO_RUNBOOK.md`. **Not recorded.** Comes after R3, R5 and R6 |
@@ -34,7 +34,9 @@ No earlier criterion was lowered: `PROJECT_ACCEPTANCE.md`, section 5, stays open
 ## Kubernetes in the cloud (R3)
 
 1. **On the Mac: done** on 2026-12-29. Results: `TESTING.md`; use: `KUBERNETES_RUNBOOK.md`.
-2. **Two machines in AWS with k3s: prepared, needs its own approval.** Exact proposal: `AWS_KUBERNETES_PLAN.md`; 3 hours, $2, about $0.50 expected. No EKS. It has to show whether k3s enforces our network rules and the limit of processes per pod.
+2. **Two machines in AWS with k3s: done** on 2026-12-30, about $0.27. k3s enforces our network rules and the limit of processes per pod. Results and faults: `AWS_KUBERNETES_PLAN.md`.
+
+**Open, for the owner to decide before the release:** a LoRA job cut off after its last checkpoint and before its result cannot finish (`SECURITY_REVIEW.md`). Release with this known limit, or change files that the Kaggle evidence names by hash.
 
 GPU pods stay unverified whatever these runs show.
 
@@ -54,6 +56,6 @@ A new run is justified only if the model, the locked packages or the CUDA worker
 
 ## Order
 
-1. ~~Two machines on AWS (R2)~~, done. 2. Charts on the Mac. 3. Charts on AWS (R3). 4. Scans (R4), possible at any time. 5. Independent review (R5). 6. Final regression (R6). 7. Rehearse, record and review the video (R9). Then release.
+1. ~~Two machines on AWS (R2)~~, done. 2. ~~Charts on the Mac~~, done. 3. ~~Charts on AWS (R3)~~, done. 4. ~~Scans (R4)~~, done. 5. Independent review (R5). 6. Final regression (R6). 7. Rehearse, record and review the video (R9). Then release.
 
-**Cost of what is left: about $0.50; limit $2.** Managed GPU work returns only if the owner decides on another machine with a GPU: `GPU_ROADMAP.md`.
+**What is left costs nothing.** Managed GPU work returns only if the owner decides on another machine with a GPU: `GPU_ROADMAP.md`.

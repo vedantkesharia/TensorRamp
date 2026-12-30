@@ -553,6 +553,45 @@
     "Jobs were submitted by a script, not in a browser"
    ],
    "source": "docs/AWS_DISTRIBUTED_PLAN.md"
+  },
+  {
+   "id": "aws-kubernetes",
+   "title": "Kubernetes on two machines",
+   "scope": "aws_rehearsal",
+   "date": "2026-12-30",
+   "summary": "The Helm charts on two machines in AWS with k3s. A training pod deleted, the network cut, a machine reset during training, and database and checkpoints deleted and restored from the backup.",
+   "facts": [
+    {
+     "label": "Pod deleted to result on the other machine",
+     "value": "9.9 s",
+     "note": "one sample; 2.5 s pause after each checkpoint",
+     "number": null
+    },
+    {
+     "label": "Largest loss difference after a machine reset",
+     "value": "0",
+     "note": "adapter identical, against the undisturbed job",
+     "number": null
+    },
+    {
+     "label": "Restored",
+     "value": "18 jobs, 56 checkpoints, 138 files",
+     "note": "all equal",
+     "number": null
+    },
+    {
+     "label": "Faults found on the way",
+     "value": "7 in TensorRamp and its scripts",
+     "note": "6 repaired, 1 open: a LoRA job cut off after its last checkpoint cannot finish",
+     "number": null
+    }
+   ],
+   "limitations": [
+    "CPU only, a small generated model",
+    "One sample per fault; several stages failed first and were repeated after a repair",
+    "Used through HTTPS by a program, not in a browser"
+   ],
+   "source": "docs/AWS_KUBERNETES_PLAN.md"
   }
  ]
 }

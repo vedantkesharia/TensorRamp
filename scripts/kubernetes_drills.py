@@ -497,7 +497,7 @@ def outside(checks):
         expect(checks, "grafana_dashboards", len(control.fetch(grafana + "/api/search?type=dash-db", password=password)) == 6)
         expect(checks, "grafana_needs_login", control.anonymous_refused(grafana + "/api/search"))
         results = site.one("SELECT count(*) AS n FROM managed_results")["n"]
-        site.wait(lambda: site.one("SELECT count(*) AS n FROM tracking_outbox WHERE state <> 'delivered'")["n"] == 0, "delivery to MLflow", 40)
+        site.wait(lambda: site.one("SELECT count(*) AS n FROM tracking_outbox WHERE state <> 'delivered'")["n"] == 0, "delivery to MLflow", 150)  # a publisher that was removed in the middle keeps its claim for 120 s
         experiments = [e["experiment_id"] for e in control.fetch(mlflow + "/api/2.0/mlflow/experiments/search", {"max_results": 100})["experiments"]]
         runs = control.fetch(mlflow + "/api/2.0/mlflow/runs/search", {"experiment_ids": experiments, "max_results": 1000}).get("runs", [])
         finished = [r for r in runs if r["info"]["status"] == "FINISHED"]

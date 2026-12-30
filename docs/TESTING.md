@@ -1,5 +1,31 @@
 # Testing
 
+## Kubernetes on two AWS machines, scans, final code (2026-12-30 UTC)
+
+**AWS:** every stage passed in the end, after repairs and repeated stages; not one uninterrupted run. Results, failures, cost: `AWS_KUBERNETES_PLAN.md`.
+
+**Repairs of this session, each with a test that failed before**
+
+| Fault | Test |
+|---|---|
+| Deadlock between a lease renewal and a new assignment | `test_dispatching_to_a_busy_worker_cannot_deadlock` |
+| Private folders opened to the group at each start | `test_a_restart_leaves_private_folders_private` |
+| An attempt lost because room was still being freed | `test_room_that_is_still_being_freed_does_not_cost_an_attempt` |
+| Backup refused right after its pod started | `test_backup_and_restore_wait_until_the_network_rules_know_their_pod` |
+| MLflow in the chart accepted foreign host names | `test_mlflow_in_the_chart_refuses_foreign_host_names` |
+
+**Separate runs; the numbers must not be added.**
+
+| Run | Result |
+|---|---|
+| Regression after the package updates, `full-20261230T004228` | 1,005 passed, 0 failed, 4 skipped |
+| Browser suite after them | **96 of 97.** The failure led to the deadlock and to the open fault of `SECURITY_REVIEW.md` |
+| Regression with the deadlock repaired, `full-20261230T005845` | 1,009 passed, 0 failed, 4 skipped |
+| Browser suite on that code | 97 of 97 |
+| Regression with the agent repaired, `full-20261230T011408` | 1,010 passed, 0 failed, 4 skipped |
+| **Regression on the final code** | FINAL_REGRESSION |
+| **Browser suite on the final code** | FINAL_BROWSER |
+
 ## Two real machines in AWS (2026-12-29, 21:22 to 21:41 UTC)
 
 `scripts/distributed_session.py`, 17 stages. **Passed at the first attempt.** Then, on the same machines and by a hand-written script: a hard reset of the worker machine during a job, passed. Results, times and limits: `AWS_DISTRIBUTED_PLAN.md`.

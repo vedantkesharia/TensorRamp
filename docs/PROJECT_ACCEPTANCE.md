@@ -75,10 +75,13 @@ These prove the training and serving code, **not** scheduling, isolation, manage
 
 **On two machines (`AWS_DISTRIBUTED_PLAN.md`):**
 
+- [x] Helm charts with k3s: recovery on the other machine, network loss, machine reset, alert, loss of all data and restore, 2026-12-30, after repairs (`AWS_KUBERNETES_PLAN.md`). CPU only
 - [x] Enrollment, training, five faults, quarantine, monitoring with an alert that began and ended, and restore between two real machines, 2026-12-29. CPU only, one sample per fault
 
 ## 6. Needed before anybody else may use it
 
+- [ ] A LoRA job cut off after its last checkpoint finishes: open fault, `SECURITY_REVIEW.md`
+- [ ] An alert for a failed nightly backup in Kubernetes
 - [x] TLS and secure cookies for the console, and a decision against an identity provider for now (0040)
 - [x] A tested restore of a backup, also on a second machine (2026-12-29)
 - [ ] Alerts that reach a person: e-mail is implemented; a real provider needs your settings and approval

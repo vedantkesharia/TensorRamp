@@ -142,7 +142,7 @@ export default function LandingPage() {
         <Section id="evidence">
           <h2 id="evidence-title" className={title}>What has been shown, and where</h2>
           <div className="mt-8 divide-y divide-line border-y border-line">
-            {[recovery, lost, find("kubernetes-operation"), tuning, vllm, resumed, distributed, aws, simulated].map((record) => (
+            {[recovery, lost, find("kubernetes-operation"), tuning, vllm, resumed, distributed, find("aws-kubernetes"), aws, simulated].map((record) => (
               <div key={record.id} className="grid gap-x-8 gap-y-1.5 py-4 md:grid-cols-[13rem_1fr_13rem]"><h3 className="font-semibold">{record.title}</h3><p className="max-w-[68ch] text-soft">{record.summary}</p><p className="md:text-right"><Scope value={record.scope} /></p></div>))}
           </div>
           <div className="mt-5 grid gap-x-8 gap-y-1.5 md:grid-cols-[13rem_1fr]"><h3 className="font-semibold">Not shown yet</h3><p className="max-w-[72ch] text-soft">One job trained across several machines, GPU jobs under TensorRamp’s own scheduler, GPUs in Kubernetes, and load beyond these small tests.</p></div>

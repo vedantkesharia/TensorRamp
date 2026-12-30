@@ -1,8 +1,8 @@
 # Kubernetes runbook
 
-**Scope: a local test cluster, CPU only.** No GPU, no cloud. Why it works this way: decision 0036. What is still missing for GPUs: `KUBERNETES_PLAN.md`.
+**Scope: a local test cluster, CPU only;** also shown with k3s on two AWS machines. No GPU. Why it works this way: decision 0036. What is still missing for GPUs: `KUBERNETES_PLAN.md`.
 
-**Status (2026-12-29): locally verified with the present charts** on Kubernetes 1.36.4: console over HTTPS in a real browser, restricted database accounts, alerts by e-mail, backup and restore, all earlier drills. Results: `TESTING.md`. For two machines in AWS: `AWS_KUBERNETES_PLAN.md`, prepared, not run.
+**Status (2026-12-29): locally verified with the present charts** on Kubernetes 1.36.4: console over HTTPS in a real browser, restricted database accounts, alerts by e-mail, backup and restore, all earlier drills. Results: `TESTING.md`. **2026-12-30:** also on two AWS machines with k3s, after repairs: `AWS_KUBERNETES_PLAN.md`. The repaired charts have not been repeated on the local cluster.
 
 ## Parts
 

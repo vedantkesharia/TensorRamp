@@ -35,6 +35,19 @@ No timing from the simulated GPU host is reported anywhere, because it would say
 | Container proven gone; GPU free again | `gpu_termination_seconds`, `reclamation_seconds`; exact times in `gpu_releases` |
 | Quarantined memory and duration | `gpu_reserved_bytes{state="quarantined"}`, `gpu_quarantine_seconds` |
 
+### Kubernetes on two AWS machines (2026-12-30)
+
+k3s v1.36.6 on two `m7i-flex.large` (2 vCPU, 8 GiB, x86-64); one of them also ran all services. **Not a comparison with the Mac:** other processors, other limits.
+
+| Eight short jobs, four per machine, seconds | Median | Range |
+|---|---:|---:|
+| Reserved to dispatched | 0.36 | 0.07–0.52 |
+| Pod created to workload ready | 3.18 | 2.65–3.78 |
+| Workload ready to result registered | 1.42 | 1.06–2.11 |
+| Result to capacity free | 0.59 | 0.27–0.85 |
+
+One sample each: pod deleted to capacity free 2.6 s, to the result on the other machine 9.9 s; new installation 31.3 s; restore of 18 jobs and 138 files 52.6 s.
+
 ### Local Kubernetes, charts of 2026-12-29 (shown on the landing page and in the console)
 
 The same Mac, versions and limits as in the section below. One run of all twelve drills, `.local/k8s/evidence/`. The services now also include console, alert receiver and restricted accounts. **Not a comparison with 2026-12-27:** code and charts changed in between.

@@ -195,7 +195,10 @@ remove)
   systemctl daemon-reload
   pkill -f containerd-shim-runc-v2.*k8s.io || true
   sleep 2
-  awk '$2 ~ "^/(run/k3s|var/lib/kubelet|var/lib/rancher|run/netns/cni)" {print $2}' /proc/self/mounts | sort -r | xargs -r -n1 umount
+  for _ in 1 2 3 4 5; do  # the last programs of a pod may hold a mount for some seconds
+    awk '$2 ~ "^/(run/k3s|var/lib/kubelet|var/lib/rancher|run/netns/cni)" {print $2}' /proc/self/mounts | sort -r | xargs -r -n1 umount && break
+    sleep 3
+  done
   for link in cni0 flannel-wg; do ip link delete "$link" 2>/dev/null || true; done
   rm -rf /etc/rancher /var/lib/rancher /var/lib/kubelet /run/k3s "$KEY"
   ! pgrep -f "$BIN/k3s" && [ ! -e /var/lib/rancher ] && echo "k3s is gone"

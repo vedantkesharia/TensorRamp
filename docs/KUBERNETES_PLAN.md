@@ -12,7 +12,7 @@
 
 ## Latest runs
 
-**2026-12-29, local, approved and done:** the present charts with console, alerts, backup and restricted accounts; 204 MB of downloads, $0. Results: `TESTING.md`. **Next, not approved:** two machines in AWS, `AWS_KUBERNETES_PLAN.md`.
+**2026-12-29, local, approved and done:** the present charts with console, alerts, backup and restricted accounts; 204 MB of downloads, $0. Results: `TESTING.md`. **2026-12-30, approved and done:** two machines in AWS with k3s, `AWS_KUBERNETES_PLAN.md`.
 
 ## Missing before a GPU pod may run
 

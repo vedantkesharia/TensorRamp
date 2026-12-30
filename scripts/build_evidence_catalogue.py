@@ -146,6 +146,14 @@ def build(engine):
          "facts": [fact("Results after five faults", "equal to the undisturbed job"), fact("Network cut for 3 minutes", "quarantined, released after proof", "a new attempt continued from the last checkpoint"),
                    fact("Worker machine reset", "continued from step 28 of 40"), fact("Backup restored on the other machine", "480 checkpoint files equal")],
          "limitations": ["CPU only, a small generated model", "One worker, one sample per fault", "Jobs were submitted by a script, not in a browser"], "source": "docs/AWS_DISTRIBUTED_PLAN.md"},
+        {"id": "aws-kubernetes", "title": "Kubernetes on two machines", "scope": "aws_rehearsal", "date": "2026-12-30",
+         "summary": "The Helm charts on two machines in AWS with k3s. A training pod deleted, the network cut, a machine reset during training, and database and checkpoints deleted and restored from the backup.",
+         "facts": [fact("Pod deleted to result on the other machine", "9.9 s", "one sample; 2.5 s pause after each checkpoint"),
+                   fact("Largest loss difference after a machine reset", "0", "adapter identical, against the undisturbed job"),
+                   fact("Restored", "18 jobs, 56 checkpoints, 138 files", "all equal"),
+                   fact("Faults found on the way", "7 in TensorRamp and its scripts", "6 repaired, 1 open: a LoRA job cut off after its last checkpoint cannot finish")],
+         "limitations": ["CPU only, a small generated model", "One sample per fault; several stages failed first and were repeated after a repair", "Used through HTTPS by a program, not in a browser"],
+         "source": "docs/AWS_KUBERNETES_PLAN.md"},
     ]}
 
 
