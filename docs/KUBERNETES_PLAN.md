@@ -1,6 +1,6 @@
 # Kubernetes and Helm: plan
 
-**Status (2026-12-27): steps 2 and 3 are implemented and locally verified, CPU only.** GPU parts are a profile for review. Operation: `KUBERNETES_RUNBOOK.md`. Decision: 0036.
+**Status (2026-12-29): steps 2 and 3 are implemented and locally verified, CPU only.** GPU parts are a profile for review. Operation: `KUBERNETES_RUNBOOK.md`. Decision: 0036.
 
 | Part of this plan | Status |
 |---|---|
@@ -10,27 +10,9 @@
 | GPU profile | **Partially completed**: renders and is tested offline; the agent refuses it |
 | GPU pod, device plugin, GPU release on Kubernetes | **Pending**; needs hardware and approval |
 
-## Next local run (proposal of 2026-12-29, NOT approved)
+## Latest runs
 
-**Goal:** the present charts, for the first time: console over HTTPS, alert receiver, nightly backup, restricted database roles. Then all eight drills again. CPU only, on the Mac, **$0**.
-
-**Downloads: about 270 MB (an estimate); stop above 500 MB.** Only for the console image, which was never built:
-
-| What | Size |
-|---|---|
-| `node:22-bookworm-slim`, ARM64, fixed by SHA-256 `c88745c2…` | 80 MB (read from the registry) |
-| npm packages exactly as in `package-lock.json`, checked by its hashes | about 190 MB (estimate: 75 MB for what is measured locally, the rest for the Linux builds) |
-| kind 0.33.0, Helm 4.3.3, `kindest/node` 1.36.4, Python packages for both other images | **0, still here** from last time |
-
-**Resources:** one control and two further node containers. With console and two agents the pods request about 4 GiB (3.2 GiB without them); their limits add up to more than the 7.7 GiB that Docker has, so memory is watched during the run. 10 CPUs. So **the development monitoring and the demo are stopped for that time** and started again afterwards. Disk about 5 GB, 330 GB are free. Expected 1 to 2 hours, most of it for repairs of what was never installed.
-
-**Steps:** build three images; create the cluster; install; two workers; console through a forward, with login and a job; alert that begins and ends; backup, then a restore into an empty database and volume; the eight drills; `helm uninstall`, install again with the old data; delete.
-
-**Work needed first, no approval needed:** `scripts/kubernetes_local.py` must build and load the console image, create its certificate and account, and get stages for console, alert and backup.
-
-**Cleanup:** `kubernetes_local.py delete --yes` removes the cluster with its data and secrets. Then the built console image and the Node.js image are removed, unless they are to be kept for the AWS session. Tools and evidence stay in the ignored `.local/k8s`. Development database, MLflow and monitoring are not part of the cluster.
-
-**AWS stays separate:** the k3s session of `RELEASE_PLAN.md` needs its own approval after this run.
+**2026-12-29, local, approved and done:** the present charts with console, alerts, backup and restricted accounts; 204 MB of downloads, $0. Results: `TESTING.md`. **Next, not approved:** two machines in AWS, `AWS_KUBERNETES_PLAN.md`.
 
 ## Missing before a GPU pod may run
 

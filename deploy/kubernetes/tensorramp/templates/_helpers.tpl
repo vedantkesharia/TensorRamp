@@ -19,6 +19,7 @@ securityContext:
   runAsUser: {{ .uid }}
   runAsGroup: {{ .uid }}
   fsGroup: {{ .uid }}
+  fsGroupChangePolicy: OnRootMismatch
   seccompProfile: {type: RuntimeDefault}
 {{- with .root.Values.nodeSelector }}
 nodeSelector: {{ toJson . }}

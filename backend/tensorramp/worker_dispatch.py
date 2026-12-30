@@ -76,7 +76,7 @@ def _lock_dispatch(session, dispatch_id, worker_id):
     probe = session.get(Dispatch, dispatch_id)
     if probe is None or probe.worker_id != worker_id:
         return None
-    session.get(Worker, worker_id, with_for_update=True, populate_existing=True)
+    session.get(Worker, worker_id, with_for_update={"key_share": True}, populate_existing=True)
     job = session.get(Job, probe.job_id, with_for_update=True, populate_existing=True)
     item = session.get(SupervisedJob, probe.job_id, with_for_update=True, populate_existing=True)
     row = session.get(Dispatch, dispatch_id, with_for_update=True, populate_existing=True)

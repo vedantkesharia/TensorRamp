@@ -30,8 +30,10 @@ A control plane that runs training jobs in containers on its own and on remote m
 2. Can an enrolled but hostile worker fill the disk, hold capacity for ever, or publish a false result that looks real? The first is known to be possible.
 3. Can capacity be released while its container still runs?
 4. Is there another local service that a website can reach through the browser? That was finding 8, and it was found late.
-5. Do two operations lock rows in different orders? That was finding 9.
+5. Do two operations lock rows in different orders? That was finding 9, and a second case was found on 2026-12-30 by chance. Is there a third?
 6. Is anything in the documents stronger than its evidence?
+7. A LoRA job that fails between its last checkpoint and its result cannot finish; this is known and open. Is there another point in the life of a job from which it cannot recover?
+8. The scan of 2026-12-30 left some published vulnerabilities in place as "not reachable". Is that true for each of them in this code?
 
 ## How to work
 
@@ -49,10 +51,12 @@ Commit first, so that the review names one exact state. Start a **new** Codex se
 > Work read-only: change no file, make no commit, use no network, no cloud account and no GPU, and never touch the environment `development`. You may run the tests listed below.
 >
 > 1. For each claim in the table "Where to look", try to disprove it from the code. Name the file and line that decides it.
-> 2. Answer the six questions of the package.
+> 2. Answer the eight questions of the package.
 > 3. Look for races between scheduler, worker server, supervisor and console, above all around leases, fencing tokens and the release of capacity.
 > 4. Compare README, the landing page (`frontend/app/page.tsx`) and `backend/tensorramp/evidence_catalogue.json` with the evidence documents: is anything claimed that was only simulated or run by hand?
 > 5. Check the Helm charts and `deploy/aws/` for rights, open ports and secrets.
+>
+> 6. Look closely at the newest changes: row locks in `leases.py`, `resources.py`, `remote_dispatch.py`, `worker_dispatch.py`; `fsGroupChangePolicy` and the MLflow guard in the charts; the raised versions in the lock files; `scripts/kubernetes_local.py` and `deploy/aws/kubernetes.sh`.
 >
 > Report every finding with: place, how to repeat it, what goes wrong, severity (critical, high, medium, low), a proposed test. Separate what you proved from what you suspect. End with what you did not look at. An empty list needs an explanation of what you tried.
 

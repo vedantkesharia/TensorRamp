@@ -134,7 +134,7 @@ export default function LandingPage() {
         <Section id="registry">
           <div className="grid gap-x-16 gap-y-8 lg:grid-cols-2">
             <div><h2 id="registry-title" className={title}>Results keep their history</h2><p className={cn(lead, "mt-5")}>A result is stored with its configuration, checkpoint lineage and hashes, and is never overwritten. An outbox delivers it to MLflow, so an outage of the tracking server loses nothing.</p></div>
-            <div><h3 className="heading text-[1.1875rem]">Missing is not zero</h3><p className="mt-2 max-w-[56ch] text-soft">Prometheus reads metrics through a database role that can only read. Five Grafana dashboards cover scheduling, recovery, workers, tracking and experiments. If a source stops answering, its value disappears and an alert says so.</p>
+            <div><h3 className="heading text-[1.1875rem]">Missing is not zero</h3><p className="mt-2 max-w-[56ch] text-soft">Prometheus reads metrics through a database role that can only read. Six Grafana dashboards cover scheduling, recovery, workers, tracking, experiments and access. If a source stops answering, its value disappears and an alert says so.</p>
               <h3 className="heading mt-7 text-[1.1875rem]">Manual and managed runs stay apart</h3><p className="mt-2 max-w-[56ch] text-soft">An imported notebook run is never shown as something the scheduler did, and a simulated GPU is never counted as a real one.</p></div>
           </div>
         </Section>
@@ -142,10 +142,10 @@ export default function LandingPage() {
         <Section id="evidence">
           <h2 id="evidence-title" className={title}>What has been shown, and where</h2>
           <div className="mt-8 divide-y divide-line border-y border-line">
-            {[recovery, lost, tuning, vllm, resumed, distributed, aws, simulated].map((record) => (
+            {[recovery, lost, find("kubernetes-operation"), tuning, vllm, resumed, distributed, aws, simulated].map((record) => (
               <div key={record.id} className="grid gap-x-8 gap-y-1.5 py-4 md:grid-cols-[13rem_1fr_13rem]"><h3 className="font-semibold">{record.title}</h3><p className="max-w-[68ch] text-soft">{record.summary}</p><p className="md:text-right"><Scope value={record.scope} /></p></div>))}
           </div>
-          <div className="mt-5 grid gap-x-8 gap-y-1.5 md:grid-cols-[13rem_1fr]"><h3 className="font-semibold">Not shown yet</h3><p className="max-w-[72ch] text-soft">Training on several physical machines, GPU jobs under TensorRamp’s own scheduler, GPUs in Kubernetes, and load beyond these small tests.</p></div>
+          <div className="mt-5 grid gap-x-8 gap-y-1.5 md:grid-cols-[13rem_1fr]"><h3 className="font-semibold">Not shown yet</h3><p className="max-w-[72ch] text-soft">One job trained across several machines, GPU jobs under TensorRamp’s own scheduler, GPUs in Kubernetes, and load beyond these small tests.</p></div>
         </Section>
 
         <Section id="stack">

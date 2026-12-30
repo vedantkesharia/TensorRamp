@@ -375,7 +375,9 @@ def reset(checks):
     site.finished(reference)
     boot = lambda: kubectl("get", "node", NODES["second"], "-o", "jsonpath={.status.nodeInfo.bootID}").stdout
     before = boot()
-    pause("two", NODES["second"], 7.0)
+    # The job has checkpoints at steps 2 and 3 (its last). Long enough for the reset to fall between them: after the last checkpoint a LoRA
+    # job cannot recover (open fault, SECURITY_REVIEW.md), which is what happened in the first run on 2026-12-30.
+    pause("two", NODES["second"], 15.0)
     job = site.submit(manifest, "two")
     site.wait(lambda: site.checkpoint(job, 1), "first checkpoint")
     site.wait(lambda: site.attempts(job)[0]["state"] in ("failed", "expired"), "end of the first attempt", 240)

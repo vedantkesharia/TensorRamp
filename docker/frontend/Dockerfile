@@ -10,6 +10,8 @@ COPY frontend/ ./
 # The landing page reads it from here, as in the repository.
 COPY backend/tensorramp/evidence_catalogue.json /backend/tensorramp/
 RUN node_modules/.bin/next build && rm -rf .next/cache && mkdir .next/cache
+# The package managers are not needed any more, and scanners report faults in what they bring along.
+RUN rm -rf /usr/local/lib/node_modules /opt/yarn-* /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg
 ENV NODE_ENV=production
 USER 65532:65532
 CMD ["node", "node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", "3100"]

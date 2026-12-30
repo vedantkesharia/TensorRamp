@@ -70,7 +70,7 @@ packages() {
   else
     .venv/bin/python -c 'import tomllib; print("\n".join(tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"]))' >.local/unlocked.txt
     .venv/bin/python -m pip install -q --disable-pip-version-check --only-binary=:all: -r .local/unlocked.txt
-    .local/mlflow-venv/bin/python -m pip install -q --disable-pip-version-check --only-binary=:all: mlflow==2.22.1
+    .local/mlflow-venv/bin/python -m pip install -q --disable-pip-version-check --only-binary=:all: mlflow==2.22.5
   fi
   # The project itself is not packaged: a path file needs no build tools from the network.
   printf '%s\n%s\n' "$PWD/backend" "$PWD/ml" >"$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/tensorramp.pth"

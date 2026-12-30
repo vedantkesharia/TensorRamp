@@ -66,7 +66,7 @@ def test_downloads_are_pinned():
         if "docker pull" in line:
             assert "@sha256" in line or '"$postgres"' in line or "xargs" in line, line
         if "pip install" in line and "--require-hashes" not in line:
-            assert "unlocked" in line or "mlflow==2.22.1" in line, line
+            assert "unlocked" in line or "mlflow==2.22.5" in line, line
     assert "sudo" not in script and "apt" not in script and "curl | " not in script
     overlay = yaml.compose((ROOT / "compose.observability.linux.yaml").read_text())
     assert "python:3.11.18-slim-trixie@sha256:" in yaml.serialize(overlay)

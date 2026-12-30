@@ -21,6 +21,7 @@ HOME_=/srv/tensorramp CODE=/srv/tensorramp/TensorRamp BIN=/usr/local/bin
 KEY=/srv/tensorramp-key HAND=/srv/tensorramp/handover GOT=/srv/tensorramp/downloads
 K3S=https://github.com/k3s-io/k3s/releases/download/v1.36.6%2Bk3s1
 IMAGES=/var/lib/rancher/k3s/agent/images
+export BUILDX_NO_DEFAULT_ATTESTATIONS=1  # with an attached build record Docker names the wrapper, Kubernetes the image
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml TENSORRAMP_CLUSTER=k3s PYTHONDONTWRITEBYTECODE=1
 address() { ip -4 -o route get 169.254.169.254 | grep -o 'src [0-9.]*' | cut -d' ' -f2; }
 get() {  # address, file, sha256
@@ -92,7 +93,8 @@ build)
   python() { docker build -q --provenance=false --build-arg "BASE=$BASE" "$@" .; }
   python --build-context "wheels=$GOT/control" --build-arg LOCK=docker/cuda-worker/host-requirements.lock -f docker/control-plane/Dockerfile -t tensorramp-control:local
   python --build-context "wheels=$GOT/mlflow" --build-arg LOCK=deploy/aws/mlflow.lock -f docker/mlflow/Dockerfile -t tensorramp-mlflow:local
-  python -f docker/exporter/Dockerfile -t tensorramp-exporter:local
+  # Its lock is for CPython 3.11; the image is the one of compose.observability.linux.yaml.
+  docker build -q --provenance=false --build-arg BASE=python:3.11.18-slim-trixie@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d -f docker/exporter/Dockerfile -t tensorramp-exporter:local .
   docker build -q --provenance=false -f docker/frontend/Dockerfile -t tensorramp-frontend:local .
   (cd scripts && ../.venv/bin/python build_cpu_lora_worker.py --approve-download)
   docker pull -q postgres:17@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a
@@ -124,6 +126,7 @@ join)
   ;;
 offer)
   systemctl stop handover 2>/dev/null || true
+  systemctl reset-failed handover 2>/dev/null || true  # its time limit leaves it marked as failed
   rm -rf "$HAND"
   install -d -m 755 "$HAND"
   "$CODE/.venv/bin/python" "$CODE/scripts/kubernetes_local.py" pack --output "$HAND/images"
@@ -164,9 +167,9 @@ reset)
     sleep 0.5
   done
   [ "${found:-}" ] || { echo "No training pod came to this machine" >&2; exit 1; }
-  sleep 10  # some checkpoints are accepted by then
+  sleep 6  # the checkpoint of step 2 is accepted by then, the last one is not
   sync -f "$HOME_/boot-before"
-  systemd-run --quiet --on-active=2 sh -c 'echo b >/proc/sysrq-trigger'
+  systemd-run --quiet --on-active=2 --timer-property=AccuracySec=100ms sh -c 'echo b >/proc/sysrq-trigger'
   echo "reset in 2 seconds"
   ;;
 back)

@@ -192,6 +192,42 @@ Separate runs; the numbers must not be added.
 
 Found by looking and by the tests, and fixed: QLoRA was described as saving memory although it used slightly more; both methods were compared with the base measurement of LoRA; the phone layout hid the resumed attempt; an old "in use" GPU report looked current; two quick filter changes lost the first one.
 
+## Present charts on a local cluster (2026-12-29, 22:50 to 23:02 UTC)
+
+**All twelve drills passed in one run on a fresh installation.** kind 0.33.0, Kubernetes 1.36.4, three node containers on one Mac, CPU only. Evidence: `.local/k8s/evidence/20261229T22….json` and `T23….json`; runs during development in `20261229-development/`. Afterwards the cluster was deleted. Downloads 204 MB, $0. One sample per fault.
+
+| Drill | Result |
+|---|---|
+| `bounds`, `restarts`, `preemption`, `reinstall`, `timings`, `outside` | As in the older table below; `outside` now also looks for the passwords of all restricted accounts and of the console in the logs |
+| `recovery` | Pod deleted: capacity free after 3.2 s, result after 8.3 s on the other node, equal to the uninterrupted run |
+| `lost-node` | Authority ended after 8.5 s (10 s lease), quarantine after 16.7 s (8 s limit), released 2.4 s after the return |
+| `console` **new** | Real Chrome over HTTPS with TLS 1.3: login, tenant with quota, approval of a node, LoRA job; its pod was deleted, and the job finished 20 s later. A copied cookie is worthless after signing out |
+| `client` **new** | The same way by a program; a job above the quota is refused. For places without a browser |
+| `alerts` **new** | Exporter taken away: alert after 94 s, end 19 s after its return, both by encrypted e-mail to a test server in the cluster |
+| `disaster` **new** | Backup by the nightly job, volumes of database and checkpoints deleted, installed again (15 s), restored (41 s): 9 jobs, 46 checkpoints, 130 files and nine tables equal. Nobody still signed in, no worker still valid, a second restore refused, a new job runs |
+
+**Faults found on the way, all fixed:** the landing page answered 500 in the image, because its evidence list was missing; the MLflow publisher waited for ever and silently, because its database account could not read the schema version; `helm upgrade --wait` never succeeded with backups on, because the backup volume had no user before the first night (now a test); the monitoring account was not made again after a lost database; the restore refused an empty store with an empty folder in it.
+
+**In development, not in the final run:** `restarts` failed once and `disaster` twice for these reasons, once `disaster` compared too early and `outside` asked Prometheus too early.
+
+## Final acceptance on this Mac (2026-12-29, 23:06 to 23:21 UTC)
+
+| Check | Result |
+|---|---|
+| Backend regression, one run, 17 groups side by side (`full-20261229T230639`) | **1,005 passed, 4 skipped, 0 failed** |
+| Browser suite, one run | 97 passed |
+| Complete demonstration by a script, real Chrome and real container | Passed: new tenant, LoRA job, container killed at step 40, finished after 57 s, both reservations released, one finished MLflow run, Grafana |
+| `deployment_acceptance.py --discard` | Passed in 69 s: recovery equal to the undisturbed job, 47 tables and 53 files restored |
+| Database against the migrations | No difference |
+| Original evidence | 41 of 41 hashes in five evidence documents found again in the kept files; 127 files registered in development equal |
+| AWS, read-only `audit` | No resource of this project left |
+
+**Not covered:** a rehearsal by a person, x86-64 images of the charts, Kubernetes on real machines, managed jobs on a physical GPU.
+
+## Browser suite and pages (2026-12-29)
+
+97 of 97 passed in one run, 36 s. Before it, a script opened 18 pages at 1440 × 900 light and dark and at 390 × 844: no error in the browser, no control without a name, one page too wide on a phone (*Observability* with an alert; fixed, with a test). By eye: cut-off environment name, first label of a time axis and tab bar on the phone, cut-off capacity table on the overview; all fixed.
+
 ## Local Kubernetes and Helm (2026-12-27 and 28 UTC)
 
 ### On the cluster: real pods, CPU only

@@ -161,6 +161,17 @@ test("a loading page says so", async ({ page }) => {
   await expect(page.locator("tbody tr")).toHaveCount(5);
 });
 
+test("a firing alert is readable on a phone", async ({ page }) => {
+  const alert = { name: "TensorRampAlertDelivery", state: "firing", severity: "warning", summary: "Prometheus cannot deliver alerts to the local receiver. They are visible only in Prometheus and Grafana.", active_at: new Date().toISOString() };
+  await page.route("**/v1/services", (route) => route.fulfill({ json: { checked_at: new Date().toISOString(), alerts_available: true, alert_rules: 26, alerts: [alert], services: [], dashboards: [] } }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/console/observability");
+  const summary = page.getByRole("cell", { name: /cannot deliver alerts/ });
+  await expect(summary).toBeVisible();
+  expect((await summary.boundingBox())!.width).toBeGreaterThan(200);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+});
+
 test("unknown alerts are not shown as zero", async ({ page }) => {
   await page.route("**/v1/services", (route) => route.fulfill({ json: { checked_at: new Date().toISOString(), alerts_available: false, alert_rules: 0, alerts: [], dashboards: [], services: ["Prometheus", "Metrics exporter", "Grafana", "MLflow"].map((name) => ({ name, status: "down", detail: "Not reachable.", url: null })) } }));
   await page.goto("/console");

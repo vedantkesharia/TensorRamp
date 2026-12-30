@@ -1,6 +1,6 @@
-# Scan for published vulnerabilities: proposal
+# Scan for published vulnerabilities
 
-**Status (2026-12-29): prepared, NOT approved, nothing downloaded.** Versions, sizes and hashes below were read from the release pages on this day. This is our own check, **not an independent audit**. For that: `REVIEW_PACKAGE.md`.
+**Status: approved and done on 2026-12-30 UTC.** About 362 MB of 400 downloaded, $0. Results: `SECURITY_REVIEW.md`. **Different from the plan:** the frontend image was not built on the Mac for lack of download budget; its base image was scanned and `npm audit` covers its packages. Versions, sizes and hashes below were read from the release pages on this day. This is our own check, **not an independent audit**. For that: `REVIEW_PACKAGE.md`.
 
 ## Tools
 

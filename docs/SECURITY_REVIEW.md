@@ -18,7 +18,7 @@ All were found by trying, not by reading alone. "Fixed" means that a test now fa
 | 6 | **Low** | A null byte in a text field gave "database unavailable" instead of "invalid", which looks like an outage | 503 instead of 422 | **Fixed**. `test_no_input_reaches_sql_or_breaks_a_route` |
 | 7 | **Low** | Node.js accepts a request with two `Host` headers and uses the first | Sent through the HTTPS edge | **Fixed**: refused with 400 |
 
-| 8 | **Medium** | MLflow answered requests made under any host name. A website could point its own name at 127.0.0.1 and read or delete runs through the browser of someone who had the page open | Reading under a foreign name gave 200 | **Fixed**: only this machine's names and origins. `test_mlflow_answers_only_requests_for_this_machine` with the real server. The MLflow in the charts is not changed; there the network rules keep others away |
+| 8 | **Medium** | MLflow answered requests made under any host name. A website could point its own name at 127.0.0.1 and read or delete runs through the browser of someone who had the page open | Reading under a foreign name gave 200 | **Fixed**: only this machine's names and origins. `test_mlflow_answers_only_requests_for_this_machine` with the real server. The MLflow in the charts got the same guard on 2026-12-30; there the network rules keep others away |
 | 9 | **Low** | Approving a worker's capacity could end in a deadlock with that worker's own request. PostgreSQL broke it off; nothing was half done | Seen twice in the PostgreSQL log | **Fixed**: one order of locks. `test_approving_capacity_waits_in_the_same_order_as_a_request` |
 
 Numbers 8 and 9 were found on the second day of the review (2026-12-28, evening), when the tests of findings 1 to 7 were read again and run again: all pass.
@@ -78,22 +78,63 @@ Tests: `test_access_review.py`, `test_console_https.py`, `test_console_security.
 
 Fixed versions: Python by hash (eight lock files), Node.js by `package-lock.json`, installed without install scripts, images by digest. The development environment on macOS has fixed direct versions, but not every version below them.
 
-**No scan for published vulnerabilities was possible:** none of these tools is installed, and all need the network. **Needs approval:**
-the exact proposal is `SCAN_PLAN.md`.
+**Scanned for published vulnerabilities on 2026-12-30 UTC,** next section. It is a snapshot: repeat it before every release.
 
 Python 3.9 on this Mac no longer gets security updates and has no TLS 1.3. The Linux installation uses 3.12.
 
-## Found after the review (2026-12-29)
+## Scan for published vulnerabilities (2026-12-30 UTC)
+
+**Our own scan, not an audit.** Tools, versions, hashes and limits: `SCAN_PLAN.md`. Trivy's Sigstore signature was checked against its release workflow before the first start. Gitleaks and Trivy saw our files only without network. Reports: `.local/scan/reports`, ignored by Git.
+
+| Tool | Object | Result |
+|---|---|---|
+| `npm audit` | 223 packages of the frontend | **0** |
+| Gitleaks | All files Git could take, and the whole history | 8 hits, **all false**: public file hashes and revisions of the Qwen model and dataset, and the words "token accounting" |
+| Trivy | Both charts, all Dockerfiles | **0 critical, 0 high.** 4 medium, wanted: the agent may create Pods in its own namespace; official images of Prometheus and Grafana, by digest |
+| `pip-audit` | Eight lock files, and the notebook's vLLM list | Many, sorted below. `exporter`: 0 |
+| Trivy | Six images | Debian packages: high ones in every image, **for none does Debian offer a fix yet**. Python: as `pip-audit` |
+
+**Repaired**
+
+| Finding | Reachable? | Repair |
+|---|---|---|
+| Starlette: a `Range` header costs much computing time (CVE-2025-62727, high) | **Yes, by an enrolled worker** that downloads a checkpoint | FastAPI 0.120.4, Starlette 0.49.3 |
+| MLflow: code execution through the path of a model (CVE-2025-11201, high) | Only for a program on the same machine or in the same Pod | MLflow 2.22.5, the last of its line; same database layout |
+| **Our own gap, found by reading the MLflow findings:** MLflow in the chart lacked the check of the host name (finding 8), so during a `port-forward` a website could have reached it | **Yes,** during that time | The chart passes the same guard. A foreign name gets 403, tried in the image |
+| Faults in npm's own packages inside the frontend image (1 critical) | No, npm never runs there | npm, npx, corepack and yarn removed from the image |
+
+**Left, with the reason**
+
+| Finding | Why it is not repaired now |
+|---|---|
+| anyio, false TLS partner for names with special letters (CVE-2026-63374, **critical**) | **Not reachable:** we use anyio only below the web server and open no connection with it. The repaired version needs Python 3.10; this Mac has 3.9 |
+| Starlette: limits of form data, `request.url`, Windows paths (up to high) | **Not reachable:** no route reads a form or `request.url`, no `StaticFiles`, no Windows. Same Python limit |
+| MLflow 2.22: reading and writing files, webhooks, missing rights (up to critical) | Repaired only in MLflow 3. **Reachable for programs on the same machine or in the same Pod,** not from the network or a website: loopback only, host check, no artifact service. It has no login. The step to version 3 changes its database and belongs in its own milestone |
+| PyTorch 2.8: a prepared checkpoint can run code in spite of `weights_only` (CVE-2026-24747, high) | **Remaining risk.** Only a worker that was already taken over could supply such a file, for its own job; it would run in the closed container of that job, without network or secrets. The control plane never opens the file. Repaired in 2.10, which changes the approved training image |
+| Transformers, aiohttp, urllib3, fsspec, pyarrow, datasets in the training image (up to high) | **Not reachable:** no network, no server, `trust_remote_code=False`, own generated model or pinned files with a hash |
+| `gosu` in the PostgreSQL image (Go library, 1 critical) | **Not reachable:** it only changes the user at the start. No newer image was fetched |
+| Lock file of the CUDA image, package list of the vLLM notebook | **Not changed:** evidence names them by hash. The CUDA image was never built; the notebook ran on Kaggle only. **Before a GPU session the CUDA list must be renewed** |
+
+**Largest remaining step:** Python 3.10 or newer on the development Mac. Until then the control plane cannot take the current Starlette and anyio.
+
+## Found after the review (2026-12-29 and 2026-12-30)
 
 | Finding | Consequence | Fixed |
 |---|---|---|
 | The event "admitted" of a GPU job passed the full identifier of the device to the console | People who may see the job could read the identity of the card; the interface promises a shortened label. No real GPU was ever connected | The API now shortens it everywhere; `test_events_name_a_gpu_only_by_its_label` |
 | Files of a job stayed on a worker for ever when its agent had been killed | Training data and checkpoints left behind, disk slowly full | The next agent removes them once every old container is proven gone |
+| A lease renewal, or a worker's report, and a new assignment to the same worker could wait for each other in PostgreSQL. Found by the browser suite | PostgreSQL broke off one of them; a healthy job lost its attempt | Locks on the worker row no longer block the foreign key of an assignment (`key_share`); `test_dispatching_to_a_busy_worker_cannot_deadlock` failed before |
+| On volumes that support group rights, Kubernetes opened private folders to the group at each start. Found with k3s in AWS | The worker agent refused its key folder and did not start again; PostgreSQL's data folder had the same setting | `fsGroupChangePolicy: OnRootMismatch` in both charts; `test_a_restart_leaves_private_folders_private` |
+| In k3s mode the installation script did not give the admission policy the name of the x86-64 training image | Every training pod refused: safe, but nothing could run | `scripts/kubernetes_local.py` passes the name |
+| Directly after a pod ended, Kubernetes could still count its CPU and answer "no room" to the next one. Found in AWS on two CPUs | The agent gave up at once; the job lost an attempt without having run | The agent waits up to 10 s; `test_room_that_is_still_being_freed_does_not_cost_an_attempt` |
+| k3s refuses the connections of a new pod until its network rules know it, a fraction of a second. Found in AWS | **Every try of a backup failed,** because it connected at once. The nightly backup would have failed too | `backup.sh` and `restore.sh` wait up to a minute; `test_backup_and_restore_wait_until_the_network_rules_know_their_pod` |
+| **OPEN: no alert reports a failed nightly backup in Kubernetes** | The fault above would have stayed unnoticed until somebody looked | Not built. Until then: `kubectl -n tensorramp-control get jobs` |
+| **OPEN: a LoRA job that loses its container after its last checkpoint and before its result cannot finish** | Every further attempt resumes at the last step, is refused by `llm_runner.py` and fails, until the job counts as failed. The checkpoints stay intact; no false result | Not repaired: `llm_runner.py` and `llm_artifacts.py` are named by hash in the Kaggle evidence and are part of the approved training image. Needs the owner's decision |
 
 ## Not examined
 
 - A real network with several machines, a real Linux host, a real GPU.
-- Faults inside PostgreSQL, Docker, Node.js, Next.js, Python packages. No scan for published vulnerabilities was run, because it needs the network.
+- Unpublished faults inside PostgreSQL, Docker, Node.js, Next.js, Python packages.
 - Load from many addresses at once.
 
 ## Repository

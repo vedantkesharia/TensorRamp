@@ -1,4 +1,4 @@
-# mlflow 2.22.1 server on Linux x86_64, CPython 3.12. From public PyPI metadata; pip checks each hash.
+# mlflow 2.22.5 server on Linux x86_64, CPython 3.12. From public PyPI metadata; pip checks each hash.
 alembic==1.16.5 --hash=sha256:e845dfe090c5ffa7b92593ae6687c5cb1a101e91fa53868497dbd79847f9dbe3
 annotated-doc==0.0.5 --hash=sha256:117bac03a25ede5df5440e855b32d556049ca169ead221505badf432fed4b101
 annotated-types==0.7.0 --hash=sha256:1f02e8b43a8fbbc3f3e0d4f0f4bfc8131bcb4eebe8849b8e5c773f3a1c582a53
@@ -37,8 +37,8 @@ mako==1.3.12 --hash=sha256:8f61569480282dbf557145ce441e4ba888be453c30989f879f0d6
 markdown==3.9 --hash=sha256:9f4d91ed810864ea88a6f32c07ba8bee1346c0cc1f6b1f9f6c822f2a9667d280
 markupsafe==3.0.4 --hash=sha256:8e124f974786f831d6043728e38296969d3579db8896fe004682f5758e613581
 matplotlib==3.9.4 --hash=sha256:173ac3748acaac21afcc3fa1633924609ba1b87749006bc25051c52c422a5d00
-mlflow==2.22.1 --hash=sha256:d9702186ba15e4537bd49364adc6256f3ccc03b00b79fcef4e3fda231eaf98b8
-mlflow-skinny==2.22.1 --hash=sha256:3b3f9a17a4b9e60c7683b3458909aff15f3c6f5dc898a6cec13a6efb939e7e79
+mlflow==2.22.5 --hash=sha256:5b95b5960e6726d0f9f7115b8593def2b339447d95d8a180caf84a3da121b407
+mlflow-skinny==2.22.5 --hash=sha256:c0e76ccd93f0ac97b0ed907ea7a404f1f53a260f52bf0b19425fc201c92b0188
 numpy==2.0.2 --hash=sha256:0123ffdaa88fa4ab64835dcbde75dcdf89c453c922f18dced6e27c90d1d0ec5a
 opentelemetry-api==1.41.1 --hash=sha256:a22df900e75c76dc08440710e51f52f1aa6b451b429298896023e60db5b3139f
 opentelemetry-sdk==1.41.1 --hash=sha256:edee379c126c1bce952b0c812b48fe8ff35b30df0eecf17e98afa4d598b7d85d

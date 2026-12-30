@@ -189,7 +189,7 @@ def dashboards(base):
         data = _parsed(path.read_text())
         if data and re.fullmatch(r"[\w-]+", data.get("uid") or ""):
             found.append({"title": data.get("title") or data["uid"], "url": f"{base}/d/{data['uid']}"})
-    return found
+    return sorted(found, key=lambda item: item["title"])
 
 
 def probe():

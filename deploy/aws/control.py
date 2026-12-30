@@ -97,7 +97,7 @@ def verify(address, private):
     check("grafana_datasource", lambda: fetch(GRAFANA + "/api/datasources/uid/tensorramp-prometheus/health", password=password)["status"] == "OK")
     check("grafana_dashboards", lambda: len(fetch(GRAFANA + "/api/search?type=dash-db", password=password)) == 6)
     check("grafana_needs_login", lambda: anonymous_refused(GRAFANA + "/api/search"))
-    check("mlflow_ready", lambda: fetch(MLFLOW + "/version").strip() == "2.22.1")
+    check("mlflow_ready", lambda: fetch(MLFLOW + "/version").strip() == "2.22.5")
     sockets = listening(subprocess.run(["ss", "-Hltn"], capture_output=True, text=True, check=True).stdout)
     check("private_services_on_loopback", lambda: LOOPBACK_PORTS <= set(sockets) and not exposed(sockets, address))
     checks["exposed_sockets"] = {"passed": not exposed(sockets, address), "value": [port for port, _ in exposed(sockets, address)]}

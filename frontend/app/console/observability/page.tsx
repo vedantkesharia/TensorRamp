@@ -26,14 +26,14 @@ export default function ObservabilityPage() {
     <>
       <PageHead title="Observability" source={services} asOf={data?.checked_at}>State of the monitoring services on this machine. Detailed metrics are in Grafana, which asks for its own login.</PageHead>
       {!data ? <Panel flush>{services.problem ? <Failure problem={services.problem} retry={services.refresh} /> : <Loading rows={6} />}</Panel> : (
-        <div className="grid gap-4 xl:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
           <Panel title="Services" flush><ServiceList services={data.services} />
             {stopped.length > 0 && <div className="border-t border-line px-4 py-3 text-[0.8125rem]">{stopped.some((item) => item.name !== "MLflow") && <><p className="font-medium">To start the monitoring services</p><p className="mt-0.5 break-words font-mono text-xs">{compose}</p></>}
               {stopped.some((item) => item.name === "MLflow") && <p className="text-faint">How to start MLflow for a delivery is described in <span className="font-mono text-xs">docs/MLFLOW_TRACKING.md</span>.</p>}</div>}</Panel>
           <div className="space-y-4">
             <Panel title="Alerts" flush>{!data.alerts_available ? <Empty title="Alert state is unknown">Prometheus is not reachable, so no rule is being evaluated. This does not mean that everything is healthy.</Empty>
               : data.alerts.length === 0 ? <Empty title="No alert is pending or firing">Prometheus evaluates {data.alert_rules} rules.</Empty>
-                : <Table caption="Alerts" compact rows={data.alerts} rowKey={(row) => `${row.name}-${row.active_at}-${row.summary}`} columns={[{ head: "Alert", cell: (row) => <span className="font-medium">{row.name}</span> }, { head: "State", cell: (row) => <Status value={row.state} /> }, { head: "Severity", cell: (row) => (row.severity ? words(row.severity) : "–") }, { head: "Summary", cell: (row) => row.summary ?? "–" }, { head: "Since", cell: (row) => <When value={row.active_at} /> }]} />}</Panel>
+                : <Table caption="Alerts" compact rows={data.alerts} rowKey={(row) => `${row.name}-${row.active_at}-${row.summary}`} columns={[{ head: "Alert", cell: (row) => <span className="font-medium">{row.name}</span> }, { head: "State", cell: (row) => <Status value={row.state} /> }, { head: "Severity", cell: (row) => (row.severity ? words(row.severity) : "–") }, { head: "Summary", className: "min-w-64", cell: (row) => row.summary ?? "–" }, { head: "Since", cell: (row) => <When value={row.active_at} /> }]} />}</Panel>
             <Panel title="Grafana dashboards">{data.dashboards.length ? <ul className="space-y-1.5 text-[0.8125rem]">{data.dashboards.map((item) => <li key={item.url}><External href={item.url}>{item.title}</External></li>)}</ul> : <p className="text-[0.8125rem] text-faint">Grafana is not running, so there is nothing to open.</p>}</Panel>
           </div>
         </div>

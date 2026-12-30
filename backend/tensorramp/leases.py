@@ -30,7 +30,8 @@ def claim(session, job_id, worker_id, seconds, *, launch_id=None, dispatch_owner
         raise ValueError("Lease duration must be between 1 and 300 seconds")
     # Inventory refresh and renewal both take the worker lock first.
     # Acquire it before job/inventory locks to avoid FK/refresh deadlocks.
-    worker = session.get(Worker, worker_id, with_for_update=True, populate_existing=True)
+    # key_share: the foreign key of a dispatch, inserted under the inventory lock, must not wait for this lock.
+    worker = session.get(Worker, worker_id, with_for_update={"key_share": True}, populate_existing=True)
     if worker is None:
         raise ValueError("Unknown worker")
     job = session.scalar(select(Job).where(Job.id == job_id).with_for_update().execution_options(populate_existing=True))
@@ -169,7 +170,7 @@ def renew(session, job_id, worker_id, token, seconds):
         raise ValueError("Lease duration must be between 1 and 300 seconds")
     if type(token) is not int or token < 1:
         raise ValueError("Invalid fencing token")
-    worker = session.scalar(select(Worker).where(Worker.id == worker_id).with_for_update().execution_options(populate_existing=True))
+    worker = session.scalar(select(Worker).where(Worker.id == worker_id).with_for_update(key_share=True).execution_options(populate_existing=True))
     if worker is None:
         return False
     job = session.scalar(select(Job).where(Job.id == job_id).with_for_update().execution_options(populate_existing=True))

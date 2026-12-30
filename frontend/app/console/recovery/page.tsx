@@ -110,7 +110,7 @@ export default function RecoveryPage() {
       <PageHead title="Checkpoints and recovery" source={summary} asOf={data?.as_of}>What happened to interrupted training, how much progress was kept and how long it took to continue.</PageHead>
       {summary.problem && !data && <Panel flush><Failure problem={summary.problem} retry={summary.refresh} /></Panel>}
       {managed && (
-        <div className="grid gap-4 xl:grid-cols-[1.1fr_1fr]">
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1.1fr_1fr]">
           <Panel title="Managed history"><Facts items={[
             { label: "Accepted checkpoints", value: count(data.checkpoints) }, { label: "Restores", value: count(data.restores) },
             { label: "Average restore", value: duration(data.restore_average_seconds), note: "small CPU workloads" }, { label: "Updates kept", value: count(data.kept_updates), note: "not repeated because of a checkpoint" },

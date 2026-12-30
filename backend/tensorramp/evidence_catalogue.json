@@ -11,18 +11,18 @@
    "id": "kubernetes-recovery",
    "title": "Recovery on another node",
    "scope": "kubernetes_cpu",
-   "date": "2026-12-27",
+   "date": "2026-12-29",
    "summary": "A training pod was deleted after its second checkpoint. The job continued on the other node and ended with the same adapter as an uninterrupted run.",
    "facts": [
     {
      "label": "Pod deleted to result",
-     "value": "6.3 s",
+     "value": "8.3 s",
      "note": "one sample; the workload pauses 2 to 2.5 s after each checkpoint",
      "number": null
     },
     {
      "label": "Pod deleted to capacity released",
-     "value": "2.4 s",
+     "value": "3.2 s",
      "note": "same drill",
      "number": null
     },
@@ -49,87 +49,87 @@
     "events": [
      {
       "kind": "job_enrolled",
-      "seconds": 0.016
+      "seconds": 0.033
      },
      {
       "kind": "resource_admitted",
-      "seconds": 0.17
+      "seconds": 0.112
      },
      {
       "kind": "policy_selected",
-      "seconds": 0.17
+      "seconds": 0.112
      },
      {
       "kind": "attempt_claimed",
-      "seconds": 0.561
+      "seconds": 0.199
      },
      {
       "kind": "container_created",
-      "seconds": 0.577
+      "seconds": 0.22
      },
      {
       "kind": "worker_ready",
-      "seconds": 3.379
+      "seconds": 3.41
      },
      {
       "kind": "attempt_failed",
-      "seconds": 6.058
+      "seconds": 6.875
      },
      {
       "kind": "reclaim_required",
-      "seconds": 6.059
+      "seconds": 6.876
      },
      {
       "kind": "container_removed",
-      "seconds": 6.078
+      "seconds": 6.905
      },
      {
       "kind": "resource_released",
-      "seconds": 6.079
+      "seconds": 6.907
      },
      {
       "kind": "admission_rejected",
-      "seconds": 6.225
+      "seconds": 7.211
      },
      {
       "kind": "job_reassigned",
-      "seconds": 6.449
+      "seconds": 7.304
      },
      {
       "kind": "resource_admitted",
-      "seconds": 6.737
+      "seconds": 7.73
      },
      {
       "kind": "policy_selected",
-      "seconds": 6.737
+      "seconds": 7.73
      },
      {
       "kind": "attempt_claimed",
-      "seconds": 6.897
+      "seconds": 7.988
      },
      {
       "kind": "container_created",
-      "seconds": 6.926
+      "seconds": 8.026
      },
      {
       "kind": "worker_ready",
-      "seconds": 8.962
+      "seconds": 10.757
      },
      {
       "kind": "attempt_completed",
-      "seconds": 9.991
+      "seconds": 12.057
      },
      {
       "kind": "reclaim_required",
-      "seconds": 9.992
+      "seconds": 12.057
      },
      {
       "kind": "container_removed",
-      "seconds": 10.377
+      "seconds": 12.581
      },
      {
       "kind": "resource_released",
-      "seconds": 10.377
+      "seconds": 12.582
      }
     ],
     "steps": 3,
@@ -138,9 +138,9 @@
       "fencing_token": 1,
       "place": "node one",
       "outcome": "pod deleted",
-      "start_seconds": 0.561,
-      "ready_seconds": 3.379,
-      "end_seconds": 6.058,
+      "start_seconds": 0.199,
+      "ready_seconds": 3.41,
+      "end_seconds": 6.875,
       "restored_step": null,
       "checkpoint_steps": [
        2
@@ -150,9 +150,9 @@
       "fencing_token": 2,
       "place": "node two",
       "outcome": "succeeded",
-      "start_seconds": 6.897,
-      "ready_seconds": 8.962,
-      "end_seconds": 9.991,
+      "start_seconds": 7.988,
+      "ready_seconds": 10.757,
+      "end_seconds": 12.057,
       "restored_step": 2,
       "checkpoint_steps": [
        3
@@ -165,18 +165,18 @@
    "id": "kubernetes-lost-node",
    "title": "Lost node",
    "scope": "kubernetes_cpu",
-   "date": "2026-12-27",
+   "date": "2026-12-29",
    "summary": "A node was frozen. Its authority ended with the lease, its capacity was quarantined and became free only after the node proved that the container had ended.",
    "facts": [
     {
      "label": "Authority ended",
-     "value": "8.6 s",
+     "value": "8.5 s",
      "note": "with a 10 s lease; the default is 30 s",
      "number": null
     },
     {
      "label": "Capacity quarantined",
-     "value": "16.9 s",
+     "value": "16.7 s",
      "note": "with an 8 s limit; the default is 120 s",
      "number": null
     },
@@ -197,12 +197,12 @@
    "id": "kubernetes-preemption",
    "title": "Preemption at a checkpoint",
    "scope": "kubernetes_cpu",
-   "date": "2026-12-27",
+   "date": "2026-12-29",
    "summary": "A more important job took the capacity. The running job stopped at a checkpoint and later resumed from it.",
    "facts": [
     {
      "label": "Request to confirmed end",
-     "value": "3.6 s",
+     "value": "3.8 s",
      "note": "includes waiting for the next checkpoint",
      "number": null
     },
@@ -223,24 +223,24 @@
    "id": "kubernetes-timings",
    "title": "Dispatch and start",
    "scope": "kubernetes_cpu",
-   "date": "2026-12-27",
+   "date": "2026-12-29",
    "summary": "Eight short jobs, four per node.",
    "facts": [
     {
      "label": "Reserved to dispatched",
-     "value": "0.30 s",
+     "value": "0.39 s",
      "note": "median of 8",
      "number": null
     },
     {
      "label": "Pod created to training ready",
-     "value": "1.60 s",
+     "value": "1.49 s",
      "note": "median of 8",
      "number": null
     },
     {
      "label": "Result to capacity free",
-     "value": "0.33 s",
+     "value": "0.27 s",
      "note": "median of 8",
      "number": null
     }
@@ -250,6 +250,45 @@
     "Images were already on the nodes"
    ],
    "source": "docs/BENCHMARKING.md"
+  },
+  {
+   "id": "kubernetes-operation",
+   "title": "Operation: console, alert, loss of all data",
+   "scope": "kubernetes_cpu",
+   "date": "2026-12-29",
+   "summary": "A person's way through the console in a real browser over HTTPS, with a deleted training pod; an alert that began and ended by e-mail; database and checkpoints deleted and restored from the backup.",
+   "facts": [
+    {
+     "label": "Pod deleted to finished job, in the browser",
+     "value": "20 s",
+     "note": "one sample; 1.5 s pause after each checkpoint",
+     "number": null
+    },
+    {
+     "label": "Fault to alert",
+     "value": "94 s",
+     "note": "of these 60 s are the rule's waiting time",
+     "number": null
+    },
+    {
+     "label": "Restored",
+     "value": "9 jobs, 46 checkpoints, 130 files",
+     "note": "all equal",
+     "number": null
+    },
+    {
+     "label": "New installation and restore",
+     "value": "55 s",
+     "note": "a small database; images were already on the nodes",
+     "number": null
+    }
+   ],
+   "limitations": [
+    "Test mail server inside the cluster",
+    "The backup was in the same cluster; its volume was not lost",
+    "One sample each"
+   ],
+   "source": "docs/TESTING.md"
   },
   {
    "id": "vllm-lora",

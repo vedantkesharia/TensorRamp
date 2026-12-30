@@ -134,8 +134,8 @@ export default function ExperimentsPage() {
       )}
       {!ready ? items.length === 0 && list.data ? null : <Panel flush>{problem ? <Failure problem={problem} retry={() => { list.refresh(); first.refresh(); second.refresh(); }} /> : <Loading rows={8} />}</Panel> : (
         <>
-          <div className="grid items-start gap-4 xl:grid-cols-2"><Loss details={details} names={names} /><Performance details={details} names={names} /></div>
-          <div className="grid items-start gap-4 xl:grid-cols-2">
+          <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2"><Loss details={details} names={names} /><Performance details={details} names={names} /></div>
+          <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
             <Quality details={details} names={names} />
             <div className="min-w-0 space-y-4">
               {details.map((detail, index) => (

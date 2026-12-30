@@ -57,7 +57,7 @@ export default function SchedulerPage() {
             { label: "Preemptions", value: count(total(data.preemptions)), note: data.preemptions.map((row) => `${count(row.count)} ${row.key.replaceAll("_", " ")}`).join(", ") || undefined },
           ]} /></Panel>
           {!idle && (
-            <div className="grid gap-4 xl:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
               <Panel title="Why jobs had to wait" note="Refused admissions in the whole history, by reason. One job can be counted several times.">{data.rejections.length ? <Bars label="Refused admissions" rows={data.rejections.map((row) => ({ key: row.key, name: words(row.key), value: row.count }))} /> : <Empty title="No admission was refused" />}</Panel>
               <Panel title="Phases of a preemption" note="Averages of completed preemptions with all three times recorded">{data.preemption_phases.some((row) => row.samples) ? <Bars label="Preemption phases" format={duration} rows={data.preemption_phases.map((row) => ({ key: row.phase, name: phases[row.phase] ?? words(row.phase), value: row.average_seconds ?? 0, note: `${count(row.samples)} samples` }))} /> : <Empty title="No completed preemption" />}
                 {data.policies.length > 0 && <><h3 className="mb-2 mt-5 text-[0.8125rem] font-semibold">Pools by ordering policy</h3><Bars label="Pools by policy" rows={data.policies.map((row) => ({ key: row.key, name: words(row.key), value: row.count }))} /></>}</Panel>

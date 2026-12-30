@@ -2,6 +2,20 @@
 
 **Full list by strength of evidence:** `PROJECT_ACCEPTANCE.md`.
 
+## Charts of today on a local cluster (2026-12-29; no migration)
+
+Three node containers on one Mac, CPU only, $0, deleted afterwards. Twelve drills passed in one run: `TESTING.md`.
+
+| Capability | Status |
+|---|---|
+| Console over HTTPS in a real browser, restricted database accounts, MLflow, Prometheus, Grafana | **Locally verified** in the cluster |
+| Alert that began and ended, both by encrypted e-mail | **Locally verified**, test mail server |
+| Nightly backup, loss of database and checkpoints, restore into a new installation | **Locally verified**; the backup stays in the same cluster and is not encrypted |
+| Recovery on the other node, lost node, preemption, restarts, reinstallation, complete removal | **Locally verified** |
+| The same on two AWS machines with k3s (`AWS_KUBERNETES_PLAN.md`) | Scripts implemented; tool and order of stages **simulated**. **Pending approval** |
+| x86-64 images of control plane, MLflow and frontend | Recipes exist; **never built** |
+| GPU pods | **Pending** |
+
 ## Control plane and worker on two machines (2026-12-29; no migration)
 
 Two CPU machines in AWS, 19 minutes, about $0.07, removed afterwards. **No GPU.** Details: `AWS_DISTRIBUTED_PLAN.md`.
@@ -16,7 +30,7 @@ Two CPU machines in AWS, 19 minutes, about $0.07, removed afterwards. **No GPU.*
 | Schedule in AWS and timers that end a machine | Created and active, also after the reset. They never had to act |
 | Environment `demo` for recordings (`scripts/demo.py`) | Implemented; **locally verified** with a real job, a killed container, MLflow, Prometheus and Grafana |
 | Way back to the same page after an expired session | Fault found by the browser suite. Fixed, with a test |
-| Charts of today on a cluster | **Pending approval** |
+| Charts of today on a cluster | See the next section |
 
 ## Release without a managed GPU; two machines prepared (2026-12-29; no migration)
 
@@ -61,7 +75,9 @@ One empty Ubuntu 24.04 machine in AWS, removed afterwards; about $0.13. **No GPU
 | Console, alert receiver, nightly backup in the charts | Implemented; rendered offline. Backup script **locally verified** with a restore |
 | Alert receiver on the AWS control plane | Implemented; rehearsed offline |
 | Rehearsal on an independent Linux machine | **Pending**, needs approval (`AWS_CPU_REHEARSAL.md`) |
-| Scan for known vulnerabilities; independent review | **Pending** (`SECURITY_REVIEW.md`, `REVIEW_PACKAGE.md`) |
+| Scan for published vulnerabilities | **Done** 2026-12-30; repairs and remaining risks in `SECURITY_REVIEW.md` |
+| Recovery of a LoRA job after its last checkpoint, before its result | **Open fault**, `SECURITY_REVIEW.md` |
+| Independent review | **Pending** (`REVIEW_PACKAGE.md`) |
 
 ## Release readiness: HTTPS, recovery, alerts, Linux, review (2026-12-28 UTC)
 

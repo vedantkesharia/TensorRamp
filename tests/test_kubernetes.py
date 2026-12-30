@@ -193,11 +193,31 @@ def test_unrecorded_pods_and_foreign_pods(cluster, runtime, launch):
 
 def test_a_released_pod_that_no_node_took_is_provably_unstarted(cluster, runtime, launch, monkeypatch):
     owner, staging, container_id = launch()
+    monkeypatch.setattr("tensorramp.kubernetes_runtime.ROOM_SECONDS", 0.5)
     monkeypatch.setattr(cluster, "run", lambda *_: cluster.pods[pod_name(owner)].update(
         status={"conditions": [{"type": "PodScheduled", "status": "False", "reason": "Unschedulable"}]}))
     with pytest.raises(RuntimeError, match="no room"):
         runtime.start(owner, container_id, staging, None)
     assert runtime.remove(owner, container_id, False) == container_id
+
+
+def test_room_that_is_still_being_freed_does_not_cost_an_attempt(cluster, runtime, launch, monkeypatch):
+    """The scheduler may count the pod before for a moment longer. Seen with two CPUs on 2026-12-30: "Insufficient cpu", attempt lost."""
+    owner, staging, container_id = launch()
+    run, looks = cluster.run, []
+    monkeypatch.setattr(cluster, "run", lambda name: cluster.pods[name].update(
+        status={"conditions": [{"type": "PodScheduled", "status": "False", "reason": "Unschedulable"}]}))
+    get = cluster.get
+
+    def later(name):
+        looks.append(name)
+        if len(looks) == 4:
+            run(name)
+        return get(name)
+    monkeypatch.setattr(cluster, "get", later)
+    process = runtime.start(owner, container_id, staging, None)
+    assert process is not None and len(looks) >= 4
+    runtime.remove(owner, container_id, False)
 
 
 @pytest.mark.parametrize("where", [{"node": "node-b"}, {"image": "docker.io/library/other@sha256:" + "c" * 64}])
@@ -534,3 +554,36 @@ echo equal
     done = subprocess.run(["docker", "run", "--rm", "-i", "--pull=never", "--network=none", "--tmpfs", "/tmp:exec,mode=1777", "-v", f"{ROOT}/deploy/kubernetes/tensorramp/files/backup.sh:/backup.sh:ro",
                            "--entrypoint", "bash", "postgres:17", "-c", script], capture_output=True, text=True, timeout=120)
     assert done.returncode == 0 and done.stdout.strip().endswith("equal"), done.stdout[-500:] + done.stderr[-800:]
+
+
+@needs_helm
+def test_mlflow_in_the_chart_refuses_foreign_host_names():
+    """Otherwise a website could reach it through the browser of somebody with an open port-forward."""
+    command = next(c["command"] for c in templates(render("tensorramp", *API))["mlflow"]["containers"] if c["name"] == "mlflow")
+    assert command[command.index("--gunicorn-opts") + 1] == "-c /opt/mlflow_guard.py"
+    assert "COPY backend/tensorramp/mlflow_guard.py /opt/mlflow_guard.py" in (CHARTS.parents[1] / "docker/mlflow/Dockerfile").read_text()
+
+
+@needs_helm
+def test_a_restart_leaves_private_folders_private():
+    """Without this policy Kubernetes gives the group rights to every file at each start, on all volumes that kind does not have.
+    PostgreSQL and the worker agent then refuse their own folders. Found with k3s on two machines, 2026-12-30."""
+    pods = {**templates(render("tensorramp", *API, *CONSOLE)), **templates(render("tensorramp-worker", *WORKER))}
+    grouped = {name: pod["securityContext"] for name, pod in pods.items() if "fsGroup" in pod.get("securityContext", {})}
+    assert {"postgres", "worker-server", "mlflow"} <= set(grouped) and any(name.startswith("agent") for name in grouped)
+    assert all(context.get("fsGroupChangePolicy") == "OnRootMismatch" for context in grouped.values())
+
+
+@pytest.mark.parametrize("script", ["backup.sh", "restore.sh"])
+@pytest.mark.parametrize("opens", [True, False])
+def test_backup_and_restore_wait_until_the_network_rules_know_their_pod(script, opens, tmp_path):
+    """k3s refuses a new pod's connections for a fraction of a second. On 2026-12-30 all three tries of a backup failed on that."""
+    source = (ROOT / "deploy/kubernetes/tensorramp/files" / script).read_text()
+    wait = source.split("# Wait for the database.")[1].split("# Reachable.")[0]
+    assert not any(word in source.split("# Wait for the database.")[0].split("set -eu")[1] for word in ("psql", "pg_dump", "pg_restore"))
+    (tmp_path / "pg_isready").write_text(f'#!/bin/sh\necho x >>"{tmp_path}/tries"\n[ {int(opens)} = 1 ] && [ "$(wc -l <"{tmp_path}/tries")" -ge 3 ]\n')
+    (tmp_path / "sleep").write_text("#!/bin/sh\n")
+    for name in ("pg_isready", "sleep"):
+        (tmp_path / name).chmod(0o755)
+    done = subprocess.run(["sh", "-euc", "#" + wait + "echo reachable"], capture_output=True, text=True, timeout=30, env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"})
+    assert (done.returncode == 0 and "reachable" in done.stdout) if opens else (done.returncode == 1 and "not reachable" in done.stderr)

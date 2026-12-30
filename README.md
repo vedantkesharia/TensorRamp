@@ -2,7 +2,11 @@
 
 **A small, self-hosted control plane for training and evaluating open-weight language models.** It decides which job may use which processor or GPU, starts it in an isolated container, keeps its checkpoints, recovers it after a failure, and records what happened.
 
-> **State, 2026-12-29.** Everything on CPU is verified on one development Mac and on one empty Linux machine. LoRA, QLoRA and vLLM were measured on real GPUs, but **by hand on Kaggle, outside TensorRamp's control. TensorRamp has not yet managed a job on a physical GPU.** See [What is verified](#what-is-verified) and [Limits](#limits).
+> **State, 2026-12-29.** Everything on CPU is verified on one development Mac, including a local Kubernetes cluster, and on Linux machines in AWS. LoRA, QLoRA and vLLM were measured on real GPUs, but **by hand on Kaggle, outside TensorRamp's control. TensorRamp has not yet managed a job on a physical GPU.** See [What is verified](#what-is-verified) and [Limits](#limits).
+
+![A job whose container was killed at step 40 and that continued from there](docs/images/console/recovery.png)
+
+*A real CPU job in the console: its container was killed after step 40, and the second attempt continued from that checkpoint.*
 
 | | |
 |---|---|
@@ -86,7 +90,13 @@ Every result goes to MLflow through an outbox in the database: it arrives late r
 - **Security:** HTTPS with `__Host-` cookies, Argon2id, mutual TLS plus a revocable credential for workers, six restricted database roles, containers without network or rights, encrypted secrets in backups. Reviewed internally only. [SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md)
 - **Backup and restore** of the whole platform into an empty environment, with every table and file compared. [BACKUP_AND_RECOVERY.md](docs/BACKUP_AND_RECOVERY.md)
 
-![Grafana dashboard of the control plane](docs/images/observability/tensorramp-control-plane.png)
+| Finished job | Manual GPU experiments |
+|---|---|
+| ![Result of a managed CPU job with its loss curve](docs/images/console/result.png) | ![LoRA against QLoRA, run by hand on Kaggle](docs/images/console/experiments.png) |
+| **vLLM benchmark, run by hand** | **Grafana after the killed container** |
+| ![vLLM benchmark analysis](docs/images/console/inference.png) | ![Grafana dashboard for reliability and recovery](docs/images/console/grafana-reliability.png) |
+
+Pictures of 2026-12-29 from the demonstration environment, without edits. The job is a small generated model on the CPU.
 
 ## Set up
 
@@ -146,7 +156,9 @@ The complete list: [PROJECT_ACCEPTANCE.md](docs/PROJECT_ACCEPTANCE.md).
 
 - **No managed GPU job yet.** Pretrained LoRA, QLoRA and vLLM serving are not available as managed jobs. No machine with a GPU is available to the project, so this stays open: [RELEASE_PLAN.md](docs/RELEASE_PLAN.md), [GPU_ROADMAP.md](docs/GPU_ROADMAP.md).
 - Control plane and worker ran on two machines once, with one worker and one sample per fault: [AWS_DISTRIBUTED_PLAN.md](docs/AWS_DISTRIBUTED_PLAN.md).
-- No independent security review, and no scan for known vulnerabilities. **Do not put it on the internet.**
+- No independent security review. Our own scan for published vulnerabilities (2026-12-30) led to repairs and left some known ones, each with its reason, in `docs/SECURITY_REVIEW.md`. **Do not put it on the internet.**
+- In Kubernetes no alert reports a failed nightly backup; look at `kubectl get jobs`.
+- A LoRA job that loses its container between its last checkpoint and its result cannot finish; it is reported as failed.
 - One organization, one PostgreSQL without a standby, no second factor. Containers share the kernel, so run only images you trust.
 - Benchmarks are single pilots on one GPU type, not general statements.
 

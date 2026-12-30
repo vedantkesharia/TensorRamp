@@ -80,7 +80,7 @@ export default function OverviewPage() {
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
         <div className="min-w-0 space-y-4">
           <Panel title="Ended attempts" note="Managed attempts per day, UTC" flush={data.activity.length === 0}><Activity days={data.activity} period={data.activity_days} latest={data.latest_attempt_ended_at} /></Panel>
-          <Panel title="Capacity" note={data.capacity.gpu_execution_note} flush><CapacityTable capacity={data.capacity} /></Panel>
+          <Panel title="Capacity" note={data.capacity.gpu_execution_note} flush><CapacityTable capacity={data.capacity} brief /></Panel>
           <Panel title="Recent recoveries" note="Managed jobs that needed more than one attempt" actions={<Link className="text-[0.8125rem] underline decoration-line-strong underline-offset-2" href="/console/recovery">Recovery history</Link>} flush>
           <AttemptsSummary rows={data.recent_recoveries.slice(0, 5)} empty={<Empty title="No managed recovery in this environment">Verified recoveries from earlier experiments are on the recovery page.</Empty>} />
         </Panel>

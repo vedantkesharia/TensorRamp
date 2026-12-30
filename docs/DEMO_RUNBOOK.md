@@ -109,19 +109,21 @@ Calm, about 130 words a minute. Text in brackets is an instruction.
 
 ## Measured in the rehearsal
 
-A script clicked through scenes 1 to 10 in Chrome on 2026-12-29. **That was no recording and no rehearsal by a person.**
+A script clicked through scenes 1 to 10 in Chrome on 2026-12-29, twice; the table shows the second run, on the final code. **That was no recording and no rehearsal by a person.**
 
 | Moment | Seconds after *Submit job* |
 |---|---:|
 | First checkpoint visible | 2.3 |
-| Step 40 of 100, container killed | 18 |
-| Finished, loss curve and MLflow entry visible | 55 |
+| Step 40 of 100, container killed | 21 |
+| Finished, loss curve visible | 57 |
 | Same job without a failure, checkpoint every 10 steps | about 27 |
 
 - The loss went from 2.63 to 2.47. Its axis does not start at zero, and the page says so.
 - Every page answered in about a second, without an error in the browser. `prepare` took about 30 s, `invite` about 10 s.
-- **So scene 6 has 55 s of real time for 80 s of film: speak first, then submit, or hold longer on the timeline of both attempts.**
+- **So scene 6 has 57 s of real time for 80 s of film: speak first, then submit, or hold longer on the timeline of both attempts.**
 - Scene 3 (`invite`) and scene 4 were tried separately, `kill-agent` not yet.
+
+- **One alert fires because of the kill,** `TensorRampJobsFailed`, for about 15 minutes: Grafana and the console show it. Say so; it is genuine. `TensorRampAlertDelivery` means that the platform was restarted some minutes ago: wait until it ends before recording.
 
 **Expected on the screen:** `invite` ends with "Agent runs. Capacity offered: 1 core, 2 GiB"; `kill-container` prints "Training container … killed. Last accepted checkpoint: step …". The job page then shows *Failed* for attempt 1, *continues from step …* for attempt 2, and at the end *Succeeded* with two released reservations.
 

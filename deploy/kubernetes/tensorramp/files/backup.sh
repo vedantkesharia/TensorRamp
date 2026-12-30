@@ -2,6 +2,14 @@
 # One backup of a cluster: the database first, then the checkpoint files, which never change once they are published. A backup gets
 # its name only when it is complete. Environment: PGHOST, PGUSER, PGPASSWORD, PGDATABASE, KEEP. Volumes: /data (read only), /backups.
 set -eu
+# Wait for the database. A cluster may refuse a new pod's connections until its network rules know the pod.
+tries=0
+until pg_isready -q -t 2; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 60 ] || { echo "The database is not reachable" >&2; exit 1; }
+  sleep 1
+done
+# Reachable.
 umask 077
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 rm -rf /backups/unfinished-*

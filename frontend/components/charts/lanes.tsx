@@ -38,7 +38,7 @@ export function AttemptLanes({ lanes, length, label, animate }: { lanes: readonl
           })}
           <div className="grid gap-x-3 sm:grid-cols-[8.5rem_1fr]"><span className="hidden sm:block" />
             <div className="relative h-6 border-t border-line-strong">
-              {ticks(length).map((tick) => <span key={tick} className="numeric absolute top-1 -translate-x-1/2 whitespace-nowrap text-[0.6875rem] text-faint before:absolute before:-top-1 before:left-1/2 before:h-1 before:w-px before:bg-line-strong" style={{ left: percent(tick, length) }}>{duration(tick)}</span>)}
+              {ticks(length).map((tick) => <span key={tick} className="numeric absolute top-1 -translate-x-1/2 max-sm:first:translate-x-0 max-sm:first:before:left-0 whitespace-nowrap text-[0.6875rem] text-faint before:absolute before:-top-1 before:left-1/2 before:h-1 before:w-px before:bg-line-strong" style={{ left: percent(tick, length) }}>{duration(tick)}</span>)}
             </div>
           </div>
         </div>
@@ -74,7 +74,7 @@ export function StepLanes({ runs, label }: { runs: readonly StepRun[]; label: st
           ))}
           <div className="grid gap-x-3 sm:grid-cols-[8.5rem_1fr]"><span className="hidden sm:block" />
             <div className="relative h-6 border-t border-line-strong">
-              {ticks(length).filter(Number.isInteger).map((tick) => <span key={tick} className="numeric absolute top-1 -translate-x-1/2 text-[0.6875rem] text-faint" style={{ left: percent(tick, length) }}>{tick}</span>)}
+              {ticks(length).filter(Number.isInteger).map((tick) => <span key={tick} className="numeric absolute top-1 -translate-x-1/2 max-sm:first:translate-x-0 text-[0.6875rem] text-faint" style={{ left: percent(tick, length) }}>{tick}</span>)}
             </div>
           </div>
         </div>

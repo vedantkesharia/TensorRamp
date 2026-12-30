@@ -201,7 +201,8 @@ def upgrade(*options):
     slices = json.loads(kubectl("get", "endpoints", "kubernetes", "-o", "json").stdout)["subsets"][0]
     helm("upgrade", "--install", "tensorramp", CHARTS / "tensorramp", "-n", CONTROL, "-f", CHARTS / "values-local.yaml",
          "--set", f"workers.apiServer.port={slices['ports'][0]['port']}",
-         "--set", "workers.apiServer.cidrs={" + ",".join(a["ip"] + "/32" for a in slices["addresses"]) + "}", *options)
+         "--set", "workers.apiServer.cidrs={" + ",".join(a["ip"] + "/32" for a in slices["addresses"]) + "}",
+         "--set", f"workers.trainingImages={{docker.io/library/{TRAINING}}}", *options)
 
 
 def image_id():

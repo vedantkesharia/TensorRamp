@@ -37,6 +37,7 @@ PRIORITY_CLASS, SERVICE_ACCOUNT = "tensorramp-training", "tensorramp-training"
 PIPES = ("worker.stdin", "worker.stdout")
 COMMAND = "exec python -m tensorramp_ml.local_worker <worker.stdin >worker.stdout 2>>worker.stderr"
 SCHEDULE_SECONDS, STOP_SECONDS = 45, 20
+ROOM_SECONDS = 10  # the scheduler may still count the pod that just ended
 _ID = re.compile(r"[0-9a-f]{64}")
 
 
@@ -338,6 +339,7 @@ class KubernetesRuntime:
         try:
             self.cluster.patch(pod["metadata"]["name"], pod["metadata"]["uid"], {"op": "remove", "path": "/spec/schedulingGates"})
             until = time.monotonic() + SCHEDULE_SECONDS
+            room = time.monotonic() + ROOM_SECONDS
             while True:
                 pod = self.owned(owner, container_id)
                 if pod is None or pod["metadata"].get("deletionTimestamp") or ended(pod) is not None:
@@ -348,7 +350,7 @@ class KubernetesRuntime:
                         raise RuntimeError("The pod runs on another node or with another image")
                     process.watch()
                     return process
-                if any(c["type"] == "PodScheduled" and c["status"] == "False" and c.get("reason") == "Unschedulable" for c in conditions):
+                if time.monotonic() >= room and any(c["type"] == "PodScheduled" and c["status"] == "False" and c.get("reason") == "Unschedulable" for c in conditions):
                     raise RuntimeError("The node has no room for an admitted reservation")
                 if statuses and (statuses[0].get("state", {}).get("waiting") or {}).get("reason", "").startswith(("Err", "Create", "ImagePull", "Invalid")):
                     raise RuntimeError("The node cannot start the pod")

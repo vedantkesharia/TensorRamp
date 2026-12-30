@@ -36,7 +36,7 @@ export default function SystemPage() {
         ]} /> : evidence.problem ? <Failure problem={evidence.problem} retry={evidence.refresh} /> : <Loading />}
       </Panel>
       {evidence.data && <Panel title="What the labels mean"><dl className="space-y-2.5 text-[0.8125rem]">{Object.entries(evidence.data.scopes).map(([key, text]) => <div key={key} className="grid gap-x-4 gap-y-1 sm:grid-cols-[11.5rem_1fr]"><dt><Scope value={key} /></dt><dd className="text-soft">{text}</dd></div>)}</dl></Panel>}
-      <div className="grid gap-4 xl:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Panel title="Access"><dl className="space-y-2.5 text-[0.8125rem]">{boundaries.map(([title, text]) => <div key={title}><dt className="font-medium">{title}</dt><dd className="text-soft">{text}</dd></div>)}</dl></Panel>
         <Panel title="Documentation" actions={<span className="text-[0.8125rem]"><External href={repository}>GitHub</External></span>}><dl className="space-y-2.5 text-[0.8125rem]">{guides.map(([title, path, text]) => <div key={path} className="grid gap-x-4 sm:grid-cols-[9rem_1fr]"><dt className="font-medium">{title}</dt><dd className="text-soft">{text}<span className="block font-mono text-xs text-faint">{path}</span></dd></div>)}</dl></Panel>
       </div>

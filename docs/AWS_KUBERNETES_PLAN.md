@@ -4,6 +4,21 @@
 
 **What it adds to the local run:** a real network between two machines, x86-64, Ubuntu, a different Kubernetes distribution with its own enforcement of network rules, a machine that really disappears.
 
+## Faults this session found
+
+| Fault | Seen in | State |
+|---|---|---|
+| The lock file of the metrics exporter belongs to Python 3.11, the script built with 3.12 | `build` | Repaired |
+| Docker attached a build record; Kubernetes then saw another image ID than the approved one | `images` | Repaired, record switched off |
+| The admission policy did not know the name of the x86-64 training image: every training pod refused | `bounds` | Repaired |
+| Volumes with group rights: a restarted agent refused its own key folder; PostgreSQL's data folder had the same setting | `recovery` | Repaired in both charts |
+| "Insufficient cpu" for a moment after a pod had ended cost the next attempt | `reset`, twice | Repaired, the agent waits up to 10 s |
+| k3s refuses a new pod's connections for a fraction of a second; every backup failed on that | `disaster` | Repaired, backup and restore wait for the database |
+| **A LoRA job cut off after its last checkpoint and before its result cannot finish** | `reset`, twice | **Open**, `SECURITY_REVIEW.md` |
+| Mistakes of the drill itself: the power cut came too late; a used transfer service blocked its successor | `reset`, `images` | Corrected |
+
+A local cluster on one Mac had shown none of these.
+
 ## Frame
 
 | | |

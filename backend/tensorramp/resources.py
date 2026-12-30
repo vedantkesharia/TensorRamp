@@ -29,7 +29,7 @@ def report_inventory(session, report: HardwareInventory):
     simulated = report.classification == "simulated"
     session.execute(insert(Worker).values(id=report.worker_id, gpu_memory_mb=0,
         simulated=simulated, heartbeat_at=func.clock_timestamp()).on_conflict_do_nothing())
-    worker = session.get(Worker, report.worker_id, with_for_update=True)
+    worker = session.get(Worker, report.worker_id, with_for_update={"key_share": True})
     if worker.simulated != simulated:
         raise ValueError("Conflicting worker classification")
     now = session.scalar(select(func.clock_timestamp()))

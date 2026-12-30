@@ -22,9 +22,9 @@ No earlier criterion was lowered: `PROJECT_ACCEPTANCE.md`, section 5, stays open
 | R1 | Installation by the guide on an empty Linux machine | **Done** 2026-12-29 |
 | R2 | Control plane and worker on two machines, all stages of `AWS_DISTRIBUTED_PLAN.md` | **Done** 2026-12-29 |
 | R3 | The present Helm charts installed, drilled, backed up, restored and removed | **Local part done** 2026-12-29. Two AWS machines: **needs approval**, below |
-| R4 | Scan for known vulnerabilities; every serious finding fixed or explained | **Needs approval**, `SCAN_PLAN.md` |
+| R4 | Scan for known vulnerabilities; every serious finding fixed or explained | **Done** 2026-12-30, results and remaining risks in `SECURITY_REVIEW.md` |
 | R5 | Review by somebody who did not write the code | **Open**, `REVIEW_PACKAGE.md` |
-| R6 | Full regression and browser suite on the released code | Repeat on the final commit |
+| R6 | Full regression and browser suite on the released code | Passed 2026-12-29 before the commit (`TESTING.md`); repeat on the final commit |
 | R7 | README, console and documents name what is simulated or unverified | Done; check again at the end |
 | R8 | No secret or private file can enter Git | Checked by `test_repository_hygiene.py` at every run |
 | R9 | **A complete real end-to-end TensorRamp demonstration has been successfully rehearsed, recorded and reviewed** | Runbook and separate environment ready: `DEMO_RUNBOOK.md`. **Not recorded.** Comes after R3, R5 and R6 |

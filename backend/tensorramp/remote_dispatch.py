@@ -93,7 +93,7 @@ def observe_gpus(session, agent_id, report):
     """The agent's view of its GPUs. Takes effect at once, so a device given back can be used again without delay."""
     if gpu_pools.observe(session, agent_id, report):
         worker_id = worker_dispatch.inventory_id(session, agent_id)
-        session.get(Worker, worker_id, with_for_update=True)
+        session.get(Worker, worker_id, with_for_update={"key_share": True})
         row = session.get(WorkerInventory, worker_id, with_for_update=True, populate_existing=True)
         # reported_at is not touched: this is not a report about the host.
         row.report = {**row.report, "generation": row.report["generation"] + 1,

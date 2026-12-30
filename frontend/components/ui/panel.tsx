@@ -12,7 +12,7 @@ export function Panel({ title, note, actions, children, className, flush }: {
             <h2 className="heading text-[0.9375rem]">{title}</h2>
             {note && <p className="mt-0.5 max-w-[78ch] text-[0.8125rem] text-faint">{note}</p>}
           </div>
-          {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+          {actions && <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{actions}</div>}
         </header>
       )}
       <div className={flush ? "" : "px-4 pb-4 pt-1"}>{children}</div>

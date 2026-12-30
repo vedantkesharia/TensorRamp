@@ -27,7 +27,7 @@ State on 2026-12-29 UTC. Each line appears once, under the strongest claim that 
 - [x] The whole chain in a fresh environment: install, HTTPS, remote worker over mutual TLS, LoRA job, killed worker, equal result, MLflow, metrics, mail, backup, restore (`scripts/deployment_acceptance.py`)
 - [x] Alerts by e-mail to a local test server with TLS and login
 - [x] One-command operation; the acceptance run from an empty platform
-- [x] Kubernetes with CPU pods: recovery, preemption, lost node (local cluster, since removed)
+- [x] Kubernetes with CPU pods: recovery, preemption, lost node, console over HTTPS in a browser, alerts by e-mail, loss of all data and restore (local cluster, since removed)
 
 **On one empty Ubuntu machine in AWS (2026-12-29, `AWS_CPU_REHEARSAL.md`):**
 
@@ -84,7 +84,7 @@ These prove the training and serving code, **not** scheduling, isolation, manage
 - [ ] Alerts that reach a person: e-mail is implemented; a real provider needs your settings and approval
 - [x] Installation by the written guide on an empty Linux machine
 - [ ] Independent security review: an internal one is done and does not count here. `REVIEW_PACKAGE.md` is ready for the reviewer
-- [ ] Scan for known vulnerabilities: needs tools and network, `SECURITY_REVIEW.md`
+- [x] Scan for published vulnerabilities, 2026-12-30: `SECURITY_REVIEW.md`, with the risks that remain
 - [ ] The work reviewed by a second person. Committed until 2026-12-27
 
 **The project is finished** when 1, 5 (without the optional line) and 6 are checked. **A smaller, honest finish** is session 1 plus the lines of section 1 that it covers: a managed platform proven on one real GPU, with everything else named as open.

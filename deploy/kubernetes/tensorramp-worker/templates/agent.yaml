@@ -22,7 +22,7 @@ spec:
       automountServiceAccountToken: true  # creates and removes training pods in this namespace; nothing else
       enableServiceLinks: false
       terminationGracePeriodSeconds: 60  # stop the workload, prove its end, report it
-      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, fsGroupChangePolicy: OnRootMismatch, seccompProfile: {type: RuntimeDefault}}
       nodeSelector:
         kubernetes.io/hostname: {{ $node }}
         {{- if .Values.gpu.enabled }}

@@ -312,6 +312,44 @@ def test_inventory_refresh_and_claim_lock_order(scenario):
         assert finish(session, jid, worker, 1)
 
 
+@pytest.mark.parametrize("operation", ["renew", "report"])
+def test_dispatching_to_a_busy_worker_cannot_deadlock(scenario, operation):
+    """Admission holds the inventory row and then inserts a dispatch, whose foreign key reads the worker row. A renewal or report of the
+    same worker holds the worker row and waits for the inventory row. Seen on 2026-12-30: PostgreSQL broke off the renewal."""
+    from queue import Queue
+    from time import monotonic, sleep
+    from tensorramp.leases import renew
+    from tensorramp.models import WorkerInventory
+    engine, worker, base, _, job = scenario
+    jid, group = job()
+    launch = reserve_next_simulated(engine, group)
+    with Session(engine) as session, session.begin():
+        assert claim(session, jid, worker, 30, launch_id=launch["launch_id"]) == 1
+    pid = Queue(maxsize=1)
+
+    def other():
+        with Session(engine) as session, session.begin():
+            pid.put(session.scalar(text("SELECT pg_backend_pid()")))
+            if operation == "renew":
+                return renew(session, jid, worker, 1, 30)
+            report_inventory(session, HardwareInventory.model_validate({**base, "generation": 2}))
+            return True
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with Session(engine) as session, session.begin():
+            session.get(WorkerInventory, worker, with_for_update=True)
+            future = executor.submit(other)
+            waiting = pid.get(timeout=5)
+            deadline = monotonic() + 5
+            while not session.scalar(text("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid=:pid AND NOT granted)"), {"pid": waiting}):
+                assert monotonic() < deadline, "It did not wait for the inventory row"
+                sleep(0.02)
+            session.execute(text("SET LOCAL lock_timeout = '500ms'"))
+            session.execute(text("SELECT 1 FROM workers WHERE id = :id FOR KEY SHARE"), {"id": worker})  # what the foreign key does
+        assert future.result(timeout=10) is True
+    with Session(engine) as session, session.begin():
+        assert finish(session, jid, worker, 1)
+
+
 def test_simulated_gpu_reservation_cannot_launch_local_worker(client, scenario, tmp_path, monkeypatch):
     from tensorramp import local_execution
     from tensorramp_ml.training import make_manifest

@@ -76,7 +76,7 @@ function Connection() {
     <Tip text={lost ? `${system.problem!.message}. Pages keep the last data they received.` : "The console API answers and reads PostgreSQL. Pages of operational data refresh every 10 seconds while visible."}>
       <button type="button" className="flex items-center gap-2" aria-label={lost ? "Registry not reachable" : "Registry connected"}>
         <span className={cn("size-2 shrink-0", lost ? "rotate-45 bg-bad" : "rounded-full bg-good")} aria-hidden="true" />
-        <span className={lost ? "font-medium text-bad" : "text-soft"}>{lost ? "Not connected" : "Connected"}</span>
+        <span className={lost ? "font-medium text-bad" : "text-soft max-sm:sr-only"}>{lost ? "Not connected" : "Connected"}</span>
         <span className="numeric hidden text-faint sm:inline">{system.receivedAt ? `read ${ago(new Date(system.receivedAt).toISOString(), now)}` : "no data yet"}</span>
       </button>
     </Tip>

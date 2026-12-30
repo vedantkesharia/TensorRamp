@@ -35,6 +35,24 @@ No timing from the simulated GPU host is reported anywhere, because it would say
 | Container proven gone; GPU free again | `gpu_termination_seconds`, `reclamation_seconds`; exact times in `gpu_releases` |
 | Quarantined memory and duration | `gpu_reserved_bytes{state="quarantined"}`, `gpu_quarantine_seconds` |
 
+### Local Kubernetes, charts of 2026-12-29 (shown on the landing page and in the console)
+
+The same Mac, versions and limits as in the section below. One run of all twelve drills, `.local/k8s/evidence/`. The services now also include console, alert receiver and restricted accounts. **Not a comparison with 2026-12-27:** code and charts changed in between.
+
+| Eight short jobs, four per node, seconds | Median | Range |
+|---|---:|---:|
+| Reserved to dispatched | 0.39 | 0.37–0.41 |
+| Pod created to workload ready | 1.49 | 1.26–1.89 |
+| Workload ready to result registered | 0.83 | 0.47–1.34 |
+| Result to capacity free | 0.27 | 0.03–0.71 |
+
+| One sample each | Seconds |
+|---|---:|
+| Pod deleted to capacity free, to the result on the other node | 3.2, 8.3 |
+| Preemption asked to confirmed end, with the wait for the next checkpoint | 3.8 |
+| Install until every service is ready, empty database; again with data | 36.1; 10.3 |
+| Restore of 9 jobs and 130 files, with stopping and starting the services | 40.6 |
+
 ### Local Kubernetes deployment (2026-12-27)
 
 Second of two complete runs on new clusters, `.local/k8s/evidence/`; the first is in `earlier/`. kind 0.33.0, Kubernetes 1.36.4, three node containers in Docker on one arm64 Mac (10 CPUs, 7.7 GiB for Docker). **Real pods, CPU only. No GPU, real or simulated. Nodes are not separate machines, so this says nothing about a real network or cluster.**
