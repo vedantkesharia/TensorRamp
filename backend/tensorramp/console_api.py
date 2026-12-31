@@ -641,30 +641,30 @@ def create_console(database_url=None, *, environment=None, engine=None, origin=N
     def experiment_pairs():
         return paged(q.experiment_pairs)
 
-    # Inference benchmarks: the functions of the existing registry
+    # Inference benchmarks: the functions of the existing registry, each on a connection that sees only what the account may see
     @app.get("/v1/inference/benchmarks", response_model=List[s.BenchmarkSummary])
     def benchmarks(completeness: Optional[Literal["complete", "partial"]] = None, limit: int = Limit):
-        with Session(app.state.engine) as session:
+        with reading() as connection, Session(connection) as session:
             return inference_registry.history(session, completeness=completeness, limit=limit)
 
     @app.get("/v1/inference/benchmarks/{benchmark_id}", response_model=s.Benchmark)
     def benchmark(benchmark_id: str = PathParameter(pattern=UUID)):
-        with Session(app.state.engine) as session:
+        with reading() as connection, Session(connection) as session:
             row = found(inference_registry.detail(session, benchmark_id), "Benchmark")
-            job_id = q.one(session.connection(), "SELECT job_id FROM experiment_results WHERE id = :id", id=row["training_result_id"])
+            job_id = q.one(connection, "SELECT job_id FROM experiment_results WHERE id = :id", id=row["training_result_id"])
         hardware = row["hardware"]
         return {**row, **{key: q.public(row[key]) for key in ("runtime", "serving", "workload", "problems", "warnings")},
                 "gpu": (hardware.get("selected") or {}).get("name"), "gpus_assigned": len(hardware.get("assigned") or []), "training_job_id": job_id}
 
     @app.get("/v1/inference/benchmarks/{benchmark_id}/cells", response_model=List[s.Cell])
     def cells(benchmark_id: str = PathParameter(pattern=UUID)):
-        with Session(app.state.engine) as session:
+        with reading() as connection, Session(connection) as session:
             found(inference_registry.detail(session, benchmark_id), "Benchmark")
             return [q.public(cell) for cell in inference_registry.cells(session, benchmark_id)]
 
     @app.get("/v1/inference/benchmarks/{benchmark_id}/comparison", response_model=s.Comparison)
     def comparison(benchmark_id: str = PathParameter(pattern=UUID)):
-        with Session(app.state.engine) as session:
+        with reading() as connection, Session(connection) as session:
             try:
                 return found(inference_registry.comparison(session, benchmark_id), "Benchmark")
             except ValueError as error:

@@ -662,8 +662,10 @@ def outbox_groups(connection):
 
 
 def outbox_page(connection, *, limit, cursor=None, state=None):
+    # An inference event names no job, so the view shows it to everybody: it belongs to whoever sees the training result.
     return page(connection, """SELECT o.id, o.created_at, o.created_at AS sort_key, o.result_kind, o.result_id, o.state, o.attempts,
-        o.remote_run_id IS NOT NULL AS has_remote_run, o.delivered_at, o.last_error FROM tracking_outbox o""" + (" WHERE o.state = :state" if state else ""),
+        o.remote_run_id IS NOT NULL AS has_remote_run, o.delivered_at, o.last_error FROM tracking_outbox o WHERE (o.job_id IS NOT NULL OR EXISTS (
+        SELECT 1 FROM inference_benchmarks b JOIN experiment_results r ON r.id = b.training_result_id WHERE b.id = o.result_id))""" + (" AND o.state = :state" if state else ""),
                 limit=limit, cursor=cursor, **({"state": state} if state else {}))
 
 

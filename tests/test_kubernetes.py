@@ -768,6 +768,41 @@ run sh /restore.sh $second >/tmp/said || fail "an older format: $(cat /tmp/said)
 """)
 
 
+@pytest.mark.parametrize("override", ["", "unproven"])
+@pytest.mark.parametrize("damage, said", [
+    ("rm checkpoint-a/report.json", "missing or differs from the database"),
+    ("echo other >checkpoint-a/report.json", "missing or differs from the database"),
+    ("rm run.zip", "missing or differs from the database"),
+    ("rm bundle.zip", "missing or differs from the database"),
+    ("rm pair.zip", "missing or differs from the database"),
+    ("rm checkpoint-a/state.pt", "missing or differs from the database"),
+    ("outside", "outside the store"),
+    ("", ""),
+])
+def test_an_older_backup_is_restored_only_with_every_file_it_names(damage, said, override):
+    """Signed backups from before 2026-12-31 were never checked, and the restore looked only at checkpoints. Found by Codex."""
+    in_postgres(rf"""
+cd /data/store; run sh -c 'echo report >checkpoint-a/report.json; for n in run bundle pair; do echo $n >$n.zip; done'
+hash() {{ sha256sum "$1" | cut -c1-64; }}
+one "INSERT INTO artifacts VALUES ('file:///data/store/checkpoint-a/report.json', '$(hash checkpoint-a/report.json)');
+  INSERT INTO inference_benchmarks VALUES ('file:///data/store/run.zip', '$(hash run.zip)');
+  INSERT INTO experiment_comparisons VALUES ('file:///data/store/bundle.zip'); INSERT INTO experiment_comparison_pairs VALUES ('file:///data/store/pair.zip')"
+name=$(backup); b=/backups/$name
+if [ "{damage}" = outside ]; then
+  one "UPDATE artifacts SET uri = 'file:///evidence/report.json'"; run sh -c "pg_dump --format=custom --file=$b/database.dump"
+else
+  mkdir /tmp/old; tar -C /tmp/old -xf $b/store.tar; (cd /tmp/old/store; {damage or ":"}); tar -C /tmp/old -cf $b/store.tar store
+fi
+rm $b/files; resign $b; chown -R postgres /backups; cd /; lose
+if [ -z "{damage}" ]; then
+  run sh /restore.sh $name {override} >/tmp/said || fail "a complete older backup: $(cat /tmp/said)"
+  grep -q "2 jobs, 5 files" /tmp/said || fail "$(cat /tmp/said)"
+else
+  for try in 1 2; do refused $name {override}; grep -q "{said}" /tmp/said || fail "$(cat /tmp/said)"; empty "a restore with a missing file"; done
+fi
+""")
+
+
 @pytest.mark.parametrize("command, how", [("tar", "kill -9 $PPID"), ("sync", "kill -9 $PPID"), ("mv", "exit 1"), ("pg_restore", "exit 1"),
                                           ("tar", "/usr/bin/tar \"$@\"; for a in \"$@\"; do case $a in */store.tar) truncate -s 700 $a;; esac; done; exit 1")])
 def test_an_interrupted_cluster_backup_leaves_the_others_and_no_success(command, how):

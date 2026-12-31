@@ -298,8 +298,14 @@ def _public_serving(serving):
                      "arguments": [shorten(argument) for argument in facts["arguments"]]} for server, facts in serving.items()}
 
 
+def _visible():
+    """Benchmarks of the training results that this connection sees. A console account that is not an administrator reads the
+    results through the view of its tenants and of shared manual evidence (console_queries.limit_to, migration 0034); all others see every one."""
+    return InferenceBenchmark.training_result_id.in_(select(ExperimentResult.id))
+
+
 def history(session, *, completeness=None, evidence_class=None, limit=100):
-    query = select(*(getattr(InferenceBenchmark, name) for name in SUMMARY))
+    query = select(*(getattr(InferenceBenchmark, name) for name in SUMMARY)).where(_visible())
     if completeness is not None:
         query = query.where(InferenceBenchmark.completeness == completeness)
     if evidence_class is not None:
@@ -309,7 +315,7 @@ def history(session, *, completeness=None, evidence_class=None, limit=100):
 
 
 def detail(session, benchmark_id):
-    row = session.get(InferenceBenchmark, benchmark_id)
+    row = session.scalar(select(InferenceBenchmark).where(InferenceBenchmark.id == benchmark_id, _visible()))
     return None if row is None else {"execution": "manual", "serving": _public_serving(row.serving), **{
         column.name: getattr(row, column.name) for column in InferenceBenchmark.__table__.columns if column.name not in HIDDEN}}
 
@@ -328,7 +334,7 @@ def cells(session, benchmark_id, *, server=None, target=None, concurrency=None):
 def comparison(session, benchmark_id):
     """Recomputed from the stored cells. Only a complete matrix may be compared."""
     row = session.execute(select(InferenceBenchmark.completeness, InferenceBenchmark.serving, InferenceBenchmark.slo)
-                          .where(InferenceBenchmark.id == benchmark_id)).one_or_none()
+                          .where(InferenceBenchmark.id == benchmark_id, _visible())).one_or_none()
     if row is None:
         return None
     if row.completeness != "complete":

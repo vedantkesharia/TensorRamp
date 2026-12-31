@@ -453,10 +453,10 @@ def create_worker_app(database_url=None, checkpoint_store=None, *, remote=False,
                 except ValueError as error:
                     raise HTTPException(409, "Checkpoint integrity or authority conflict") from error
                 manifest = Manifest.model_validate(session.get(Job, checkpoint.job_id).specification)
-                return agent.id, manifest, SimpleNamespace(
-                    id=checkpoint.id, uri=checkpoint.uri, step=checkpoint.step,
-                    artifact_manifest=checkpoint.artifact_manifest)
-        agent_id, manifest, checkpoint = await outside(find)
+                return agent.id, manifest, SimpleNamespace(**{name: getattr(checkpoint, name) for name in (
+                    "id", "uri", "step", "format_version", "metadata_sha256", "artifact_manifest")})
+        # Only the database, and not in a transfer thread: a refusal must not wait for the transfers that have a place.
+        agent_id, manifest, checkpoint = await run_in_threadpool(find)
         try:
             root = checkpoint_transfer.stage_root(store)
         except ValueError:
@@ -470,7 +470,8 @@ def create_worker_app(database_url=None, checkpoint_store=None, *, remote=False,
                     try:
                         archive_sha256 = await outside(checkpoint_transfer.export_checkpoint, checkpoint, manifest, archive_path)
                     except ValueError as error:
-                        raise HTTPException(409, str(error)) from error
+                        raise HTTPException(409, "Checkpoint integrity or authority conflict") from error
+                    await run_in_threadpool(find)  # the files were read without a lock: the lease may have ended meanwhile
                     worker_metrics.transfer_bytes.add("download", amount=archive_path.stat().st_size)
                     await FileResponse(
                         archive_path, media_type="application/zip", filename=f"checkpoint-{checkpoint.id}.zip",

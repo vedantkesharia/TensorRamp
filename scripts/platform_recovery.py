@@ -430,8 +430,8 @@ def restore(folder, *, url, container, owner, home, tracking, head, known_revisi
             held = connection.execute(text("SELECT container_id FROM resource_reservations WHERE state <> 'released' AND container_id IS NOT NULL")).scalars().all()
             pools = connection.execute(text("SELECT daemon_id FROM local_cpu_pools WHERE agent_id IS NULL")).scalars().all()
         engine.dispose()
-        compared, problems = verify(make_url(url).set(database=waiting))
-        if problems and not manifest["left_out"]:
+        _, problems = verify(make_url(url).set(database=waiting), left_out={_moved(uri, stores, manifest["evidence"], home) for uri in manifest["left_out"]})
+        if problems:
             raise RecoveryError("These registered files are not as the database records them: " + ", ".join(problems[:10]))
         with server.connect() as connection:
             connection.exec_driver_sql(f'ALTER DATABASE "{waiting}" RENAME TO "{database}"')
@@ -459,13 +459,15 @@ def restore(folder, *, url, container, owner, home, tracking, head, known_revisi
             "seconds": {"check": round(checked - began, 2), "database": round(in_database - checked, 2), "files": round(ended - in_database, 2)}}
 
 
-def verify(url, *, exist=True):
-    """Problems of the files a database names: (files compared, problems). Reads checkpoints the way a worker would, without loading a tensor."""
+def verify(url, *, left_out=()):
+    """Problems of the files a database names, except those of `left_out`: (files compared, problems). Reads checkpoints the way a worker would, without loading a tensor."""
     engine, problems, compared = create_engine(url), [], 0
     with engine.connect() as connection:
         for table, column, wanted in (("artifacts", "uri", "sha256"), ("experiment_comparisons", "bundle_uri", None), ("experiment_comparison_pairs", "bundle_uri", None),
                                       ("inference_benchmarks", "archive_uri", "archive_sha256")):
             for identity, uri, sha256 in connection.execute(text(f"SELECT id, {column}, {wanted or 'NULL'} FROM {table}")):
+                if uri in left_out:
+                    continue
                 path = file_path(uri)
                 if not path.is_file() or (sha256 and digest(path) != sha256):
                     problems.append(f"{table} {identity}")

@@ -731,6 +731,54 @@ def test_a_download_that_ends_early_gives_everything_back(transfer_context, tmp_
     _serve(transfer_context, scenario)
 
 
+def test_all_checks_busy_a_download_without_a_place_is_still_refused_at_once(transfer_context, tmp_path, monkeypatch):
+    import asyncio
+    import threading
+    from tensorramp import checkpoints, worker_api, worker_checkpoint_transfer as transfer
+    checkpoint, real, began, go = _published(transfer_context, tmp_path), checkpoints._validate_snapshot, [], threading.Event()
+
+    def paused(*arguments):
+        began.append(1)
+        assert go.wait(20)
+        return real(*arguments)
+    monkeypatch.setattr(checkpoints, "_validate_snapshot", paused)
+    monkeypatch.setattr(transfer, "MAX_AGENT_TRANSFERS", worker_api.TRANSFER_THREADS)
+
+    async def scenario(_, app):
+        wires = [_Wire() for _ in range(worker_api.TRANSFER_THREADS)]
+        tasks = [asyncio.create_task(_download(app, transfer_context, checkpoint, wire)) for wire in wires]
+        try:
+            await _until(lambda: len(began) == worker_api.TRANSFER_THREADS)
+            late = _Wire()
+            await asyncio.wait_for(_download(app, transfer_context, checkpoint, late), 2)
+            assert late.status == 503 and len(began) == worker_api.TRANSFER_THREADS
+        finally:
+            go.set()
+            await asyncio.gather(*tasks)
+        assert [wire.status for wire in wires] == [200] * len(wires) and app.state.transfers._active == {}
+    _serve(transfer_context, scenario)
+
+
+def test_no_byte_is_sent_once_the_authority_ended_during_the_check(transfer_context, tmp_path, monkeypatch):
+    """The files are read without a lock, so lease and token are asked again before the first byte."""
+    from tensorramp import worker_checkpoint_transfer as transfer
+    checkpoint, real = _published(transfer_context, tmp_path), transfer.export_checkpoint
+
+    def export(*arguments):
+        found = real(*arguments)
+        with transfer_context["engine"].begin() as connection:
+            connection.execute(text("UPDATE training_jobs SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE id = :id"), {"id": transfer_context["job_id"]})
+        return found
+    monkeypatch.setattr(transfer, "export_checkpoint", export)
+
+    async def scenario(_, app):
+        wire = _Wire()
+        await _download(app, transfer_context, checkpoint, wire)
+        assert wire.status == 404 and b"PK" not in wire.body
+        assert app.state.transfers._active == {} and _archives(transfer_context) == []
+    _serve(transfer_context, scenario)
+
+
 def test_an_upload_cancelled_while_it_is_unpacked_keeps_its_place_until_the_thread_ends(transfer_context, tmp_path, monkeypatch):
     import asyncio
     from tensorramp import worker_checkpoint_transfer as transfer

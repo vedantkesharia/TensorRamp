@@ -401,7 +401,11 @@ def existing_publication(session, agent, store, *, dispatch_id, owner_id, epoch,
 
 def retrieve_latest(session, agent, store, *, dispatch_id, owner_id, epoch,
                     reservation_id, launch_id, attempt_id, token, checkpoint_id):
-    # A resuming worker reads its checkpoint before its container exists, so a live lease is enough for reading.
+    """The record of the latest checkpoint for the worker that may read it. Reads no file: this runs under the locks that renewals need.
+
+    export_checkpoint compares the files with this record. A resuming worker reads its checkpoint before its container exists,
+    so a live lease is enough for reading.
+    """
     job, _, _ = _authorized_attempt(
         session, agent.id, dispatch_id, owner_id, epoch, reservation_id,
         launch_id, attempt_id, token, require_runtime=False,
@@ -415,20 +419,17 @@ def retrieve_latest(session, agent, store, *, dispatch_id, owner_id, epoch,
     snapshot_path = checkpoints._record_path(checkpoint)
     if not snapshot_path.resolve().is_relative_to(_ensure_store(store).resolve()):
         raise PermissionError("Checkpoint unavailable")
-    checkpoints._verify_record(checkpoint, Manifest.model_validate(job.specification))
     return checkpoint
 
 
 def export_checkpoint(checkpoint, manifest, output):
-    """Create a bounded ZIP of exactly the already validated checkpoint files."""
-    path = Path(unquote(urlsplit(checkpoint.uri).path))
-    metadata, records = checkpoints._validate_snapshot(path, manifest)
-    if (metadata.step != checkpoint.step or records != checkpoint.artifact_manifest):
-        raise ValueError("Published checkpoint integrity mismatch")
+    """Compare every file with the published record, then create a bounded ZIP of exactly these. Slow: needs a place, holds no lock."""
+    path = checkpoints._record_path(checkpoint)
+    checkpoints._verify_record(checkpoint, manifest)
     if output.exists():
         raise FileExistsError(output)
     with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_STORED) as archive:
-        for item in records:
+        for item in checkpoint.artifact_manifest:
             archive.write(path / item["path"], item["path"])
     if output.stat().st_size > MAX_TRANSFER_BYTES:
         output.unlink()

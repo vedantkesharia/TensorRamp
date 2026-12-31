@@ -78,6 +78,51 @@ def test_no_route_shows_another_tenant_anything_that_identifies_its_work(two):
     assert known["job"] in ann.get("jobs").text
 
 
+def test_inference_benchmarks_belong_to_the_tenant_of_their_training_job(two, monkeypatch):
+    """The four routes read past the tenant views, so every account saw every benchmark. Found by Codex."""
+    from sqlalchemy.orm import Session
+    from tensorramp import inference_registry as registry
+    from tensorramp.models import Artifact, ExperimentResult, Job
+    from test_inference_registry import V2, add_training, fresh
+    if not V2.is_file():
+        pytest.skip("private Kaggle evidence is not present")
+    world, ann, bob, admin, _, known = two  # noqa: F811
+    evidence, theirs = registry.read_evidence(V2), {}
+    waiting = next(row["id"] for row in world.rows("SELECT id FROM training_jobs WHERE state = 'queued' AND lease_token = 0"))
+    with Session(world.engine) as session, session.begin():
+        for name in ("private", "shared", "leased"):
+            copy = fresh(evidence)
+            weights = copy.benchmark["adapter_model_sha256"]
+            if name == "private":  # a manual result registered for a waiting job of the first tenant
+                result, path = str(uuid.uuid4()), "adapter_model.safetensors"
+                session.add(ExperimentResult(id=result, job_id=waiting, result_sha256="c" * 64, result_metadata={"artifacts": [{"path": path, "sha256": weights}]}))
+                session.add(Artifact(id=str(uuid.uuid5(uuid.UUID(result), path)), job_id=waiting, uri="file:///private/adapter", sha256=weights))
+                session.flush()
+            else:
+                result, _ = add_training(session, weights)
+                if name == "leased":  # was executed and has no tenant: no manual evidence, so nobody but administrators sees it
+                    session.get(Job, session.get(ExperimentResult, result).job_id).lease_token = 1
+                    session.flush()
+            theirs[name] = registry.register(session, copy)[0]
+    nobody = world.person("viewer", [])
+    sees = {"ann": (ann, {"private", "shared"}), "bob": (bob, {"shared"}), "nobody": (nobody, {"shared"}), "admin": (admin, {"private", "shared", "leased"})}
+    for who, (person, allowed) in sees.items():
+        listed = {row["id"] for row in person.get("inference/benchmarks?limit=100").json()}
+        assert listed == {theirs[name] for name in allowed}, who
+        assert {row["result_id"] for row in person.get("tracking/events?limit=100").json()["items"] if row["result_kind"] == "inference"} == listed, who
+        for name, benchmark in theirs.items():
+            for part in ("", "/cells", "/comparison"):
+                answer = person.get(f"inference/benchmarks/{benchmark}{part}")
+                assert answer.status_code == (200 if name in allowed else 404), (who, name, part)
+                assert name in allowed or (benchmark not in answer.text and waiting not in answer.text)
+    assert ann.get(f"inference/benchmarks/{theirs['private']}").json()["training_job_id"] == waiting
+    assert len(bob.get(f"inference/benchmarks/{theirs['shared']}/cells").json()) == 21
+    # A private benchmark that cannot be compared must not say so to others.
+    monkeypatch.setattr(registry, "_analysis", lambda *_: (_ for _ in ()).throw(ValueError("Partial evidence cannot be compared")))
+    path = f"inference/benchmarks/{theirs['private']}/comparison"
+    assert (ann.get(path).status_code, bob.get(path).status_code) == (409, 404)
+
+
 def test_no_changing_route_reaches_another_tenant(two):
     world, _, bob, _, _, known = two  # noqa: F811
     tables = ("training_jobs", "supervised_jobs", "tenant_quotas", "resource_reservations", "submission_targets", "scheduling_pools", "console_accounts", "console_account_tenants", "job_submissions")

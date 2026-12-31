@@ -962,6 +962,64 @@ def test_a_reader_that_stops_holds_only_its_own_place_and_not_for_ever(plane, cl
     stays.close()
 
 
+def test_a_paused_check_of_a_download_delays_no_renewal_and_a_refused_download_never_begins_one(plane, client, trained, tmp_path, monkeypatch):
+    """The files were hashed before the download had a place, under the locks that every renewal needs. Found by Codex."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from tensorramp import checkpoints
+    from tensorramp.worker_client import Client
+    manifest, sources, _ = trained
+    worker, other = plane.join(), plane.join()
+    for one in (worker, other):
+        plane.submit(client, manifest, one)
+    assert len(plane.step()) == 2
+    (base, authority, _), (other_base, other_authority, _) = plane.begin(worker), plane.begin(other)
+    checkpoint = str(uuid4())
+    upload(worker, base, authority, archive(sources[1], tmp_path / "one.zip"), checkpoint)
+    real, began, go = checkpoints._validate_snapshot, [], threading.Event()
+
+    def paused(*arguments):
+        began.append(threading.get_ident())
+        assert go.wait(30)
+        return real(*arguments)
+    monkeypatch.setattr(checkpoints, "_validate_snapshot", paused)
+
+    def download():
+        size, own = [], Client(worker.identity, plane.server.url)
+        try:
+            own.call("GET", f"{base}checkpoints/{checkpoint}", query=authority, sink=lambda chunk: size.append(len(chunk)))
+        finally:
+            own.close()
+        return sum(size)
+
+    def renew(one, path, known):
+        started = time.monotonic()
+        assert one.client.post(path + "renew", {name: known[name] for name in ("owner_id", "epoch", "fencing_token")}) == {"renewed": True}
+        return time.monotonic() - started
+    with ThreadPoolExecutor(4) as pool:
+        try:
+            first = pool.submit(download)
+            deadline = time.monotonic() + 5
+            while not began:
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+            # The other worker, and the very job whose checkpoint is being read.
+            for renewal in (pool.submit(renew, other, other_base, other_authority), pool.submit(renew, worker, base, authority)):
+                assert renewal.result(timeout=3) < 1
+            second = pool.submit(download)
+            while len(began) < 2:
+                assert time.monotonic() < deadline + 5, "the second one has a place too"
+                time.sleep(0.01)
+            with pytest.raises(Unreachable, match="503"):
+                pool.submit(download).result(timeout=3)
+            assert len(began) == 2, "a refused download reached the check of the files"
+            assert renew(other, other_base, other_authority) < 1 and renew(worker, base, authority) < 1
+        finally:
+            go.set()
+        assert first.result(timeout=20) == second.result(timeout=20) > 0
+    assert len(began) == 2, "once for each download"
+
+
 def test_metrics_and_logs_have_bounded_labels_and_no_secrets(plane, client, trained, monkeypatch):
     manifest, _, _ = trained
     lines = []

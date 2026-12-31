@@ -251,7 +251,34 @@ def test_a_killed_restore_opens_nothing_and_can_be_repeated(servers, original, t
 def test_a_restore_whose_files_do_not_fit_the_database_leaves_nothing(servers, original, tmp_path, monkeypatch):
     save, *_ = original
     _, folder = save()
-    monkeypatch.setattr(recovery, "verify", lambda *_: (2, ["checkpoint x"]))
+    monkeypatch.setattr(recovery, "verify", lambda *_, **__: (2, ["checkpoint x"]))
+    count = servers[1].sql("SELECT count(*) FROM pg_database", "postgres")
+    with pytest.raises(RecoveryError, match="not as the database records"):
+        put_back(servers[1], folder, tmp_path)
+    assert servers[1].sql("SELECT count(*) FROM pg_database", "postgres") == count and not (tmp_path / "platform/restored").exists()
+
+
+@pytest.mark.parametrize("missing", ["artifact of the store", "nothing"])
+def test_files_left_out_on_purpose_hide_no_other_missing_file(servers, original, tmp_path, missing):
+    """A backup without evidence used to be restored whatever else it lacked. Older backups were not checked when they were made."""
+    save, server, database, job, checkpoint, _, _ = original
+    report = checkpoint.parent / "report.json"
+    report.write_text("{}")
+    engine = create_engine(server.url(database))
+    with engine.begin() as connection:
+        connection.execute(text("INSERT INTO artifacts (id, job_id, uri, sha256) VALUES (:id, :job, :uri, :hash)"),
+                           {"id": str(uuid.uuid4()), "job": job, "uri": report.as_uri(), "hash": recovery.digest(report)})
+    engine.dispose()
+    manifest, folder = save(evidence=False)
+    assert len(manifest["left_out"]) == 1
+    if missing == "nothing":
+        assert put_back(servers[1], folder, tmp_path)[0]["left_out"] == 1
+        return
+    (folder / "stores/0/report.json").unlink()
+    listed = json.loads((folder / "manifest.json").read_text())
+    del listed["files"]["stores/0/report.json"]
+    (folder / "manifest.json").write_text(json.dumps(listed))
+    (folder / "manifest.proof").write_text(recovery.proof(KEY, folder) + "\n")
     count = servers[1].sql("SELECT count(*) FROM pg_database", "postgres")
     with pytest.raises(RecoveryError, match="not as the database records"):
         put_back(servers[1], folder, tmp_path)
