@@ -155,12 +155,14 @@ def publish_llm_completion(session: Session, *, job_id: str, worker_id: str, tok
             raise ValueError("LLM result does not match the job manifest")
         final_step = job.specification["training_config"]["steps"]
         publish(session, job_id=job_id, worker_id=worker_id, token=token, checkpoint_id=checkpoint_id, parent_id=parent_id,
-                source=bundle / "checkpoints" / f"step-{final_step:06d}", store=store)
+                source=bundle / "checkpoints" / f"step-{final_step:06d}", store=store, with_result=True)
         # The database's own check of the checkpoint wants a running job. It runs here, under the locks of this transaction,
         # because the job ends below. The check of the result repeats lease and token at commit.
         session.execute(text("SET CONSTRAINTS checkpoint_commit_lease_guard IMMEDIATE"))
         session.execute(text("SET CONSTRAINTS checkpoint_commit_lease_guard DEFERRED"))
-    elif session.get(ManagedCheckpoint, checkpoint_id).parent_id != parent_id:
+    # An agent from before this function published the checkpoint first and names no parent here. If the control plane was replaced
+    # in between, its result is still welcome: lease, token and every byte of the checkpoint are compared below.
+    elif parent_id is not None and session.get(ManagedCheckpoint, checkpoint_id).parent_id != parent_id:
         raise ValueError("Conflicting checkpoint publication")
     return publish_final_llm_result(session, job_id=job_id, worker_id=worker_id, token=token,
                                     checkpoint_id=checkpoint_id, bundle=bundle)

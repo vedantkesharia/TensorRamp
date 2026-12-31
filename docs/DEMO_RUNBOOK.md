@@ -1,6 +1,6 @@
 # Demonstration and video: runbook
 
-**Status (2026-12-30): prepared; a script clicked through it on 2026-12-29. NOT recorded, and not rehearsed since the corrections of 2026-12-30.** Recording comes after the follow-up review (R5) and one more rehearsal, and only with the owner's word. Release criterion R9 is met only when the video has been **rehearsed, recorded and reviewed**: `RELEASE_PLAN.md`.
+**Status (2026-12-30): ready for a rehearsal by a person. A script clicked through every scene on the corrected code on 2026-12-30, without an error. NOT recorded.** Recording comes after the follow-up review (R5) and that rehearsal, and only with the owner's word. Release criterion R9 is met only when the video has been **rehearsed, recorded and reviewed**: `RELEASE_PLAN.md`.
 
 **One rule above all: what is on the screen happens, or is called a recording.** No cut inside the recovery scene, no invented number, no replayed animation presented as live.
 
@@ -27,7 +27,7 @@
 ## What changed on 2026-12-30
 
 - **MLflow asks for a password.** Sign in before recording. Show the list of runs and the metrics of one run. **Do not open *Artifacts*:** that way is closed on purpose and shows an error or nothing.
-- **An old demo environment still runs on this computer, with the code before the corrections.** Remove it first (step 4), so that the demo starts with the present code and without the trial jobs.
+- **The old demo environment was removed on 2026-12-30.** `prepare` makes a new one with the present code; `remove` is needed only after a rehearsal.
 - **One sentence may be added in scene 11,** because it is true and asked for: "We trust the administrators of our worker machines. A hostile one could falsify its own jobs."
 - **Do not say** that the review was a security audit, or that the corrected code ran on AWS.
 
@@ -135,6 +135,8 @@ A script clicked through scenes 1 to 10 in Chrome on 2026-12-29, twice; the tabl
 - **One alert fires because of the kill,** `TensorRampJobsFailed`, for about 15 minutes: Grafana and the console show it. Say so; it is genuine. `TensorRampAlertDelivery` means that the platform was restarted some minutes ago: wait until it ends before recording.
 
 **Expected on the screen:** `invite` ends with "Agent runs. Capacity offered: 1 core, 2 GiB"; `kill-container` prints "Training container … killed. Last accepted checkpoint: step …". The job page then shows *Failed* for attempt 1, *continues from step …* for attempt 2, and at the end *Succeeded* with two released reservations.
+
+**On the corrected code (2026-12-30, one run by script):** first checkpoint after 8.4 s, container killed at 24 s, finished at 59 s. The first checkpoint came later than before (2.3 s), because the worker had only just been approved: wait a few seconds after the approval.
 
 ## Highlight, 75 seconds
 

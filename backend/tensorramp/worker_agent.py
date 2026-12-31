@@ -29,7 +29,7 @@ from .physical_cpu import _checked, _command, _docker_env, _info
 from .remote_dispatch import AUTHORITY, ENVIRONMENT
 from .resource_contracts import HardwareInventory
 from .worker_checkpoint_transfer import MAX_TRANSFER_BYTES, _checkpoint_files, _extract_archive, pack
-from .worker_client import Client, Identity, Refused, Unreachable, enroll
+from .worker_client import AGENT_PROTOCOL, Client, Identity, Refused, Unreachable, enroll
 from .worker_runtime import (CudaContainerImage, LinuxContainerRuntime, remove_owned_container,
                              reserved_container_arguments, verify_gpu_isolation)
 
@@ -302,6 +302,7 @@ class Agent:
         self.pause, self.on_event = checkpoint_pause_seconds, on_event
         self.stop = threading.Event()
         self.work = {}  # dispatch ID -> thread
+        self.current = False  # whether the control plane is known to understand this agent
 
     def observe_gpus(self):
         """Report what this host sees of its GPUs. A failed observation is reported as such, never as the last good one."""
@@ -351,13 +352,21 @@ class Agent:
                     return {**self.gpu_evidence(uuid), "clear": False, "reason": problem.reason}
             time.sleep(0.5)
 
+    def heartbeat(self):
+        """Returns whether something changed that the control plane should be told at once."""
+        protocol = self.client.call("POST", "/worker/heartbeat").get("protocol")
+        before, self.current = self.current, type(protocol) is int and protocol >= AGENT_PROTOCOL
+        if before and not self.current:
+            oplog.observed("worker_outdated", reason="control_plane")
+        return before != self.current
+
     def report_inventory(self):
         info = self.docker.info()
         usable = (info["ID"] == self.docker.daemon_id and info["OSType"] == "linux" and info["CgroupVersion"] == "2"
                   and all(info[key] for key in ("MemoryLimit", "SwapLimit", "CPUCfsQuota")))
         self.client.call("PUT", "/worker/inventory", HardwareInventory(
             worker_id=self.identity.agent_id, execution_environment=ENVIRONMENT, architecture=info["Architecture"],
-            classification="physical", health="healthy" if usable else "unhealthy",
+            classification="physical", health="healthy" if usable and (self.current or self.work) else "unhealthy",
             cpu_millicores=int(info["NCPU"] * 1000), ram_bytes=info["MemTotal"],
             generation=time.time_ns()).model_dump(mode="json"))  # later than any earlier process of this agent
 
@@ -524,6 +533,8 @@ class Agent:
         if not waiting:  # every container of an earlier process is proven gone, so nobody uses its files any more
             while self.left:
                 self.discard(self.left.pop())
+        if not self.current:
+            return
         for item in self.client.call("GET", "/worker/dispatches")["dispatches"]:
             if (item["state"] in ("pending", "claimed") and item["dispatch_id"] not in own
                     and len(own) < MAX_WORKLOADS and not self.stop.is_set()):
@@ -550,7 +561,8 @@ class Agent:
                         started = True
                     if now >= next_heartbeat:
                         next_heartbeat = now + HEARTBEAT_SECONDS
-                        self.client.call("POST", "/worker/heartbeat")
+                        if self.heartbeat():
+                            next_inventory = 0
                     if now >= next_inventory:
                         if self.gpus is not None:
                             self.observe_gpus()

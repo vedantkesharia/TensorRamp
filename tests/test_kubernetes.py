@@ -653,6 +653,8 @@ export PGUSER=postgres PGDATABASE=postgres KEEP=2
 one() { psql -qAtc "$1"; }
 schema() { one "
   CREATE TABLE training_jobs (id int); CREATE TABLE managed_checkpoints (uri text, artifact_manifest json);
+  CREATE TABLE artifacts (uri text, sha256 text); CREATE TABLE inference_benchmarks (archive_uri text, archive_sha256 text);
+  CREATE TABLE experiment_comparisons (bundle_uri text); CREATE TABLE experiment_comparison_pairs (bundle_uri text);
   CREATE TABLE snapshot_stores (root text, device bigint, inode bigint); CREATE TABLE console_sessions (ended_at timestamptz, end_reason text);
   CREATE TABLE worker_certificates (revoked_at timestamptz); CREATE TABLE worker_credentials (revoked_at timestamptz); CREATE TABLE worker_identities (revoked_at timestamptz);
   CREATE TABLE console_audit_events (id serial, origin text, action text, outcome text, reason text)"; }
@@ -662,9 +664,12 @@ sum=$(sha256sum /data/store/checkpoint-a/state.pt | cut -c1-64)
 one "INSERT INTO training_jobs VALUES (1), (2); INSERT INTO snapshot_stores VALUES ('/data/store', 1, 1); INSERT INTO console_sessions VALUES (NULL, NULL);
   INSERT INTO worker_certificates VALUES (NULL); INSERT INTO worker_credentials VALUES (NULL); INSERT INTO worker_identities VALUES (NULL);
   INSERT INTO managed_checkpoints VALUES ('file:///data/store/checkpoint-a', '[{\"path\": \"state.pt\", \"sha256\": \"$sum\"}]')"
-backup() { run sh /backup.sh >/tmp/said || fail "backup"; sleep 1.1; ls /backups | grep -v ^2999 | sort | tail -n 1; }
+backup() { run sh /backup.sh >/tmp/said 2>&1 || fail "backup: $(cat /tmp/said)"; sleep 1.1; ls /backups | grep -v ^2999 | sort | tail -n 1; }
 lose() { one "DROP SCHEMA public CASCADE; CREATE SCHEMA public"; schema; rm -rf /data/store /data/.restoring; run mkdir /data/store; }
 empty() { [ "$(one "SELECT (SELECT count(*) FROM training_jobs) + (SELECT count(*) FROM console_sessions) + (SELECT count(*) FROM worker_identities)")" = 0 ] || fail "$1: something became visible"; }
+failed() { if run sh /backup.sh >/tmp/said 2>&1; then fail "$1: accepted"; fi; sleep 1.1; }
+last() { one "SELECT action FROM console_audit_events ORDER BY id DESC LIMIT 1"; }
+resign() { (cd "$1"; [ -e files ] && more=files || more=; sha256sum database.dump $more jobs store.tar >SHA256SUMS); perl -MDigest::SHA=hmac_sha256_hex -e 'local $/; open K, "<", "/key/key"; $k = <K>; print hmac_sha256_hex("tensorramp-backup-1\n$ARGV[0]\n" . <STDIN>, $k)' "${1##*/}" <"$1/SHA256SUMS" >"$1/SIGNATURE"; }
 refused() { if run sh /restore.sh "$@" >/tmp/said 2>&1; then fail "accepted: $*"; fi; }
 """
 
@@ -697,6 +702,89 @@ rmdir /backups/2999*
 # After a loss the nightly backups of the empty platform do not remove the ones that still hold the jobs.
 lose; for round in 1 2 3 4; do backup >/dev/null; done
 [ -d "/backups/$last" ] && [ -d "/backups/$good" ] && [ "$(ls /backups | wc -l)" = 4 ] || fail "after a loss: $(ls /backups)"
+""")
+
+
+@pytest.mark.parametrize("damage, said", [
+    ("rm /data/store/checkpoint-a/state.pt", "missing from the backup"),
+    ("rm -r /data/store/checkpoint-a", "missing from the backup"),
+    ("run sh -c 'echo other >/data/store/checkpoint-a/state.pt'", "missing from the backup"),
+    ("run sh -c ': >/data/store/checkpoint-a/state.pt'", "missing from the backup"),
+    ("""one "INSERT INTO artifacts VALUES ('file:///data/store/checkpoint-a/report.json', '$sum')" """, "missing from the backup"),
+    ("""one "INSERT INTO experiment_comparisons VALUES ('file:///data/store/bundle.zip')" """, "missing from the backup"),
+    ("""one "INSERT INTO inference_benchmarks VALUES ('file:///evidence/run.zip', '$sum')" """, "outside the store"),
+    ("""one "UPDATE managed_checkpoints SET uri = 'file:///data/store/../store/checkpoint-a'" """, "outside the store"),
+    ("run ln -s /etc/passwd /data/store/link", "not a file or folder"),
+])
+def test_an_incomplete_cluster_backup_is_never_signed_and_removes_nothing(damage, said):
+    """Found by Codex: it was signed, recorded as a success, and after KEEP nights the last complete one was gone."""
+    in_postgres(rf"""
+older=$(backup); good=$(backup); mkdir /tmp/safe; cp -a /data/store /tmp/safe/
+one "CREATE TABLE before AS SELECT * FROM managed_checkpoints"
+{damage}
+for night in 1 2 3 4; do
+  failed "night $night"; grep -q "{said}" /tmp/said || fail "$(cat /tmp/said)"
+  [ "$(last)" = platform_backup_failed ] || fail "not recorded as failed"
+  [ "$(ls /backups | tr '\n' ' ')" = "$older $good " ] || fail "night $night: $(ls /backups)"
+done
+[ "$(one "SELECT count(*) FROM console_audit_events WHERE action = 'platform_backed_up'")" = 2 ] || fail "a failure counted as a success"
+# Repaired, the next one is good again; and the last good one from before restores everything.
+rm -rf /data/store; cp -a /tmp/safe/store /data/; one "TRUNCATE artifacts, experiment_comparisons, inference_benchmarks, managed_checkpoints; INSERT INTO managed_checkpoints SELECT * FROM before; DROP TABLE before"
+backup >/dev/null; [ "$(last)" = platform_backed_up ] && [ ! -d /backups/$older ] && [ -d /backups/$good ] || fail "after the repair: $(ls /backups)"
+lose; run sh /restore.sh $good >/tmp/said || fail "restore: $(cat /tmp/said)"
+""")
+
+
+def test_artifacts_inside_the_store_are_part_of_a_complete_backup():
+    in_postgres(r"""
+run sh -c 'echo report >/data/store/checkpoint-a/report.json'; run sh -c 'echo x >/data/store/bundle.zip'
+one "INSERT INTO artifacts VALUES ('file:///data/store/checkpoint-a/report.json', '$(sha256sum /data/store/checkpoint-a/report.json | cut -c1-64)'); INSERT INTO experiment_comparisons VALUES ('file:///data/store/bundle.zip')"
+name=$(backup); lose; run sh /restore.sh $name >/tmp/said || fail "restore"
+grep -q "2 jobs, 3 files" /tmp/said || fail "$(cat /tmp/said)"
+""")
+
+
+def test_a_kept_backup_that_was_damaged_later_does_not_count():
+    in_postgres(r"""
+good=$(backup); bad=$(backup); echo damage >>/backups/$bad/store.tar
+new=$(backup); grep -q "damaged.*$bad" /tmp/said || fail "not noticed: $(cat /tmp/said)"
+[ -d /backups/$good ] && [ -d /backups/$new ] || fail "the damaged one displaced a good one: $(ls /backups)"
+newest=$(backup); [ ! -d /backups/$good ] && [ -d /backups/$new ] && [ -d /backups/$newest ] || fail "two good ones are enough: $(ls /backups)"
+""")
+
+
+def test_signed_backups_from_before_the_check_displace_nothing_and_go_last():
+    """They may lack a file, and nobody looked. They stay until KEEP checked ones exist, and can still be restored."""
+    in_postgres(r"""
+for i in 1 2 3; do name=$(backup); done
+for old in /backups/2*; do rm -f $old/files; resign $old; done
+olds=$(ls /backups); first=$(backup)
+for old in $olds; do [ -d /backups/$old ] || fail "removed too early: $old"; done
+grep -q "before backups were checked" /tmp/said || fail "$(cat /tmp/said)"
+second=$(backup); [ "$(ls /backups | tr '
+' ' ')" = "$first $second " ] || fail "$(ls /backups)"
+rm /backups/$second/files; resign /backups/$second; chown -R postgres /backups; lose
+run sh /restore.sh $second >/tmp/said || fail "an older format: $(cat /tmp/said)"
+""")
+
+
+@pytest.mark.parametrize("command, how", [("tar", "kill -9 $PPID"), ("sync", "kill -9 $PPID"), ("mv", "exit 1"), ("pg_restore", "exit 1"),
+                                          ("tar", "/usr/bin/tar \"$@\"; for a in \"$@\"; do case $a in */store.tar) truncate -s 700 $a;; esac; done; exit 1")])
+def test_an_interrupted_cluster_backup_leaves_the_others_and_no_success(command, how):
+    in_postgres(rf"""
+older=$(backup); good=$(backup)
+cat >/tmp/bin/{command} <<'SH'
+#!/bin/sh
+{how}
+SH
+chmod 755 /tmp/bin/{command}
+for night in 1 2 3; do
+  if PATH=/tmp/bin:$PATH run sh /backup.sh >/tmp/said 2>&1; then fail "accepted"; fi; sleep 1.1
+  [ "$(ls /backups | grep -v unfinished | tr '\n' ' ')" = "$older $good " ] || fail "$(ls /backups)"
+  [ "$(ls /backups | grep -c unfinished)" -le 1 ] || fail "remains pile up"
+done
+[ "$(one "SELECT count(*) FROM console_audit_events WHERE action = 'platform_backed_up'")" = 2 ] || fail "a success was recorded"
+new=$(backup); [ "$(ls /backups | tr '\n' ' ')" = "$good $new " ] || fail "after it: $(ls /backups)"
 """)
 
 

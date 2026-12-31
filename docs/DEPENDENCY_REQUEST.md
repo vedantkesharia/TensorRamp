@@ -11,26 +11,28 @@
 | Finding | Severity | Reachable in our setup? | By whom | Protection now | Blocks? |
 |---|---|---|---|---|---|
 | **MLflow reads and writes files through runs** (own finding; same family as CVE-2025-15036, CVE-2026-2614, CVE-2026-2651, CVE-2026-53995) | Critical | **Yes, shown by our own test** | Until today any program on the machine; then whoever has the password | Password, and the routes are closed in our guard. **Repaired without an upgrade** | **It did. Closed** |
-| MLflow: jobs, AI gateway, model serving, webhooks (CVE-2026-0545, -4035, -0596, -2393, CVE-2025-15379, -14287) | Critical and high | No: those calls are refused by the guard, or are commands we never run | – | Guard, loopback, network rules | No |
-| MLflow: default password, missing rights of its login plugin (CVE-2026-2635, -2652, -8147, CVE-2025-15381) | Critical and high | No: the plugin is not used; trace calls are refused | – | Own password per environment | No |
-| MLflow: foreign host names (CVE-2025-14279) | High | No | A website | Guard, tested | No |
-| MLflow: loading models, temporary folders (CVE-2024-37059, CVE-2025-10279, CVE-2026-4137, GHSA-gqvg-gmmx-x4hm) | High | No: we load no model through MLflow and store none | – | – | No |
+| MLflow: jobs, AI gateway, model serving, webhooks (CVE-2026-0545, -4035, -0596, -2393, CVE-2025-15379, -14287) | Critical and high | **Not determined for each advisory.** The guard refuses these calls (tested with 21 of them); model serving and similar are commands we never run | – | Guard, loopback, network rules | No |
+| MLflow: default password, missing rights of its login plugin (CVE-2026-2635, -2652, -8147, CVE-2025-15381) | Critical and high | No path found, not proven: the plugin is not used; trace calls are refused | – | Own password per environment | No |
+| MLflow: foreign host names (CVE-2025-14279) | High | Closed by our guard, tested | A website | Guard, tested | No |
+| MLflow: loading models, temporary folders (CVE-2024-37059, CVE-2025-10279, CVE-2026-4137, GHSA-gqvg-gmmx-x4hm) | High | **Not determined.** We load no model through MLflow and store none | – | – | No |
 | sqlparse in MLflow | High | **Yes:** a search text can keep it busy | Holder of the password | Only MLflow stops; results wait in PostgreSQL | No |
-| Pillow, pyarrow, urllib3 in MLflow | Critical and high | No path found: no images, no uploads, no outgoing requests | – | File routes closed | No |
-| anyio (CVE-2026-63374) | Critical | No: concerns TLS made by anyio; our TLS is made by Python's `ssl` through uvicorn and `http.client` | – | – | No |
-| Starlette (CVE-2026-48818, -54283) | High | No: no `StaticFiles`, no Windows, no route reads a form | – | – | No |
+| Pillow, pyarrow, urllib3 in MLflow | Critical and high | **Not determined.** No image, no upload and no outgoing request is part of our use; lazily loaded code and MLflow's own connections were not followed | – | File routes closed | No |
+| anyio (CVE-2026-63374) | Critical | **Not determined for MLflow,** whose own outgoing connections were not followed. In our code no path found: our TLS is made by Python's `ssl` through uvicorn and `http.client` | – | – | No |
+| Starlette (CVE-2026-48818, -54283) | High | **Not determined for each advisory.** No path found: no `StaticFiles`, no Windows, no route reads a form. `Range` requests to the checkpoint download are ignored since 2026-12-31, tested | – | – | No |
 | PyTorch `weights_only` (CVE-2026-24747) | High | **Only after another break-in:** a taken-over worker would have to supply the checkpoint | Worker administrator, trusted by decision 0044 | Closed container without network, token or secrets | No |
-| Transformers | High | No: serving, remote code and custom generation are not used; own or pinned files | – | No network in the container | No |
-| aiohttp, fsspec, urllib3 in the training image | High | No network | – | – | No |
-| libxml2, `gosu`, krb5, GnuPG in the PostgreSQL image | Critical and high | No: no XML in SQL, no Kerberos, `gosu` only at the start | Whoever may send any SQL already owns the data | Restricted database roles | No |
-| SQLite full-text search and `.recover` | High | No: MLflow creates its own tables; no FTS5, no foreign database file | – | – | No |
+| Transformers | High | **Not determined.** Serving, remote code and custom generation are not used. A prepared image, input or checkpoint would be a way without any network | – | No network in the container | No |
+| aiohttp, fsspec, urllib3 in the training image | High | **Not determined.** No network in the container; a prepared file would be a way without it | – | – | No |
+| libxml2, `gosu`, krb5, GnuPG in the PostgreSQL image | Critical and high | **Only under a condition, or not determined.** libxml2: through SQL, so through a foreign backup restored with `--accept-unproven`. `gosu`: only at the start. krb5, GnuPG: no path found | Whoever may send any SQL already owns the data | Restricted database roles | No |
+| SQLite full-text search and `.recover` | High | **Not determined.** MLflow creates its own tables; no FTS5, no foreign database file in our use | – | – | No |
 | glibc character conversion (CVE-2026-146838) | High | **Not determined.** We convert nothing but UTF-8 ourselves; what libraries do was not followed | – | Containers without rights | No, but renew the base images first |
-| util-linux, systemd, dpkg, acl, ncurses, perl, gzip | High | No: no mounts, no package work, no terminals in the containers | – | No root, no added rights | No |
-| zlib (minizip), npm's packages in the frontend | Critical and high | No: not used; npm is removed | – | – | No |
+| util-linux, systemd, dpkg, acl, ncurses, perl, gzip | High | **Not determined.** No mounts, no package work, no terminals in the containers | – | No root, no added rights | No |
+| zlib (minizip), npm's packages in the frontend | Critical and high | **Not determined for the final image.** No path found: not used; npm is removed | – | – | No |
 
-**A platform started before the correction keeps the hole until it is restarted.**
+**Corrected 2026-12-31:** many rows said "No". Codex had not determined most of them, and neither had we: not finding a path is not a proof. They now say so. "Not determined" means **treat it as possible.** The column *Blocks* is a judgement about a private release with trusted users and machines, not a statement that the fault cannot be reached.
 
-**Result: one finding blocked, and it is closed in the code. We know of no other reachable critical one.** Prometheus, Grafana, k3s and the x86-64 images were never scanned, so nothing is said about them. **Renew before anything is offered to other people or networks.**
+**A platform started before the correction keeps the hole until it is restarted.** Development was restarted on 2026-12-30 and checked.
+
+**Result: one finding blocked, and it is closed in the code. For no other critical one is a path shown; for several it is not determined** (Pillow, anyio in MLflow, parts of MLflow). Prometheus, Grafana, k3s and the x86-64 images were never scanned, so nothing is said about them. **Renew before anything is offered to other people or networks.**
 
 ## A. Build the changed images on this Mac and repeat the Kubernetes drills
 

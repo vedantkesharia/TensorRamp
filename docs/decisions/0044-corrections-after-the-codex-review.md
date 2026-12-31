@@ -9,7 +9,21 @@ The broker holds back the **last** checkpoint of a LoRA job and publishes it in 
 - An exact repetition changes nothing, a different one is refused.
 - A job with a single checkpoint starts again from zero.
 - A job that is **already** stuck at its last step stays stuck. Submit it again.
-- Update the control plane before the agents: an old server does not know the new request.
+- **Since 2026-12-31 the control plane itself refuses a last LoRA checkpoint without its result,** whoever sends it (`checkpoints.publish`). Nothing of it is copied, and the checkpoint before stays the valid one.
+
+### Updating: any order, enforced
+
+Agent and control plane tell each other the number of their protocol: 2 since the last checkpoint comes only inside the result. No number means 1.
+
+| Meeting | What happens |
+|---|---|
+| New control plane, old agent | The agent gets no new job, and its claims are refused (426). A job that it runs goes on; it may renew, save earlier checkpoints and prove its end. Its last LoRA checkpoint is refused: that attempt fails, and the job waits for an updated agent and resumes from the checkpoint before |
+| Old control plane, new agent | The agent takes no job and reports itself as unhealthy |
+| Control plane replaced between the last checkpoint and the result of an old agent | The result is accepted if lease, token and every byte of the checkpoint fit |
+
+**Recommended:** control plane first, then the agents, one after the other. No job has to be stopped before. **What it can cost:** one attempt of a LoRA job in its last steps, and one launch that the old control plane gave out in its last moment. A job that may only be tried once can end as failed through that.
+
+The list of current agents is kept in the memory of the worker server and filled by their first request, so there must be only one worker server at a time, as before. The database has no rule of its own against a last checkpoint without a result: **an old control plane or old local supervisor that still runs against the same database can write one.** So stop the old one before the new one starts. The chart does that itself (`Recreate`). With `local_platform.py` it takes `stop` and then `start`: `start` alone leaves processes that already run on the old code.
 
 **Why no rule was weakened.** Migrations are unchanged. The rule for checkpoints (migration 0005) normally runs at commit and wants a *running* job. Here the job ends in the same transaction, so that rule is run right after the checkpoint is written, under row locks that last until the commit. What it asks for is asked again at commit by the rule for results (0007):
 
@@ -23,13 +37,21 @@ The broker holds back the **last** checkpoint of a LoRA job and publishes it in 
 
 And the rule that a managed job may only succeed with a result (0008) is untouched. `test_last_checkpoint_and_result_become_valid_together` lets a lease run out between the last check and the commit: the database refuses both.
 
-**This differs from the database migration that Codex is said to have proposed.** The two can only be compared once the original report is there.
+**This differs from the database migration that Codex is said to have proposed.** **Compared on 2026-12-30, with the original report:** both hold back the last checkpoint and publish it with the result in one transaction. Codex wanted a new branch in the checkpoint rule, checked at commit, that asks for the matching result. We run the unchanged rule earlier and rely on the result rule at commit. Ours needs no migration, but the database itself does not forbid a last checkpoint *without* a result; the control plane does since 2026-12-31. Which is safer is a question for the final review.
 
 ## Backups
 
 - Whoever can write to the backup folder must not be able to make a backup that is restored. So each backup carries an HMAC. Its key lies elsewhere: `.local/backup-key`, or the secret `tensorramp-backup-key`.
 - **The key is part of what must be kept.** Without it: the written-down manifest hash, or `--accept-unproven` as a deliberate choice.
+- **A backup is signed only if it is complete (2026-12-31).** The finished archive is read back, and every file that the database names must be in it with its recorded hash. Otherwise there is no backup, the failure is recorded, and nothing older is removed. The same check now guards backups outside Kubernetes, which looked only for the folder of a checkpoint.
+- **Only complete and readable backups count for `KEEP`.** Each night the kept ones are read again. One that was damaged later does not count, and neither does a signed one from before this check, because nobody looked whether it is complete. Both are removed only when `KEEP` good ones exist.
 - A restore becomes visible only when it is complete. Until then the services stay stopped, and the same command repeats it.
+
+## Transfers
+
+- **A transfer keeps its place from its first step to the last byte sent,** until the client is gone, or until the request was cancelled and its thread has really ended. Limits: 8 at once, 2 per worker, uploads and downloads together. Who asks beyond that gets 503 and asks again.
+- A reader that takes nothing for 30 s loses its download and its connection. One that takes a few bytes every 29 s keeps its place, but never more than two.
+- Requests for a part of a checkpoint (`Range`) get the whole one. Our agent never asks for parts, and sorting thousands of ranges would hold up all workers.
 
 ## Workers: what we trust
 

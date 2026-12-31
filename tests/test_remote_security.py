@@ -9,6 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from threading import Barrier
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -18,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from remote_support import CPU, RAM, URL, Plane, dispatch_of, free_port, lapse, serve
 from tensorramp import oplog, physical_cpu, pki, remote_dispatch, resources, worker_auth, worker_identity, worker_metrics
-from tensorramp.models import (ExecutionAttempt, Job, LocalCPUPool, ManagedCheckpoint, ManagedResult, WorkerCertificate,
+from tensorramp.models import (ExecutionAttempt, Job, LocalCPUPool, ManagedCheckpoint, ManagedResult, SupervisedJob, WorkerCertificate,
                                WorkerCredential, WorkerIdentity, WorkerInventory)
 from tensorramp.worker_agent import Agent, open_inside
 from tensorramp.worker_client import Client, Identity, Refused, Unreachable, enroll
@@ -804,6 +805,161 @@ def test_agent_refuses_database_access_and_workload_links(plane, tmp_path, monke
     for path in ("file", "folder/identity.pem", "pipe", "real"):
         with pytest.raises((OSError, ValueError)):
             open_inside(root, path)
+
+
+class OldClient(Client):
+    """Speaks like an agent from before the protocol had a number."""
+
+    def _once(self, method, path, body, headers, *rest, **options):
+        return super()._once(method, path, body, {**headers, "X-TensorRamp-Agent-Protocol": self.speaks} if self.speaks else
+                             {**headers, "X-TensorRamp-Agent-Protocol": ""}, *rest, **options)
+
+
+@pytest.mark.parametrize("speaks", ["", "1", "x"])
+def test_an_outdated_agent_ends_its_work_but_gets_no_new(plane, client, trained, speaks):
+    manifest, _, _ = trained
+    worker = plane.join()
+    running = plane.submit(client, manifest, worker)
+    plane.step()
+    base, authority, container = plane.begin(worker)
+    current, worker.client = worker.client, OldClient(worker.identity, plane.server.url)
+    worker.client.speaks = speaks
+    try:
+        # Whatever it began before the control plane was updated goes on, and its end can be proven.
+        assert worker.client.post(base + "renew", {name: authority[name] for name in ("owner_id", "epoch", "fencing_token")}) == {"renewed": True}
+        found, = worker.client.call("GET", "/worker/dispatches")["dispatches"]
+        assert found["state"] == "acknowledged"
+        plane.report(worker)
+        assert worker.client.post(base + "renew", {name: authority[name] for name in ("owner_id", "epoch", "fencing_token")}) == {"renewed": True}
+        worker.client.post(base + "termination", {**authority, "confirmed": True, "container_id": container})
+        assert plane.reservation(authority).state == "released" and plane.job(running).state == "queued"
+        with Session(plane.engine) as session:
+            before = session.get(SupervisedJob, running).launch_count
+        for _ in range(3):  # it reports as healthy, and nothing is offered to it: a launch it cannot take would cost the job one try
+            plane.report(worker)
+            worker.client.call("GET", "/worker/dispatches")
+            assert plane.step() == []
+        with Session(plane.engine) as session:
+            assert session.get(SupervisedJob, running).launch_count == before
+            assert session.get(WorkerInventory, worker.worker_id).report["health"] == "healthy", "its running work may go on"
+        # The same worker with the updated agent.
+        worker.client.close()
+        worker.client = current
+        plane.report(worker)
+        assert len(plane.step()) == 1
+        _, second, _ = plane.begin(worker)
+        assert second["fencing_token"] == 2
+    finally:
+        worker.client = current
+
+
+def test_an_outdated_agent_cannot_take_a_launch_that_already_waits(plane, client, trained):
+    """Reserved a moment before the control plane saw which agent this is."""
+    manifest, _, _ = trained
+    worker = plane.join()
+    plane.submit(client, manifest, worker)
+    assert len(plane.step()) == 1
+    old = OldClient(worker.identity, plane.server.url)
+    old.speaks = ""
+    path = f"/worker/dispatches/{dispatch_of(plane.engine, plane.jobs[-1]).id}/claim"
+    assert status(lambda: old.post(path, {"owner_id": str(uuid4())})) == 426
+    assert old.call("GET", "/worker/dispatches") == {"dispatches": []}
+    old.close()
+    assert worker.client.post(path, {"owner_id": str(uuid4())})["epoch"] == 1
+
+
+def test_an_updated_agent_waits_for_an_updated_control_plane(plane, tmp_path, monkeypatch):
+    worker = plane.join(pool=False)
+    for name in ("TENSORRAMP_DATABASE_URL", "TENSORRAMP_TEST_DATABASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    agent = Agent(worker.identity, plane.server.url, tmp_path / "staging", [], runtime=SimpleNamespace(
+        daemon_id="d", info=lambda: {"ID": "d", "OSType": "linux", "CgroupVersion": "2", "MemoryLimit": True, "SwapLimit": True,
+                                     "CPUCfsQuota": True, "Architecture": "arm64", "NCPU": 2, "MemTotal": 2**30}))
+    sent, answers = [], {"protocol": None}
+
+    def call(method, path, body=None, **_):
+        sent.append((method, path, body))
+        if path == "/worker/heartbeat":
+            return {name: value for name, value in answers.items() if value}
+        return {"dispatches": [{"dispatch_id": "one", "state": "pending"}]} if path == "/worker/dispatches" else {"reclamations": []}
+    monkeypatch.setattr(agent.client, "call", call)
+    started = []
+    monkeypatch.setattr(agent, "execute", started.append)
+    for protocol, takes in ((None, False), (1, False), (2, True), (None, False)):
+        answers["protocol"] = protocol
+        started.clear(), agent.work.clear()
+        agent.heartbeat()
+        agent.report_inventory()
+        agent.poll()
+        for thread in agent.work.values():
+            thread.join()
+        assert (started == ["one"], sent[1][2]["health"] == "healthy") == (takes, takes)
+        assert ("GET", "/worker/reclamations", None) in sent, "proof of an end is always given"
+        sent.clear()
+
+
+def test_a_reader_that_stops_holds_only_its_own_place_and_not_for_ever(plane, client, trained, tmp_path, monkeypatch):
+    """Real connections: a large archive, readers that take nothing, one that goes away, one that stays."""
+    from urllib.parse import urlencode
+    from tensorramp import worker_api, worker_checkpoint_transfer as transfer
+    manifest, sources, _ = trained
+    worker, other = plane.join(), plane.join()
+    plane.submit(client, manifest, worker)
+    plane.step()
+    base, authority, _ = plane.begin(worker)
+    checkpoint = str(uuid4())
+    upload(worker, base, authority, archive(sources[1], tmp_path / "one.zip"), checkpoint)
+
+    def large(checkpoint, manifest, output):
+        with output.open("xb") as stream:
+            stream.truncate(64 * 1024**2)
+        return "0" * 64
+    monkeypatch.setattr(transfer, "export_checkpoint", large)
+    monkeypatch.setattr(worker_api, "SEND_IDLE_SECONDS", 3)
+    staging, context = plane.store / ".worker-staging", pki.client_context(worker.directory / "ca.pem", worker.directory / "identity.pem")
+
+    def archives():
+        return [path for path in staging.iterdir() if path.name.startswith(".checkpoint-download-")]
+
+    def wait(count):
+        deadline = time.monotonic() + 10
+        while len(archives()) != count:
+            assert time.monotonic() < deadline, (count, archives())
+            time.sleep(0.02)
+
+    def ask():
+        plain = socket.socket()
+        plain.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+        plain.settimeout(10)
+        plain.connect(("127.0.0.1", plane.server.port))
+        connection = context.wrap_socket(plain, server_hostname="127.0.0.1", suppress_ragged_eofs=False)
+        connection.sendall((f"GET {base}checkpoints/{checkpoint}?{urlencode(authority)} HTTP/1.1\r\nHost: x\r\n"
+                            f"Authorization: {worker.identity.authorization}\r\n\r\n").encode())
+        assert b" 200 " in connection.recv(1024)
+        return connection
+    leaves, stays = ask(), ask()
+    wait(2)
+    path = f"{base}checkpoints/{checkpoint}"
+    with pytest.raises(Unreachable, match="503"):
+        worker.client.call("GET", path, query=authority, sink=lambda _: None)
+    longest = 0
+    for _ in range(30):
+        began = time.monotonic()
+        other.client.call("POST", "/worker/heartbeat")
+        longest = max(longest, time.monotonic() - began)
+    assert longest < 0.5
+    leaves.close()
+    wait(1)
+    wait(0)  # the other one was given up
+    size = []
+    worker.client.call("GET", path, query=authority, sink=lambda chunk: size.append(len(chunk)))
+    assert sum(size) == 64 * 1024**2
+    wait(0)
+    time.sleep(4)  # its connection was cut as well, although it never read on: an orderly end would wait for it for ever
+    with pytest.raises((ConnectionError, ssl.SSLError)):
+        while stays.recv(1024**2):
+            pass
+    stays.close()
 
 
 def test_metrics_and_logs_have_bounded_labels_and_no_secrets(plane, client, trained, monkeypatch):

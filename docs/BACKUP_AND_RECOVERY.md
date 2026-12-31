@@ -10,7 +10,7 @@ sh scripts/tensorramp.sh backup --output /Volumes/DISK/tensorramp-NAME
 sh scripts/tensorramp.sh check-backup FOLDER --manifest HASH
 ```
 
-The platform may keep running. **Write down two things in another place:** the passphrase, and the manifest hash that is printed last. The folder `.local/backups` is on the same disk as the original, so copy backups elsewhere. There is no schedule and nothing is deleted automatically.
+The platform may keep running. **Write down two things in another place:** the passphrase, and the manifest hash that is printed last. The folder `.local/backups` is on the same disk as the original, so copy backups elsewhere. There is no schedule and nothing is deleted automatically. A file that the database names but that is missing or changed ends the backup.
 
 **Keep a third thing elsewhere: `.local/backup-key`.** It proves that a backup is yours. `check-backup` and `restore` refuse one that it does not prove. It is never written into a backup.
 
@@ -71,7 +71,7 @@ Afterwards every table is compared with the manifest and every registered file w
 |---|---|
 | Older schema | Migrated forward after the comparison |
 | Newer schema than the code | Refused |
-| Other MLflow version | Refused, because MLflow changes its database itself |
+| Other MLflow version | The same version or a newer patch of it (2.22.1 to 2.22.5) is accepted; anything else is refused, because MLflow changes its database itself |
 | PostgreSQL | Tested with 17 to 17 |
 | Kubernetes | Own nightly job, see below |
 | AWS experiment | None: it is thrown away after its evidence is copied |
@@ -80,7 +80,9 @@ Afterwards every table is compared with the manifest and every registered file w
 
 `backup.enabled` in the chart starts a job every night: `pg_dump`, then the checkpoint store, signed with a key from the secret `tensorramp-backup-key`, on their own volume. A failed run is never shown as a backup.
 
-- **Seven are kept** (`backup.keep`). Only proven ones count, and one that holds more jobs than the new one is never removed: an empty database must not push out the good backups.
+- **Complete or not at all:** the archive is read back. If a checkpoint or another file that the database names is missing or differs, there is no backup, the alert `TensorRampBackupFailed` fires, and no older backup is removed. **Then act:** the log of the job names the first such file. Get it back from the last good backup.
+
+- **Seven are kept** (`backup.keep`). Only proven, complete ones that can still be read count, and one that holds more jobs than the new one is never removed: an empty database must not push out the good backups. Damaged ones, and signed ones from before 2026-12-31, stay until seven good ones exist, so for a while there can be more than seven: watch the space.
 - **Alerts:** `TensorRampBackupFailed`, `TensorRampBackupStale` (last success older than 26 hours), `TensorRampBackupMissing` (switched on, but none for 26 hours).
 - **Copy the key too:** `.local/k8s/private/backup-key`. With the cluster its secret is gone, and backups without a key are only accepted with `--accept-unproven`.
 
@@ -95,7 +97,7 @@ python scripts/kubernetes_local.py restore --name 20261229T224023Z              
 
 `restore` stops API, worker server, publisher, console and exporter, runs `files/restore.sh` of the chart in the pod of the backup job, and starts them again **only after a complete restore**. It checks the signature, the exact list of files and every entry of the archive before it unpacks, and **refuses when a job or a checkpoint file exists**. Database, revoked sessions and workers, and the comparison of files with the database are one transaction. After a failure the services stay stopped: repeat the same command. Afterwards all sessions are over and all workers are revoked: sign in again, enroll workers again. Restored targets of old workers stay in the list without a worker.
 
-**Status of these rules (2026-12-30):** tested with the real scripts against PostgreSQL in a container, with interrupted runs and changed backups. **Then in a local cluster:** four substituted backups refused, a restore killed inside its transaction stayed closed and could be repeated.
+**Status of these rules (2026-12-30):** tested with the real scripts against PostgreSQL in a container, with interrupted runs and changed backups. **Then in a local cluster:** four substituted backups refused, a restore killed inside its transaction stayed closed and could be repeated. **The check for complete backups (2026-12-31) ran only against PostgreSQL in a container, not yet in a cluster.**
 
 ## Measured
 

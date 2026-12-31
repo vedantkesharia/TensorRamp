@@ -83,7 +83,7 @@ One empty Ubuntu 24.04 machine in AWS, removed afterwards; about $0.13. **No GPU
 | Capacity of a pod given up while it starts | Implemented; **locally verified** in a cluster |
 | MLflow: login, and only the calls that are needed | Implemented; **locally verified** |
 | Transfers outside the event loop, with limits | Implemented; **locally verified** |
-| Independent review | Done by Codex, a program, 2026-12-29; not a professional audit. **Follow-up review pending** (`REVIEW_PACKAGE.md`) |
+| Independent review | Done by Codex, a program, 2026-12-29; not a professional audit. Of 16 rated findings 6 are closed, 7 partly, 2 accepted, 1 not addressed (`SECURITY_REVIEW.md`). **Final targeted review pending** (`REVIEW_PACKAGE.md`) |
 
 ## Release readiness: HTTPS, recovery, alerts, Linux, review (2026-12-28 UTC)
 

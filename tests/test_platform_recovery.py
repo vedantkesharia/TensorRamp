@@ -272,3 +272,31 @@ def test_an_incomplete_platform_gives_no_backup(original, tmp_path):
     with pytest.raises(RecoveryError, match="would be incomplete"):
         save()
     assert not list(tmp_path.glob("*.partial")) and not (tmp_path / "backup").exists()
+
+
+@pytest.mark.parametrize("damage", ["checkpoint missing", "checkpoint changed", "evidence changed", "evidence of the store missing"])
+def test_a_backup_holds_every_file_the_database_names_unchanged(original, tmp_path, damage):
+    """Looking only for the folder of a checkpoint let a backup pass that no restore accepts."""
+    save, server, database, job, checkpoint, evidence, _ = original
+    if damage == "checkpoint missing":
+        (checkpoint / "state.pt").unlink()
+    elif damage == "checkpoint changed":
+        (checkpoint / "state.pt").write_bytes(b"x" * 5000)
+    elif damage == "evidence changed":
+        evidence.write_text('{"a": 2}')
+    else:
+        engine = create_engine(server.url(database))
+        with engine.begin() as connection:
+            connection.execute(text("INSERT INTO artifacts (id, job_id, uri, sha256) VALUES (:id, :job, :uri, repeat('0', 64))"),
+                               {"id": str(uuid.uuid4()), "job": job, "uri": (checkpoint.parent / "report.json").as_uri()})
+        engine.dispose()
+    with pytest.raises(RecoveryError, match="would be incomplete"):
+        save()
+    assert not list(tmp_path.glob("*.partial")) and not (tmp_path / "backup").exists()
+
+
+@pytest.mark.parametrize("made_with, installed, fits", [("2.22.1", "2.22.1", True), ("2.22.1", "2.22.5", True), ("2.22.5", "2.22.1", False), ("2.22.1", "2.23.0", False),
+                                                        ("2.22.1", "3.22.1", False), ("1", "2", False), ("1", "1", True), ("2.22.1", "2.22.5rc1", False), (None, "2.22.5", False)])
+def test_a_backup_fits_the_same_mlflow_or_a_newer_patch_of_it(made_with, installed, fits):
+    """Security updates must not make older backups useless. MLflow changes its database only with a new minor version."""
+    assert recovery.mlflow_fits(made_with, installed) is fits

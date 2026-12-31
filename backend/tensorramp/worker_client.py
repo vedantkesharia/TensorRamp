@@ -20,6 +20,9 @@ from cryptography import x509
 from . import pki
 
 TIMEOUT_SECONDS = 10
+# What agent and control plane must understand of each other. An outdated side gets, or takes, no new work until it is updated.
+# 2: the last checkpoint of an LLM job comes only inside its result. Before that the header did not exist.
+AGENT_PROTOCOL, PROTOCOL_HEADER = 2, "X-TensorRamp-Agent-Protocol"
 MAX_RESPONSE_BYTES = 4 * 1024**2
 
 
@@ -139,6 +142,7 @@ class Client:
 
     def _once(self, method, path, body, headers, sink, credentials=None, timeout=TIMEOUT_SECONDS):
         version, context, authorization = credentials or self.identity.snapshot()
+        headers = {PROTOCOL_HEADER: str(AGENT_PROTOCOL), **headers}
         if getattr(self._local, "connection", None) is None or self._local.version != version:
             self.close()
             self._local.connection = http.client.HTTPSConnection(self.host, self.port, timeout=TIMEOUT_SECONDS,

@@ -304,14 +304,17 @@ def reassign(session, job_id, group_id):
     admission.event(session, job.id, "job_reassigned", from_group=old.id, to_group=new.id)
 
 
-def control_step(engine, *, startup_seconds=30, quarantine_seconds=QUARANTINE_SECONDS, only=None, enable_gpu=False):
+def control_step(engine, *, startup_seconds=30, quarantine_seconds=QUARANTINE_SECONDS, only=None, agents=None, enable_gpu=False):
     """One pass over the remote pools, or `only` over the given worker IDs: end expired authority, quarantine unproven capacity, reserve waiting jobs.
 
+    `agents`: only these get new work. The worker server names those it has heard from that speak its protocol: a launch that an
+    outdated agent cannot take would cost the job one of its tries. Ending and reclaiming never depend on it.
     GPU jobs keep waiting unless enable_gpu is set. Reclaiming GPUs never depends on it.
     """
     from .local_supervision import reconcile_simulated_reservations
     from .scheduling import reserve_next
     chosen = LocalCPUPool.worker_id.in_(only) if only is not None else true()
+    current = WorkerAgent.id.in_(list(agents)) if agents is not None else true()
     with Session(engine) as session:
         workers = list(session.scalars(select(LocalCPUPool.worker_id).join(
             ResourceReservation, ResourceReservation.worker_id == LocalCPUPool.worker_id).where(
@@ -340,7 +343,7 @@ def control_step(engine, *, startup_seconds=30, quarantine_seconds=QUARANTINE_SE
             LocalCPUPool, LocalCPUPool.worker_id == SupervisorGroup.scheduler_pool_id)
             .join(WorkerAgent, WorkerAgent.id == LocalCPUPool.agent_id)
             .join(WorkerIdentity, WorkerIdentity.agent_id == WorkerAgent.id).where(
-            chosen, SupervisorGroup.runtime.in_((CPU_RUNTIME, GPU_RUNTIME) if enable_gpu else (CPU_RUNTIME,)),
+            chosen, current, SupervisorGroup.runtime.in_((CPU_RUNTIME, GPU_RUNTIME) if enable_gpu else (CPU_RUNTIME,)),
             WorkerIdentity.revoked_at.is_(None), WorkerIdentity.confirmed_at.is_not(None),
             WorkerAgent.heartbeat_at > func.clock_timestamp() - timedelta(seconds=HEARTBEAT_FRESH_SECONDS))).all()
         groups, now = [group for group, queued, _ in found if queued], _now(session)

@@ -394,7 +394,11 @@ class _CertificateProtocol(H11Protocol):
             worker_metrics.connections.add()
 
         async def identified(scope, receive, send):
-            await application({**scope, PEER_CERTIFICATE: certificate} if certificate else scope, receive, send)
+            try:
+                await application({**scope, PEER_CERTIFICATE: certificate} if certificate else scope, receive, send)
+            except BaseException:  # broken off in the middle of an answer; an orderly end would wait for a reader that may have stopped
+                self.loop.call_later(CLOSE_SECONDS, self.transport.abort)
+                raise
         self.app = identified
 
 
@@ -522,14 +526,14 @@ def metrics_server(engine, port, host="127.0.0.1"):
     return server
 
 
-def control_loop(engine, stop, interval, *, store, **options):
+def control_loop(engine, stop, interval, *, store, agents, **options):
     swept = None
     while not stop.wait(interval):
         try:
             if swept is None or time.monotonic() - swept > 60:
                 transfer.sweep_staging(engine, store)
                 swept = time.monotonic()
-            remote_dispatch.control_step(engine, **options)
+            remote_dispatch.control_step(engine, agents=[name for name, current in agents.copy().items() if current], **options)
         except Exception as error:  # the next pass repeats everything; nothing here is remembered between passes
             oplog.observed("control_plane_database_error", error_class=type(error).__name__)
 
@@ -559,9 +563,8 @@ def main(argv=None):
     url = Settings.from_env().database_url
     authority = pki.Authority.load(options.pki)
     lifetimes = dict(certificate_seconds=options.certificate_seconds, credential_seconds=options.credential_seconds)
-    server = TlsServer(create_remote_app(url, options.store.resolve(), authority, lease_seconds=options.lease_seconds,
-                                         **lifetimes),
-                       pki.server_context(options.pki / "ca.pem", options.pki / "server.pem"), options.host, options.port,
+    app = create_remote_app(url, options.store.resolve(), authority, lease_seconds=options.lease_seconds, **lifetimes)
+    server = TlsServer(app, pki.server_context(options.pki / "ca.pem", options.pki / "server.pem"), options.host, options.port,
                        private_network=options.private_network)
     others = []
     if options.enrollment_port is not None:
@@ -571,7 +574,7 @@ def main(argv=None):
     engine = create_engine(url, pool_pre_ping=True, hide_parameters=True, connect_args={"connect_timeout": 3})
     stop = threading.Event()
     threads = [threading.Thread(target=control_loop, args=(engine, stop, options.interval_seconds), daemon=True,
-                                kwargs=dict(store=options.store.resolve(), startup_seconds=options.startup_seconds,
+                                kwargs=dict(store=options.store.resolve(), agents=app.state.agents, startup_seconds=options.startup_seconds,
                                             quarantine_seconds=options.quarantine_seconds,
                                             enable_gpu=options.enable_physical_gpu))]
     threads += [threading.Thread(target=other.run, daemon=True) for other in others]

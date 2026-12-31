@@ -101,7 +101,7 @@ Critical and high ones, for the versions now in use. The last column is **our vi
 | Capacity is free only after proof that the container ended; else quarantine | `resources.py`, `physical_cpu.py`, `kubernetes_runtime.py` | `test_physical_cpu.py`, `test_kubernetes.py`, `test_remote_agents.py` |
 | A new attempt continues from the last accepted checkpoint with an equal result, **except topic A** | `checkpoints.py`, `local_execution.py`, `worker_agent.py` | `test_postgres_integration.py`, `test_remote_agents.py` |
 | Leases use the database clock, not the clock of a worker | `leases.py` | `test_reconciliation_races_heartbeat` |
-| Each result reaches MLflow at least once and appears once | `tracking.py` | `test_mlflow_tracking.py` |
+| Each result reaches MLflow at least once, or its event ends as `dead`, raises an alert and waits for a person. A second run is possible but noticed (corrected 2026-12-30) | `tracking.py` | `test_mlflow_tracking.py` |
 | Operations lock rows in one order: worker, job, inventory | `leases.py`, `resources.py`, `worker_dispatch.py`, `scheduling.py` | `test_dispatching_to_a_busy_worker_cannot_deadlock` |
 
 **Not claimed:** exactly-once execution (an attempt may be repeated), survival of a lost PostgreSQL without a backup, several control planes at once, any of this on a managed GPU.
@@ -126,31 +126,69 @@ Critical and high ones, for the versions now in use. The last column is **our vi
 - **Not allowed without the owner:** cloud accounts, GPU sessions, sending the source elsewhere, changing evidence files or Git history.
 - **Report** for each finding: place, how to repeat it, what an attacker gains, severity, a proposed test. Name what you did not look at.
 
-## Follow-up review: only the corrections (2026-12-30)
+## Final targeted review: only the corrections (2026-12-30)
 
-The first review by Codex is done. The follow-up covers what was changed after it: `SECURITY_REVIEW.md`, section "Corrections after the Codex review", and decision 0044. The topics above describe the state **before** the corrections.
+**State: prepared, not started.** Codex reviewed `16d9b42`. Its report is `.local/codex-review.md`. The author compared it finding by finding: `SECURITY_REVIEW.md`, "Disposition of every finding". Result: 6 closed, 7 partly closed, 2 accepted, 1 not addressed.
 
-**What to compare:** `git diff 16d9b42 e9b0256` holds all corrections of the application. After `e9b0256` only documents and two operating scripts changed (`scripts/kubernetes_drills.py`, `scripts/kubernetes_local.py`). If the first review named another commit, start from that one.
+**Known before the review starts.** The author found these three gaps with the report in hand; probes in `.local/codex-probes` show them:
 
-**Give the reviewer its own first report** as `.local/codex-review.md` (ignored by Git). Without it, question 1 cannot be answered.
+1. **B3:** a backup without a checkpoint file that its database names is signed and pushes out the last complete one.
+2. **A1:** the server takes a last checkpoint without its result; an older agent can still strand a job.
+3. **E2:** downloads are not counted while they are sent.
 
-**Seen since then:** 19 of 19 drills on a fresh local cluster with this code (`TESTING.md`). Not on AWS, not on a GPU.
+**Recommended: repair these three first, then start the review.** Otherwise it reports what is known, and the repairs would need another one.
 
-> Review only the corrections made after your first review. Compare the commit you reviewed with the present one. Rules as before: read-only, no network, no cloud, no GPU, never the environment `development`; do not trust the documents.
+**Before the start (owner):** commit everything, so that `git status` is empty; write the hash into the request.
+
+**What to compare:** `git diff 16d9b42 COMMIT`. The corrections are in `e9b0256`; `58a1be3` added mainly drills and documents. Later: `mlflow_fits` in `scripts/platform_recovery.py`.
+
+**Validated by the author, as a claim to check** (`TESTING.md`):
+
+| What | Result | Limit |
+|---|---|---|
+| Local Kubernetes 1.36.4, fresh cluster | 19 of 19 drills, 86 checks, one uninterrupted pass; the pass before had 18 of 19 through a mistake in a drill | One Mac, CPU, ARM64, one sample per fault |
+| Backup alerts | All three fired, ended and were delivered | *Missing* from a copy of the rule with 15 s, *Stale* from an invented record |
+| Substituted backups, killed restore | Refused; stayed closed and repeatable | The key lies on the same Mac as the backups |
+| Regression | 1,057 passed, 0 failed, 4 skipped, one run | **The run before had one failure without a known cause** in `test_managed_lora_recovers_from_one_agent_on_another...`; five later runs passed |
+| All three backups of development | Really restored and compared | Two are unsigned, from before the signatures |
+
+**Remaining limits:** the corrected code never ran on AWS, x86-64 or two machines. No managed job on a GPU. Administrators of worker machines are trusted. Known vulnerabilities remain; rebuilt images, Prometheus and Grafana were not scanned.
+
+### Request for Codex
+
+Start a new read-only session. Replace `COMMIT`.
+
+> This is the final targeted review of the corrections made after your review of `16d9b42`. The present commit is `COMMIT`; first confirm it with `git rev-parse HEAD` and an empty `git status`, and stop if they differ. Read `AGENTS.md` for the safety rules, then your own report in `.local/codex-review.md`.
 >
-> 1. Take your own first report and mark each finding: closed, partly closed, open, or not addressed. **The author did not have your report, only a summary by the owner.** Name what is missing.
-> 2. `publish_llm_completion` in `managed_results.py`, with `local_execution.py`, `worker_agent.py`, `remote_dispatch.py`: can a checkpoint become valid without its result, or a result without a valid lease? What does an old agent with a new server do, and the reverse?
-> 3. `_repeated` in `local_execution.py`: can a repetition do something twice or bring back authority?
-> 4. `backup.sh`, `restore.sh`, `platform_recovery.py`: can a changed backup be accepted, or an incomplete restore be opened? Can retention remove the last good one?
-> 5. `worker-rules.yaml`, `accounts.yaml`, `agent.yaml`: can one agent touch the pod or volume of another? Can the rule be passed by with an update instead of a create?
-> 6. `kubernetes_runtime.py`: can a workload get data after the lease ended, or with another image? `starting()` and `remove()`: can capacity now be released without proof, or be held for ever?
-> 7. `Transfers` in `worker_checkpoint_transfer.py` and the threads in `worker_api.py`: can one worker still stop the others or fill the disk?
-> 8. `mlflow_guard.py`: can the login or the list of allowed calls be passed by, for example by another spelling of a path?
-> 9. You proposed a database migration for the gap after the last checkpoint. The author closed it without one. Compare both: is a rule of the migrations 0004, 0005, 0007, 0008 now checked later, or not at all? Look at `SET CONSTRAINTS`.
-> 10. `DEPENDENCY_REQUEST.md`: which "No" in the column "Reachable" is wrong?
-> 11. Is anything in decision 0044 stronger than the code? Administrators of worker machines are trusted by decision of the owner; do not report that itself, but report what an ordinary user could reach through it.
+> Work read-only: no file changes, no commit, no network, no cloud, no GPU, never the environment `development`. For this review do not read or update `docs/PROJECT_HANDOFF.md`. Do not trust the documents.
 >
-> Report as before.
+> **Part 1, your findings.** From the code alone, mark each of these closed, partly closed, open, or accepted by the owner, with the deciding file and line. **Write this down before you open `docs/SECURITY_REVIEW.md`.** Then compare with its section "Disposition of every finding" and name each difference.
+>
+> | ID | Finding | Decide above all |
+> |---|---|---|
+> | A1 | Last checkpoint and result | `publish_llm_completion` in `managed_results.py`; `worker_api.py`, `remote_dispatch.py`, `worker_agent.py`. Can either become valid alone? Old agent with new server, and the reverse? Cancellation or expiry just before the commit? |
+> | B1, B2 | Substituted backup; interrupted restore | `restore.sh`, `platform_recovery.py`, `kubernetes_local.py`. Can a changed backup be accepted, or an incomplete restore be opened? What does `unproven` allow? Is `mlflow_fits` safe? |
+> | B3 | Freshness and retention | `backup.sh`, `exporter.py`, `rules.yml`. Can a backup that cannot be restored count as good or remove a good one? Can a stopped job stay silent? |
+> | C1 | MLflow | `mlflow_guard.py`, `mlflow.yaml`, `deploy/aws/`. Can login or allowed calls be passed by, for example by another spelling of a path? |
+> | D1 | Agents separated | `worker-rules.yaml`, `accounts.yaml`, `agent.yaml`. Can an agent touch the pod or volume of another, also by an update? Do missing rules for node and command matter? |
+> | D2 | Image | `kubernetes_runtime.py`, `worker-rules.yaml`. What can the wrong image do before it is ended? |
+> | D3 | Modes inside volumes | `pki.py` and the charts |
+> | D4 | Lease during the start | `starting()`, `start()`, `remove()` in `kubernetes_runtime.py`. Can capacity be released without proof or be held for ever? |
+> | D5, D6 | Migration; AWS handover | `control-plane.yaml`; `deploy/aws/kubernetes.sh` |
+> | E1 | False reports of a worker | Trusted by decision 0044: do not report that itself. Report what an ordinary user or a stolen certificate could reach through it |
+> | E2 | Transfers | `Transfers` in `worker_checkpoint_transfer.py`, `worker_api.py`, `remote_server.py`. Can one worker still stop the others or fill the disk, by upload, download or slow reading? |
+> | E3, E4 | Lock order; repetition | `changing` in `console_api.py`; `_repeated` in `local_execution.py`. Can a repetition act twice or bring back authority? |
+> | E5 | MLflow delivery | Is any document stronger than "at least once, or `dead`"? |
+>
+> **Part 2, two comparisons.**
+> 1. You proposed a migration for A1; the author used `SET CONSTRAINTS ... IMMEDIATE` and no migration. For migrations 0004, 0005, 0007 and 0008: is each rule still enforced, only enforced earlier, or lost? Which of the two is safer?
+> 2. In `docs/DEPENDENCY_REQUEST.md`: which "No" in the column "Reachable" is wrong or not shown?
+>
+> **Part 3, new faults.** Only those that the difference `16d9b42..COMMIT` brought in.
+>
+> **Report** for each finding: ID or "new", place, how to repeat it, what goes wrong, severity, whether it blocks a private CPU release with trusted worker administrators, a proposed test. Separate proved from suspected. End with one word, **release** or **hold**, the findings that decide it, and what you did not look at.
+
+Tests without a database: `.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_kubernetes.py tests/test_repository_hygiene.py`. Those of the backup scripts need Docker with the local image `postgres:17` and skip without it.
 
 ## First request for Codex (done)
 
@@ -175,4 +213,4 @@ Tests that need no database: `.venv/bin/python -m pytest -q tests/test_kubernete
 
 **Afterwards:** findings go into a new section of `SECURITY_REVIEW.md` with their source; each is confirmed by a failing test before it is corrected. **Codex is a program: such a review is independent of the author, but it is not a professional security audit and is never called one.**
 
-Codex finished the first review on 2026-12-29 (local time). The follow-up is open.
+Codex finished the first review on 2026-12-29 (local time). The final targeted review is prepared, not started.

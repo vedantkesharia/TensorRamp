@@ -43,7 +43,7 @@ OUTCOMES = {
     "preemption_aborted": "aborted", "job_reassigned": "accepted", "job_cancelled": "cancelled",
 }
 WARNINGS = frozenset({"attempt_expired", "attempt_failed", "worker_authentication_failed", "resource_quarantined", "preemption_aborted", "job_failed",
-                      "worker_failed", "outbox_delivery_failed"})
+                      "worker_failed", "worker_outdated", "outbox_delivery_failed"})
 
 
 class _StderrHandler(logging.Handler):

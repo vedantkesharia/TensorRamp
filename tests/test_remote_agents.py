@@ -40,16 +40,16 @@ def docker(*args):
 class Site(Plane):
     """A Plane whose server and agents are separate operating-system processes."""
 
-    def __init__(self, engine, root, *, lease_seconds=6, quarantine_seconds=60, **options):
+    def __init__(self, engine, root, *, lease_seconds=6, quarantine_seconds=60, code=WORKSPACE, **options):
         super().__init__(engine, root, lease_seconds=lease_seconds, listen=False)
         self.quarantine_seconds = quarantine_seconds
         self.processes, self.ports = [], (free_port(), free_port(), free_port())
         self.url = f"https://127.0.0.1:{self.ports[0]}"
-        self.start_server()
+        self.start_server(code)
 
-    def spawn(self, name, module, *arguments, database=False):
+    def spawn(self, name, module, *arguments, database=False, code=WORKSPACE):
         env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "PYTHONDONTWRITEBYTECODE": "1",
-               "PYTHONPATH": os.pathsep.join((str(WORKSPACE / "backend"), str(WORKSPACE / "ml")))}
+               "PYTHONPATH": os.pathsep.join((str(code / "backend"), str(code / "ml")))}
         if database:
             env["TENSORRAMP_DATABASE_URL"] = URL
         index = len(self.processes)
@@ -60,11 +60,11 @@ class Site(Plane):
         self.processes.append(process)
         return process
 
-    def start_server(self):
+    def start_server(self, code=WORKSPACE):
         self.control = self.spawn("server", "remote_server", "--pki", self.pki, "--store", self.store, "--port", self.ports[0],
                                   "--enrollment-port", self.ports[1], "--metrics-port", self.ports[2],
                                   "--lease-seconds", self.lease_seconds, "--interval-seconds", 0.2,
-                                  "--quarantine-seconds", self.quarantine_seconds, database=True)
+                                  "--quarantine-seconds", self.quarantine_seconds, database=True, code=code)
         import urllib.request
         self.wait(lambda: self.alive(self.control) and self._answers(urllib.request), "server start")
 
@@ -97,10 +97,10 @@ class Site(Plane):
             self.engine, agent_id, cpu_millicores=1000, ram_bytes=1024**3, image_id=image, store=self.store, **options)
         return worker
 
-    def start_agent(self, worker, *, pause=0):
+    def start_agent(self, worker, *, pause=0, code=WORKSPACE):
         worker.process = self.spawn("agent", "worker_agent", "run", "--identity", worker.directory, "--server", self.url,
                                     "--staging", self.root / ("staging-" + worker.agent_id), "--image-id", worker.image,
-                                    "--heartbeat-seconds", 0.2, "--checkpoint-pause-seconds", pause)
+                                    "--heartbeat-seconds", 0.2, "--checkpoint-pause-seconds", pause, code=code)
         return worker.process
 
     def wait(self, condition, what, timeout=45):
@@ -122,6 +122,11 @@ class Site(Plane):
         with Session(self.engine) as session:
             return list(session.scalars(select(ResourceReservation).where(ResourceReservation.job_id == job_id)
                                         .order_by(ResourceReservation.reserved_at)))
+
+    def story(self, job_id):
+        """Why each attempt ended, and what the processes wrote: their files are gone after the test."""
+        ends = [(a.fencing_token, a.state, a.failure_reason) for a in self.attempts(job_id)]
+        return f"{ends}\n" + "\n".join(p.err.name + "\n" + p.err.read_text()[-4000:] for p in self.processes)
 
     def running(self, job_id):
         rows = [r for r in self.reservations(job_id) if r.runtime_state == "running"]
@@ -199,7 +204,7 @@ def test_managed_lora_recovers_from_one_agent_on_another_and_matches_the_referen
     site.wait(lambda: all(r.state == "released" for r in site.reservations(job)), "final reclamation")
 
     attempts, reservations = site.attempts(job), site.reservations(job)
-    assert [(a.state, a.fencing_token) for a in attempts] == [("failed", 1), ("succeeded", 2)]
+    assert [(a.state, a.fencing_token) for a in attempts] == [("failed", 1), ("succeeded", 2)], site.story(job)
     assert [a.worker_id for a in attempts] == [first.worker_id, second.worker_id]
     assert [r.runtime_state for r in reservations] == ["terminated", "terminated"]
     with Session(site.engine) as session:
@@ -252,6 +257,62 @@ def test_a_container_lost_after_its_last_step_does_not_end_the_job(site, client)
         result = session.scalar(select(ManagedResult).where(ManagedResult.job_id == job))
         assert session.get(LatestCheckpoint, job).checkpoint_id == result.checkpoint_id
     assert [tuple(row) for row in steps] == [(2, 1), (3, 2)] and result.fencing_token == 2
+    site.wait(lambda: all(r.state == "released" for r in site.reservations(job)), "final reclamation")
+
+
+@pytest.fixture(scope="module")
+def reviewed(tmp_path_factory):
+    """The code that Codex reviewed, from before the last checkpoint was held back."""
+    folder, commit = tmp_path_factory.mktemp("reviewed"), "16d9b42803ec58575dc455f15bdc8263b0b18eae"
+    packed = subprocess.run(["git", "-C", str(WORKSPACE), "archive", commit, "backend", "ml"], capture_output=True)
+    if packed.returncode:
+        pytest.skip("The history of this repository is not here")
+    subprocess.run(["tar", "-x", "-C", str(folder)], input=packed.stdout, check=True)
+    return folder
+
+
+def _steps(site, job):
+    with Session(site.engine) as session:
+        return [tuple(row) for row in session.execute(select(ManagedCheckpoint.step, ManagedCheckpoint.fencing_token).where(
+            ManagedCheckpoint.job_id == job).order_by(ManagedCheckpoint.step))]
+
+
+def test_updating_the_control_plane_under_an_old_agent_strands_no_job(site, client, reviewed):
+    """Real old server and agent; the server is replaced while the job runs. The old agent then sends its last checkpoint alone."""
+    site = site(code=reviewed)
+    worker = site.member(LLM_IMAGE)
+    old = site.start_agent(worker, pause=1.9, code=reviewed)
+    job = site.submit(client, _resource_manifest(LLM_IMAGE), worker, resourced=True)
+    site.wait(lambda: site.checkpoint(job, 2), "checkpoint of the old pair")
+    site.control.terminate()
+    site.control.wait(timeout=20)
+    site.start_server()
+    site.wait(lambda: site.attempts(job)[0].state != "running", "end of the old attempt", 60)
+    assert site.job(job).state == "queued" and _steps(site, job) == [(2, 1)], site.story(job)
+    # The old agent stays connected. It costs the job no further try.
+    site.wait(lambda: all(r.state == "released" for r in site.reservations(job)), "reclamation by the old agent")
+    time.sleep(5)
+    assert site.alive(old) and len(site.reservations(job)) == len(site.attempts(job)) == 1, site.story(job)
+    old.terminate()
+    old.wait(timeout=20)
+    site.start_agent(worker)
+    site.wait(lambda: site.job(job).state in ("succeeded", "failed"), "end of the job", 90)
+    assert site.job(job).state == "succeeded" and _steps(site, job) == [(2, 1), (3, 2)], site.story(job)
+    site.wait(lambda: all(r.state == "released" for r in site.reservations(job)), "final reclamation")
+
+
+def test_updating_the_agent_first_costs_no_attempt(site, client, reviewed):
+    site = site(code=reviewed)
+    worker = site.member(LLM_IMAGE)
+    agent = site.start_agent(worker)
+    job = site.submit(client, _resource_manifest(LLM_IMAGE), worker, resourced=True)
+    time.sleep(5)
+    assert site.alive(agent) and site.attempts(job) == [] and site.job(job).state == "queued", site.story(job)
+    site.control.terminate()
+    site.control.wait(timeout=20)
+    site.start_server()
+    site.wait(lambda: site.job(job).state in ("succeeded", "failed"), "end of the job", 90)
+    assert site.job(job).state == "succeeded" and [a.state for a in site.attempts(job)] == ["succeeded"], site.story(job)
     site.wait(lambda: all(r.state == "released" for r in site.reservations(job)), "final reclamation")
 
 

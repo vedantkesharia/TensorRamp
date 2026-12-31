@@ -94,12 +94,23 @@ def _snapshot(source: Path, root: Path, manifest: Manifest, reservation_id=None)
             shutil.rmtree(staging)
 
 
+class LastCheckpointAlone(ValueError):
+    """Final: this checkpoint is never accepted in this form."""
+
+
+def _refuse_last(metadata, manifest):
+    if metadata.step >= manifest.training_config["steps"]:
+        raise LastCheckpointAlone("The last checkpoint is accepted only together with its result; the worker agent must be updated")
+
+
 def publish(session: Session, *, job_id: str, worker_id: str, token: int,
-            checkpoint_id: str, parent_id: Optional[str], source: Path, store: Path):
+            checkpoint_id: str, parent_id: Optional[str], source: Path, store: Path, with_result=False):
     """Snapshot first, then atomically check the lease and publish metadata.
 
     The private store must not be writable by workers. Failures or transaction
     rollbacks may leave unreferenced snapshots; they are not authority.
+    The last checkpoint of an LLM job is refused, whoever sends it, unless `with_result` promises that the
+    caller registers the result in this same transaction: only managed_results.publish_llm_completion does.
     """
     checkpoint_id = str(UUID(checkpoint_id))
     if parent_id is not None:
@@ -114,8 +125,13 @@ def publish(session: Session, *, job_id: str, worker_id: str, token: int,
         from .managed_workloads import classify, reserved_runtime
         if classify(manifest, runtime_name=reserved_runtime(manifest)) != "llm-fixture":
             raise ValueError("Resource-backed checkpoints require a managed LLM fixture")
+    alone = manifest.training_method != "full" and not with_result
+    if alone:
+        _refuse_last(validate_checkpoint(source, manifest), manifest)
     reservation_id = reserve(session, store)
     snapshot, metadata, records = _snapshot(source, store, manifest, reservation_id)
+    if alone:
+        _refuse_last(metadata, manifest)  # the source belongs to somebody else and may have changed
     mark_ready(session, reservation_id)
     metadata_sha256 = next(item["sha256"] for item in records if item["path"] == "checkpoint.json")
 

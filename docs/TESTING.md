@@ -1,5 +1,21 @@
 # Testing
 
+## Development restarted, demo tried again (2026-12-30, 07:14 to 07:50 UTC)
+
+One Mac, CPU, no cloud, no download, $0. **Separate runs.**
+
+| Run | Result |
+|---|---|
+| Development on the corrected code: login, 21 forbidden MLflow calls, console, API, 3 metric sources, 29 alert rules, 6 dashboards | All as intended. Data equal row by row, except two rows from a deliberate wrong login |
+| Restore of all three development backups into a separate environment | First **failed** for the two older ones (they wanted exactly MLflow 2.22.1). Rule corrected, then all three restored and compared |
+| `recovery_drill.py`, `deployment_acceptance.py` (remote worker killed and recovered) | Passed, 93 s and 72 s |
+| Regression, `full-20261230T072112` | 1,056 passed, **1 failed**, 4 skipped |
+| The failed group, four times alone | 5 of 5 each time |
+| **Regression repeated in full, `full-20261230T073928`** | **1,057 passed, 0 failed, 4 skipped** |
+| Demo by script in Chrome, new environment, then removed | Every scene passed, no page error. Container killed at step 40, finished after 59 s |
+
+**The one failure is not explained.** In `test_managed_lora_recovers_from_one_agent_on_another_and_matches_the_reference` the second attempt failed too and the third succeeded; the test expects two. The job still ended, but why the second attempt failed was not recorded. The machine was busier than usual, which is a guess and not a proof. The test now prints the reason if it happens again.
+
 ## Corrected code on a local Kubernetes cluster (2026-12-30, 05:25 to 06:30 UTC)
 
 **New and local:** kind 1.36.4, one Mac, three node containers, CPU only. No GPU, no download, $0. **The AWS runs below used older code and prove nothing about these corrections;** this run proves nothing about separate machines.

@@ -4,7 +4,7 @@ A backup is one private folder: database, checkpoints, registered evidence files
 every file and a fingerprint of every table. Passwords and keys are left out, or go into one file encrypted with a passphrase.
 
 The order makes a backup of a running platform consistent: the database first, in one snapshot, then the files. A file that is newer
-than the database is an unused extra; a file the database names but that is gone ends the backup. MLflow comes last, so at worst the
+than the database is an unused extra; a file the database names but that is gone or changed ends the backup. MLflow comes last, so at worst the
 database does not yet know that a run was delivered, and delivering it again changes nothing.
 
 A restore writes only into an empty environment. It never replaces, merges or deletes anything that existed before.
@@ -158,6 +158,20 @@ def restore_secrets(folder, passphrase, target):
 
 # Backup ---------------------------------------------------------------------------------------------------------------
 
+def _complete(work, manifest, named, hashes):
+    """Every file the database names is in the copy, and equal to the hash recorded for it. Files left out on purpose are listed instead."""
+    def place(uri):
+        path = file_path(uri)
+        for store in manifest["stores"]:
+            if Path(store["root"]) in path.parents:
+                return work / store["folder"] / path.relative_to(store["root"])
+        return work / "evidence" / manifest["evidence"][uri]
+    wrong = [file_path(uri).name for uri, sha256 in {**dict.fromkeys(named), **dict(hashes)}.items() if uri not in manifest["left_out"]
+             and (not place(uri).is_file() or (sha256 and digest(place(uri)) != sha256))]
+    if wrong:
+        raise RecoveryError(f"{len(wrong)} files that the database names are missing or changed, first: {wrong[0]}. The backup would be incomplete")
+
+
 def back_up(*, url, container, owner, target, root, tracking, settings=(), secret_files=(), passphrase=None, evidence=True, environment="", mlflow_version=None, key=None):
     """Writes the folder `target`. It has another name until it is complete and was read back."""
     began = time.monotonic()
@@ -179,7 +193,8 @@ def back_up(*, url, container, owner, target, root, tracking, settings=(), secre
             manifest["database"] = {"server": connection.scalar(text("SHOW server_version_num")), "revision": connection.scalar(text("SELECT version_num FROM alembic_version")),
                                     "tables": fingerprints(connection)}
             stores = [dict(row) for row in connection.execute(text("SELECT id, root FROM snapshot_stores ORDER BY root")).mappings()]
-            ready = connection.execute(text("SELECT uri FROM managed_checkpoints")).scalars().all()
+            ready = connection.execute(text("SELECT uri, artifact_manifest FROM managed_checkpoints")).all()
+            hashes = [tuple(row) for row in connection.execute(text("SELECT uri, sha256 FROM artifacts UNION SELECT archive_uri, archive_sha256 FROM inference_benchmarks"))]
             named = sorted({uri for table, column in ADDRESSES.items() if table not in ("managed_checkpoints", "snapshot_reservations")
                             for uri in connection.execute(text(f"SELECT {column} FROM {table}")).scalars()})
         engine.dispose()
@@ -191,8 +206,9 @@ def back_up(*, url, container, owner, target, root, tracking, settings=(), secre
                 (work / f"stores/{number}").mkdir(mode=0o700, parents=True)
                 _tree(source, work / f"stores/{number}")
             manifest["stores"].append({**store, "folder": f"stores/{number}", "present": source.is_dir()})
-        for uri in ready:
+        for uri, records in ready:
             path = file_path(uri)
+            hashes += [(f"{uri}/{_relative(record['path']).as_posix()}", record["sha256"]) for record in records]
             store = next((item for item in manifest["stores"] if Path(item["root"]) in path.parents), None)
             if store is None or not (work / store["folder"] / path.relative_to(store["root"])).is_dir():
                 raise RecoveryError(f"Checkpoint {path.name} is in the database but not in a registered store. The backup would be incomplete")
@@ -210,6 +226,7 @@ def back_up(*, url, container, owner, target, root, tracking, settings=(), secre
                 raise RecoveryError(f"The registered file {path.name} is missing. Restore it, or leave these files out with --without-evidence")
             _copy(path, work / "evidence" / place)
             manifest["evidence"][uri] = place.as_posix()
+        _complete(work, manifest, named, hashes)
 
         manifest["mlflow"] = None
         if (tracking / "mlflow.db").exists():
@@ -327,6 +344,14 @@ def _rewrite(connection, manifest, stores, home, keep_workers):
     return counts
 
 
+def mlflow_fits(made_with, installed):
+    """The same version, or a newer patch of it: MLflow changes the form of its database only with a new minor version."""
+    if made_with == installed:
+        return True
+    old, new = (re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version or "") for version in (made_with, installed))
+    return bool(old and new) and old.groups()[:2] == new.groups()[:2] and int(old[3]) <= int(new[3])
+
+
 def restore(folder, *, url, container, owner, home, tracking, head, known_revisions, mlflow_version=None, keep_workers=False, expected=None, key=None, unproven=False):
     """Into an environment that has no tables and no files yet. Returns what a person must know afterwards."""
     from sqlalchemy.engine import make_url
@@ -336,7 +361,7 @@ def restore(folder, *, url, container, owner, home, tracking, head, known_revisi
     checked = time.monotonic()
     if manifest["database"]["revision"] not in known_revisions:
         raise RecoveryError("The backup was made by a newer version. Restore it with that version")
-    if manifest["mlflow"] and mlflow_version and manifest["mlflow"]["version"] != mlflow_version:
+    if manifest["mlflow"] and mlflow_version and not mlflow_fits(manifest["mlflow"]["version"], mlflow_version):
         raise RecoveryError(f"The backup needs MLflow {manifest['mlflow']['version']}, installed is {mlflow_version}")
     if unfinished(home, url):  # everything in both folders came from that attempt; they were empty before it
         for path in (tracking, home):

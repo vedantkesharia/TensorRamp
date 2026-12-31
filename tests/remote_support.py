@@ -64,7 +64,8 @@ class Plane:
             self.start()
 
     def start(self):
-        self.server = serve(create_remote_app(URL, self.store, self.authority, lease_seconds=self.lease_seconds, **self.lifetimes),
+        self.app = create_remote_app(URL, self.store, self.authority, lease_seconds=self.lease_seconds, **self.lifetimes)
+        self.server = serve(self.app,
                             pki.server_context(self.pki / "ca.pem", self.pki / "server.pem"))
         self.enrollment = serve(create_enrollment_app(URL, self.authority, **self.lifetimes),
                                 pki.server_context(None, self.pki / "server.pem", client_certificates=False))
@@ -131,6 +132,9 @@ class Plane:
         return job_id
 
     def step(self, **options):
+        """As the loop of the worker server: new work only for agents that this server knows as current."""
+        if hasattr(self, "app"):
+            options.setdefault("agents", [name for name, current in self.app.state.agents.items() if current])
         return remote_dispatch.control_step(self.engine, startup_seconds=30, only=[w.worker_id for w in self.workers], **options)
 
     def acknowledge(self, worker):

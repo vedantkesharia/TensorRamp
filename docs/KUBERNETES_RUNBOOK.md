@@ -93,7 +93,7 @@ About 17 minutes together. Run `backup-alerts` first: it needs a cluster that ne
 
 | Task | How |
 |---|---|
-| Upgrade | Build and load the image, then `install`. For an agent: the worker chart again, or delete its pod. Agents stop their workload first |
+| Upgrade | Build and load the image, then `install`. For an agent: the worker chart again, or delete its pod. Agents stop their workload first. **Control plane first, then the agents;** an outdated agent gets no new job until then (decision 0044) |
 | Close enrollment | `helm upgrade … --set workerServer.enrollment=false` |
 | End a worker | `remote_admin revoke` in the worker-server pod, then `helm uninstall NAME -n tensorramp-workers` |
 | Move a job after a loss | `remote_admin reassign`; refused until the old pod is proven gone |

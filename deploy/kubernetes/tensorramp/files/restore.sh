@@ -28,7 +28,10 @@ if [ "${2:-}" != unproven ]; then
   made=$(perl -MDigest::SHA=hmac_sha256_hex -e 'local $/; open K, "<", "/key/key" or die; $k = <K>; print hmac_sha256_hex("tensorramp-backup-1\n$ARGV[0]\n" . <STDIN>, $k)' "$name" <SHA256SUMS)
   [ "$made" = "$(cat SIGNATURE)" ] || stop "This backup was not made with the key of this platform, or it was changed or renamed"
 fi
-[ "$(cut -c67- SHA256SUMS | sort | tr '\n' ' ')" = "database.dump jobs store.tar " ] || [ "${2:-}" = unproven ] || stop "The list of files is not complete"
+case "$(cut -c67- SHA256SUMS | LC_ALL=C sort | tr '\n' ' ')" in
+  "database.dump files jobs store.tar "|"database.dump jobs store.tar ") ;;  # the second form: made before 2026-12-31
+  *) [ "${2:-}" = unproven ] || stop "The list of files is not complete" ;;
+esac
 sha256sum --quiet -c SHA256SUMS
 # Only plain files and folders below store/, each once.
 tar -tvf store.tar | cut -c1 | grep -qv '^[-d]$' && stop "The archive holds something that is not a file or folder"

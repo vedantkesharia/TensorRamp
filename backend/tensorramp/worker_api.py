@@ -20,21 +20,23 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
-from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, JSONResponse, Response
 
+from .checkpoints import LastCheckpointAlone
 from .config import Settings
 from .domain import Manifest
 from .models import Job
 from .resource_contracts import HardwareInventory
 from .worker_auth import verify
+from .worker_client import AGENT_PROTOCOL, PROTOCOL_HEADER
 from . import oplog, remote_dispatch, worker_dispatch, worker_metrics
 from . import worker_checkpoint_transfer as checkpoint_transfer
 
 MAX_BODY_BYTES = 65536
 BODY_IDLE_SECONDS = 30
+SEND_IDLE_SECONDS = 30  # a reader that takes nothing for so long loses its download
 TRANSFER_THREADS = 4
 PEER_CERTIFICATE = "tensorramp.peer_certificate"  # ASGI scope key, set by the TLS transport and by nothing else
 
@@ -44,7 +46,9 @@ class Caller:
 
     def __init__(self, request: Request, authorization: str = Header(default=None)):
         self.certificate = request.scope.get(PEER_CERTIFICATE)
-        self._authorization = authorization
+        self._authorization, self._seen = authorization, request.app.state.agents
+        spoken = request.headers.get(PROTOCOL_HEADER, "")
+        self.outdated = not (spoken.isascii() and spoken.isdigit() and len(spoken) < 5 and int(spoken) >= AGENT_PROTOCOL)
 
     def agent(self, session, *, confirmed=True):
         agent, reason = verify(session, self._authorization, self.certificate, confirmed=confirmed)
@@ -52,6 +56,11 @@ class Caller:
             worker_metrics.authentication_failures.add(reason)
             oplog.observed("worker_authentication_failed", reason=reason)
             raise HTTPException(401, "Invalid worker credential")  # the reason is for the operator only
+        # Kept in memory: after a restart an agent is known again with its first request.
+        if self._seen.get(agent.id) != (not self.outdated):
+            self._seen[agent.id] = not self.outdated
+            if self.outdated:
+                oplog.observed("worker_outdated", worker_id=agent.id, reason="agent")
         return agent
 
 
@@ -125,6 +134,21 @@ class BoundedRequests:
         await self.app(scope, replay, send)
 
 
+class Download(Response):
+    """An answer made while it is sent: `work(scope, receive, send)` holds its place and its file from the first step to the last byte."""
+
+    def __init__(self, work):
+        super().__init__()
+        self.work = work
+
+    async def __call__(self, scope, receive, send):
+        async def bounded(message):
+            await asyncio.wait_for(send(message), SEND_IDLE_SECONDS)
+        # Always the whole file. The agent never asks for parts, and sorting thousands of them would stop everybody's requests.
+        whole = {**scope, "headers": [(name, value) for name, value in scope["headers"] if name.lower() not in (b"range", b"if-range")]}
+        await self.work(whole, receive, bounded)
+
+
 def declared_size(request):
     length = request.headers.get("content-length")
     if length is None:
@@ -195,8 +219,19 @@ def create_worker_app(database_url=None, checkpoint_store=None, *, remote=False,
     app.state.threads = None  # made when the server starts
 
     async def outside(function, *arguments):
-        return await asyncio.get_running_loop().run_in_executor(app.state.threads, copy_context().run, function, *arguments)
+        """Run it in a transfer thread. A cancelled request still waits for a thread that has begun, because it cannot be stopped
+        and uses the files and the place of this transfer."""
+        job = app.state.threads.submit(copy_context().run, function, *arguments)
+        waiting = asyncio.wrap_future(job)
+        try:
+            return await asyncio.shield(waiting)
+        except asyncio.CancelledError:
+            if not job.cancel():
+                await asyncio.wait({waiting})
+                waiting.cancelled() or waiting.exception()  # looked at, so that it is not reported as forgotten
+            raise
 
+    app.state.agents = {}  # agent ID -> whether it speaks the protocol of this control plane
     app.state.transfers, app.state.outside = checkpoint_transfer.Transfers(), outside
 
     @app.exception_handler(checkpoint_transfer.Busy)
@@ -211,7 +246,7 @@ def create_worker_app(database_url=None, checkpoint_store=None, *, remote=False,
         with Session(app.state.engine) as session, session.begin():
             worker = caller.agent(session)
             worker.heartbeat_at = session.scalar(select(func.clock_timestamp()))
-            return {"worker_id": worker.id, "heartbeat_at": worker.heartbeat_at}
+            return {"worker_id": worker.id, "heartbeat_at": worker.heartbeat_at, "protocol": AGENT_PROTOCOL}
 
     @app.put("/worker/inventory")
     def inventory(report: HardwareInventory, caller: Caller = Depends()):
@@ -236,12 +271,20 @@ def create_worker_app(database_url=None, checkpoint_store=None, *, remote=False,
     def discover(caller: Caller = Depends()):
         with Session(app.state.engine) as session, session.begin():
             agent = caller.agent(session)
-            return {"dispatches": worker_dispatch.discover(session, agent.id)}
+            found = worker_dispatch.discover(session, agent.id)
+            if remote and caller.outdated:  # what it began goes on, and it can prove its end
+                found = [item for item in found if item["state"] == "acknowledged"]
+            return {"dispatches": found}
+
+    def current(caller):
+        if remote and caller.outdated:
+            raise HTTPException(426, "This worker agent must be updated")
 
     @app.post("/worker/dispatches/{dispatch_id}/claim")
     def claim(dispatch_id: UUID, request: ClaimRequest, caller: Caller = Depends()):
         with Session(app.state.engine) as session, session.begin():
             agent = caller.agent(session)
+            current(caller)
             result = worker_dispatch.claim(session, agent.id, str(dispatch_id), str(request.owner_id))
             if result is None:
                 raise HTTPException(404, "Dispatch unavailable")
@@ -251,6 +294,7 @@ def create_worker_app(database_url=None, checkpoint_store=None, *, remote=False,
     def acknowledge(dispatch_id: UUID, request: AcknowledgeRequest, caller: Caller = Depends()):
         with Session(app.state.engine) as session, session.begin():
             agent = caller.agent(session)
+            current(caller)
             result = worker_dispatch.acknowledge(session, agent.id, str(dispatch_id), str(request.owner_id),
                                                   request.epoch, str(request.reservation_id), str(request.launch_id),
                                                   lease_seconds)
@@ -354,6 +398,8 @@ def create_worker_app(database_url=None, checkpoint_store=None, *, remote=False,
             except FileNotFoundError:
                 raise HTTPException(409, "No complete staged checkpoint is available")
             except ValueError as error:
+                if isinstance(error, LastCheckpointAlone):
+                    checkpoint_transfer.discard_staged(source)
                 raise HTTPException(409, str(error)) from error
             checkpoint_transfer.discard_staged(source)
             return dict(zip(("checkpoint_id", "step", "parent_id"), found))
@@ -415,29 +461,24 @@ def create_worker_app(database_url=None, checkpoint_store=None, *, remote=False,
             root = checkpoint_transfer.stage_root(store)
         except ValueError:
             raise HTTPException(503, "Checkpoint storage is unavailable")
-        with app.state.transfers.admitted(agent_id, root, sum(item["size"] for item in checkpoint.artifact_manifest)):
-            directory = Path(tempfile.mkdtemp(prefix=".checkpoint-download-", dir=root))
-            archive_path = directory / "checkpoint.zip"
-            export_ready = False
-            try:
-                archive_sha256 = await outside(checkpoint_transfer.export_checkpoint, checkpoint, manifest, archive_path)
-                export_ready = True
-            except ValueError as error:
-                raise HTTPException(409, str(error)) from error
-            finally:
-                if not export_ready:
-                    shutil.rmtree(directory)
-        worker_metrics.transfer_bytes.add("download", amount=archive_path.stat().st_size)
-        return FileResponse(
-            archive_path,
-            media_type="application/zip",
-            filename=f"checkpoint-{checkpoint.id}.zip",
-            headers={
-                "Cache-Control": "no-store",
-                "X-Checkpoint-SHA256": archive_sha256,
-            },
-            background=BackgroundTask(shutil.rmtree, directory),
-        )
+
+        async def work(scope, receive, send):
+            with app.state.transfers.admitted(agent_id, root, sum(item["size"] for item in checkpoint.artifact_manifest)):
+                directory = Path(tempfile.mkdtemp(prefix=".checkpoint-download-", dir=root))
+                try:
+                    archive_path = directory / "checkpoint.zip"
+                    try:
+                        archive_sha256 = await outside(checkpoint_transfer.export_checkpoint, checkpoint, manifest, archive_path)
+                    except ValueError as error:
+                        raise HTTPException(409, str(error)) from error
+                    worker_metrics.transfer_bytes.add("download", amount=archive_path.stat().st_size)
+                    await FileResponse(
+                        archive_path, media_type="application/zip", filename=f"checkpoint-{checkpoint.id}.zip",
+                        headers={"Cache-Control": "no-store", "X-Checkpoint-SHA256": archive_sha256},
+                    )(scope, receive, send)
+                finally:
+                    await outside(shutil.rmtree, directory)
+        return Download(work)
 
     return app
 

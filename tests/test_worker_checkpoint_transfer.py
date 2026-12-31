@@ -600,3 +600,174 @@ def test_a_refused_transfer_tells_the_worker_to_come_again(transfer_context, tmp
         return first, second
     first, second = _serve(transfer_context, scenario)
     assert (first.status_code, first.headers["retry-after"], second.status_code) == (503, "1", 200)
+
+
+def _published(context, tmp_path):
+    """Upload one checkpoint and return its ID."""
+    archive, checkpoint = tmp_path / f"{uuid4()}.zip", str(uuid4())
+    _archive(context["source"], archive)
+
+    async def scenario(client, _):
+        answer = await client.put(_route(context, checkpoint), content=archive.read_bytes(),
+                                  headers={"Authorization": "Bearer " + context["credential"], "Content-Type": "application/zip"})
+        assert answer.status_code == 200, answer.text
+    _serve(context, scenario)
+    return checkpoint
+
+
+async def _download(app, context, checkpoint, send, *, headers=()):
+    """One download as the server runs it. `send` is the connection: it may be slow, break, or be cancelled."""
+    path, _, query = _route(context, checkpoint).partition("?")
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http", "path": path,
+             "raw_path": path.encode(), "query_string": query.encode(), "root_path": "", "client": ("127.0.0.1", 50000), "server": ("worker", 80),
+             "headers": [(b"authorization", ("Bearer " + context["credential"]).encode()), *headers]}
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+    await app(scope, receive, send)
+
+
+class _Wire:
+    """A client that reads nothing after the head of the answer until `gate` is open."""
+
+    def __init__(self, gate=None, error=None):
+        self.gate, self.error, self.status, self.body, self.done = gate, error, None, b"", False
+
+    async def __call__(self, message):
+        if message["type"] == "http.response.start":
+            self.status = message["status"]
+            return
+        if self.error:
+            raise self.error
+        if self.gate and self.status == 200:
+            await self.gate.wait()
+        self.body, self.done = self.body + message.get("body", b""), not message.get("more_body")
+
+
+async def _until(condition, seconds=5):
+    import asyncio
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, "did not happen in time"
+        await asyncio.sleep(0.01)
+
+
+def _archives(context):
+    from tensorramp.worker_checkpoint_transfer import stage_root
+    return [path for path in stage_root(context["store"]).iterdir() if path.name.startswith(".checkpoint-download-")]
+
+
+def test_a_download_keeps_its_place_until_it_was_sent(transfer_context, tmp_path, monkeypatch):
+    """The place used to be given back before the first byte: slow readers held any number of archives. Found by Codex."""
+    import asyncio
+    from tensorramp import worker_checkpoint_transfer as transfer
+    checkpoint = _published(transfer_context, tmp_path)
+    other = {"Authorization": "Bearer " + transfer_context["other_credential"]}
+
+    async def scenario(client, app):
+        gate, active = asyncio.Event(), app.state.transfers._active
+        slow = [_Wire(gate) for _ in range(5)]
+        tasks = [asyncio.create_task(_download(app, transfer_context, checkpoint, wire)) for wire in slow]
+        await _until(lambda: all(wire.status for wire in slow))
+        assert sorted(wire.status for wire in slow) == [200, 200, 503, 503, 503]
+        assert len(active) == len(_archives(transfer_context)) == transfer.MAX_AGENT_TRANSFERS == 2
+        # Upload and download share the places of a worker, and all workers share the total.
+        refused = await client.put(_route(transfer_context, str(uuid4())), content=b"x", headers={
+            "Authorization": "Bearer " + transfer_context["credential"], "Content-Type": "application/zip"})
+        assert refused.status_code == 503
+        monkeypatch.setattr(transfer, "MAX_TRANSFERS", 2)
+        with pytest.raises(transfer.Busy), app.state.transfers.admitted("another worker", tmp_path, 1):
+            pass
+        longest = 0
+        for _ in range(40):
+            began = time.monotonic()
+            assert (await client.post("/worker/heartbeat", headers=other)).status_code == 200
+            longest = max(longest, time.monotonic() - began)
+        assert longest < 0.5
+        gate.set()
+        await asyncio.gather(*tasks)
+        sent = [wire for wire in slow if wire.status == 200]
+        assert all(wire.done and zipfile.ZipFile(io.BytesIO(wire.body)).testzip() is None for wire in sent)
+        assert active == {} and _archives(transfer_context) == []
+        again = _Wire()
+        await _download(app, transfer_context, checkpoint, again)
+        assert again.status == 200 and again.body and active == {} and _archives(transfer_context) == []
+    _serve(transfer_context, scenario)
+
+
+@pytest.mark.parametrize("ending", ["disconnected", "cancelled while sending", "cancelled while packing", "packing failed", "reader stopped"])
+def test_a_download_that_ends_early_gives_everything_back(transfer_context, tmp_path, monkeypatch, ending):
+    import asyncio
+    from tensorramp import worker_api, worker_checkpoint_transfer as transfer
+    checkpoint, real, packing = _published(transfer_context, tmp_path), transfer.export_checkpoint, []
+
+    def export(*args):
+        packing.append("began")
+        if ending == "packing failed":
+            raise OSError("disk")
+        if ending == "cancelled while packing":
+            time.sleep(0.5)
+        found = real(*args)
+        packing.append("ended")
+        return found
+    monkeypatch.setattr(transfer, "export_checkpoint", export)
+    if ending == "reader stopped":
+        monkeypatch.setattr(worker_api, "SEND_IDLE_SECONDS", 0.2)
+
+    async def scenario(_, app):
+        active = app.state.transfers._active
+        wire = _Wire(asyncio.Event(), ConnectionResetError() if ending == "disconnected" else None)
+        task = asyncio.create_task(_download(app, transfer_context, checkpoint, wire))
+        if ending.startswith("cancelled"):
+            await _until(lambda: packing == ["began"] if "packing" in ending else wire.status == 200)
+            assert len(active) == 1
+            task.cancel()
+            await asyncio.sleep(0.05)
+            if "packing" in ending:  # the thread cannot be stopped and still writes, so its place must stay taken
+                assert packing == ["began"] and len(active) == 1
+        with pytest.raises((ConnectionResetError, asyncio.CancelledError, OSError, asyncio.TimeoutError)):
+            await task
+        assert active == {} and _archives(transfer_context) == []
+    _serve(transfer_context, scenario)
+
+
+def test_an_upload_cancelled_while_it_is_unpacked_keeps_its_place_until_the_thread_ends(transfer_context, tmp_path, monkeypatch):
+    import asyncio
+    from tensorramp import worker_checkpoint_transfer as transfer
+    archive, real, steps = tmp_path / "c.zip", transfer.stage_archive, []
+    _archive(transfer_context["source"], archive)
+
+    def slow(*args):
+        steps.append("began")
+        time.sleep(0.5)
+        found = real(*args)  # the archive must still be there
+        steps.append("ended")
+        return found
+    monkeypatch.setattr(transfer, "stage_archive", slow)
+
+    async def scenario(client, app):
+        put = asyncio.create_task(client.put(_route(transfer_context, str(uuid4())), content=archive.read_bytes(), headers={
+            "Authorization": "Bearer " + transfer_context["credential"], "Content-Type": "application/zip"}))
+        await _until(lambda: steps == ["began"])
+        put.cancel()
+        await asyncio.sleep(0.05)
+        assert steps == ["began"] and len(app.state.transfers._active) == 1
+        with pytest.raises(asyncio.CancelledError):
+            await put
+        assert steps == ["began", "ended"] and app.state.transfers._active == {}
+        assert not [path for path in transfer.stage_root(transfer_context["store"]).iterdir() if path.name.startswith(".")]
+    _serve(transfer_context, scenario)
+
+
+def test_ranges_are_ignored_for_a_checkpoint(transfer_context, tmp_path):
+    """The agent never asks for a part. Sorting thousands of ranges would stop the requests of all workers for seconds."""
+    checkpoint = _published(transfer_context, tmp_path)
+    many = b"bytes=" + b",".join(b"%d-%d" % (i, i) for i in range(0, 20000, 2))
+
+    async def scenario(_, app):
+        whole, part = _Wire(), _Wire()
+        await _download(app, transfer_context, checkpoint, whole)
+        began = time.monotonic()
+        await _download(app, transfer_context, checkpoint, part, headers=[(b"range", many)])
+        assert (part.status, part.body) == (200, whole.body) and time.monotonic() - began < 0.5
+    _serve(transfer_context, scenario)

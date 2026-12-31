@@ -136,7 +136,7 @@ Python 3.9 on this Mac no longer gets security updates and has no TLS 1.3. The L
 
 ## Corrections after the Codex review (2026-12-30 UTC)
 
-Codex, a program, reviewed the code. **Its report itself did not reach the author of these corrections;** the work followed the owner's list made from it. So it is **not claimed that every finding is answered.** Each fault below was first confirmed in the code. "Failed before" means that a test showed it on the old code.
+Codex, a program, reviewed the code. **Its report did not reach the author while these corrections were made;** the work followed the owner's list made from it. The report arrived later on 2026-12-30: see "Disposition of every finding" below, which also names what is still open. Each fault below was first confirmed in the code. "Failed before" means that a test showed it on the old code.
 
 | Kind | Finding | Correction | Evidence |
 |---|---|---|---|
@@ -161,7 +161,43 @@ Codex, a program, reviewed the code. **Its report itself did not reach the autho
 
 **Remaining vulnerabilities:** unchanged, see the tables above and `REVIEW_PACKAGE.md`, topic C. No package was changed and nothing was scanned again. Each one sorted by reachability, and the proposal: `DEPENDENCY_REQUEST.md`. The rows about MLflow above say "no login": since this correction it has one.
 
-### Disposition, provisional (2026-12-30)
+### Disposition of every finding (2026-12-30, 22:00 UTC)
+
+**Made from Codex's original report** (`.local/codex-review.md`, commit `16d9b42`), against the present code. It replaces the provisional table below, which was too favourable: it called retention, transfers and the last checkpoint "fixed and verified". Three gaps are left there, each **shown by a probe on the present code** (`.local/codex-probes`, run against a throwaway PostgreSQL).
+
+**16 rated findings: 6 closed, 7 partly closed, 2 accepted by the owner, 1 not addressed.** Codex blocked the release with 8 of them (all "High"): 2 closed, 5 partly closed, 1 accepted.
+
+| ID | Codex's finding | Severity | Now | What is left |
+|---|---|---|---|---|
+| A1 | Job stuck after its last checkpoint | High | **Partly closed** | **Probe:** the server still takes a last checkpoint without its result. An agent from before the correction does that, and its result is then refused ("Conflicting checkpoint publication") if the job has more than one checkpoint. So the order advised in decision 0044, server first, can strand a job. No test for a cancellation just before the commit. Jobs already stuck stay stuck |
+| B1 | A substituted backup is restored | High | Closed | `--accept-unproven` skips the proof on purpose |
+| B2 | A failed restore opens the platform with old authority | High | Closed | Other way than proposed: one transaction instead of a separate target |
+| B3 | Backups stop, or push out good ones, unnoticed | High | **Partly closed** | Alerts exist. **Probe 1:** a checkpoint file that is missing from the store is not noticed. The backup is signed, recorded as a success, and pushes out the last complete one; only the restore refuses it. **Probe 2:** a kept backup whose content was damaged later still counts as proven, because only its list of hashes is checked. No restore-tested copy is pinned. Suspended job and full volume were never drilled |
+| C1 | MLflow without login | High | **Partly closed** | Login, and a list of allowed calls. Publisher and people share one password that may read and write. MLflow started by hand or by `deploy/aws` has no login |
+| D1 | One agent can use volumes and pods of another | High | **Partly closed** | Own account, volume, label and pods: refused by a real API server. The rules do not fix node or command of a pod |
+| E1 | A taken-over worker reports a false end or result | High | **Accepted** (decision 0044) | Codex's smaller proposals are not built either: results are not marked as reported by a worker, and no test shows what a false report does |
+| E2 | Transfers stop other workers or fill the disk | High | **Partly closed** | Event loop and uploads: closed. **Probe:** a download gives its place back before the file is sent. One worker with slow downloads held 5 archives with a limit of 2, and none was counted. The free-space limit still protects the disk, but then every worker is refused |
+| D2 | The image is known by name until it runs | Medium | **Partly closed** | The name is compared before a pod is made. Pod and admission rule still use a name, not a digest. Moved in between, the wrong image starts, without data |
+| D3 | A wrong mode deep inside a volume stays unnoticed | Medium | **Partly closed** | Keys and identity are checked when they are read (older code). No check inside the database folder, no test with a correct root |
+| D4 | Waiting for room outlasts the lease | Medium | Closed | – |
+| D5 | Migration repeats every error for ever | Medium | Closed | – |
+| D6 | AWS: images handed over by plain HTTP, port 9444 | Medium | **Not addressed** | Matters only if that session is repeated. Repair or accept it before |
+| E3 | Deadlock of two administrators | Medium | Closed | – |
+| E4 | One database fault ends a healthy attempt | Medium | Closed | The test uses an invented error, not a real lost connection up to the end of a lease |
+| E5 | MLflow delivery is not exactly once | Medium | **Accepted** (decision 0044) | An event can also end as `dead`: then nothing arrives until a person acts |
+
+**Without a rating:** outside Kubernetes, backups are manual, have no alert, and are not encrypted except for the secrets; nothing helps if storage and backup are both lost. Open, and stated in `BACKUP_AND_RECOVERY.md`. Codex found no third deadlock between scheduler and workers.
+
+**Packages (Codex's topic C): open.** Codex wrote "not determined" for several entries where `DEPENDENCY_REQUEST.md` says "No". Those are our reading, not agreed:
+
+- anyio and urllib3 in MLflow: MLflow's own outgoing connections were not followed to the end.
+- Pillow and pyarrow in MLflow: Codex did not determine them. Our file routes were closed after the review.
+- libxml2: also reachable through the SQL of a foreign backup, so with `--accept-unproven`.
+- PyTorch: also through a restored checkpoint, not only through a taken-over worker.
+- Training packages: a prepared image, input or checkpoint is a path without any network.
+- Asked for and missing: a regression test for `Range` requests to the checkpoint download, and each advisory by its ID against the digests of the final images. One probe with 4,000 ranges was answered in 0.8 s; that is a single try, not such a test.
+
+### Disposition, provisional (2026-12-30), replaced by the one above
 
 **Codex's original report is still missing, so this follows the owner's list of six phases, not Codex's findings one by one.** Findings that are only in the report are not here, and nobody can say yet how many there are.
 

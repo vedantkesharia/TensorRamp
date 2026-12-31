@@ -123,7 +123,7 @@ One JSON object per line on standard error. The supervisor's children write to t
 |---|---|
 | Jobs, admission | `job_submitted`, `job_enrolled`, `policy_selected`, `resource_admitted`, `admission_rejected`, `job_requeued`, `job_failed` |
 | Dispatch, claim | `dispatch_created`, `dispatch_claimed`, `dispatch_acknowledged`, `dispatch_abandoned`, `broker_dispatched`, `attempt_claimed` |
-| Execution | `container_created`, `worker_ready`, `lease_renewed`, `checkpoint_published`, `attempt_completed`, `attempt_expired`, `attempt_cancelled`, `worker_failed`, `process_failed` |
+| Execution | `container_created`, `worker_ready`, `lease_renewed`, `checkpoint_published`, `attempt_completed`, `attempt_expired`, `attempt_cancelled`, `worker_failed`, `worker_outdated` (agent and control plane speak different protocols; `reason` names the older one), `process_failed` |
 | Reclamation | `reclaim_required`, `resource_quarantined`, `container_removed` (termination confirmed), `resource_released` |
 | Preemption | `preemption_requested`, `preemption_checkpoint_accepted`, `preemption_termination_confirmed`, `preemption_completed`, `preemption_aborted` |
 | Results, outbox | `result_registered`, `outbox_enqueued`, `outbox_delivered`, `outbox_delivery_failed`, `outbox_requeued` |

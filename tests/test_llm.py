@@ -611,7 +611,7 @@ def test_managed_llm_checkpoint_publication(llm_bundles, tmp_path):
     parsed = make_url(url)
     if parsed.drivername != "postgresql+psycopg" or parsed.database != "tensorramp_test" or parsed.host not in ("127.0.0.1", "localhost", "::1") or parsed.query:
         pytest.fail("Refusing non-dedicated test database")
-    manifest, _, _, _, _, _, root = llm_bundles
+    manifest, _, _, _, _, root, _ = llm_bundles
     store = tmp_path / "private-store"
     store.mkdir()
     worker, checkpoint_id = str(uuid4()), str(uuid4())
@@ -624,10 +624,10 @@ def test_managed_llm_checkpoint_publication(llm_bundles, tmp_path):
         with Session(engine) as session, session.begin():
             assert publish(session, job_id=job_id, worker_id=worker, token=1,
                            checkpoint_id=checkpoint_id, parent_id=None,
-                           source=root / "checkpoints/step-000003", store=store) == checkpoint_id
+                           source=root / "checkpoints/step-000002", store=store) == checkpoint_id
         with Session(engine) as session:
             checkpoint = latest_for_recovery(session, job_id)
-            assert checkpoint.id == checkpoint_id and checkpoint.step == 3 and checkpoint.format_version == "2"
+            assert checkpoint.id == checkpoint_id and checkpoint.step == 2 and checkpoint.format_version == "2"
 
 
 def test_fenced_managed_llm_result_and_final_checkpoint_recovery(llm_bundles, tmp_path):
@@ -663,7 +663,8 @@ def test_fenced_managed_llm_result_and_final_checkpoint_recovery(llm_bundles, tm
             assert claim(session, job_id, workers[0], 300) == 1
         with Session(engine) as session, session.begin():
             publish(session, job_id=job_id, worker_id=workers[0], token=1, checkpoint_id=checkpoint_id,
-                    parent_id=None, source=bundle / "checkpoints/step-000003", store=store)
+                    parent_id=None, source=bundle / "checkpoints/step-000003", store=store,
+                    with_result=True)  # a last checkpoint that an older control plane saved alone
         def result(session, worker=0, token=1, source=bundle):
             return publish_final_llm_result(session, job_id=job_id, worker_id=workers[worker],
                                             token=token, checkpoint_id=checkpoint_id, bundle=source)
@@ -839,6 +840,76 @@ def test_last_checkpoint_and_result_become_valid_together(llm_bundles, tmp_path)
         report = snapshot_lifecycle.collect(engine, store, dry_run=False, grace_seconds=60)
         assert {item["status"] for item in report["items"]} == {"deleted"} and len(report["items"]) == len(rows) - len(used)
         assert {path.as_uri() for path in store.iterdir()} == used
+
+
+def test_a_last_checkpoint_alone_is_refused_by_the_control_plane(llm_bundles, tmp_path):
+    """An agent from before the correction sends it alone. Taken, it would end the job: no program can start at its last step."""
+    from uuid import uuid4
+    from fastapi.testclient import TestClient
+    from sqlalchemy import func, select
+    from sqlalchemy.orm import Session
+    from tensorramp import managed_results, snapshot_lifecycle
+    from tensorramp.app import create_app
+    from tensorramp.checkpoints import publish
+    from tensorramp.leases import claim, register_worker
+    from tensorramp.models import Job, LatestCheckpoint, ManagedCheckpoint, ManagedResult
+    url = os.getenv("TENSORRAMP_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Dedicated PostgreSQL test URL not configured")
+    manifest, _, _, _, _, partial, bundle = llm_bundles
+    first, final = partial / "checkpoints/step-000002", bundle / "checkpoints/step-000003"
+    store = (tmp_path / "store").resolve()
+    store.mkdir()
+    with TestClient(create_app(url)) as client:
+        engine = client.app.state.engine
+        snapshot_lifecycle.register_store(engine, store)
+        for earlier in (None, str(uuid4())):  # also a job with a single checkpoint
+            job, worker, last = client.post("/jobs", json=manifest.model_dump(mode="json")).json()["id"], str(uuid4()), str(uuid4())
+            with Session(engine) as session, session.begin():
+                register_worker(session, worker, 0, simulated=True)
+                assert claim(session, job, worker, 300) == 1
+
+            def save(checkpoint, parent, source):
+                with Session(engine) as session, session.begin():
+                    publish(session, job_id=job, worker_id=worker, token=1, checkpoint_id=checkpoint, parent_id=parent, source=source, store=store)
+            if earlier:
+                save(earlier, None, first)
+            before = set(store.iterdir())
+            with pytest.raises(ValueError, match="only together with its result"):
+                save(last, earlier, final)
+            assert set(store.iterdir()) == before, "nothing of a refused checkpoint is copied"
+            with Session(engine) as session:
+                latest = session.get(LatestCheckpoint, job)
+                assert (latest and latest.checkpoint_id) == earlier and session.get(Job, job).state == "running"
+                assert session.get(ManagedCheckpoint, last) is None
+            with Session(engine) as session, session.begin():
+                assert managed_results.publish_llm_completion(session, job_id=job, worker_id=worker, token=1, checkpoint_id=last,
+                                                              parent_id=earlier, bundle=bundle, store=store)
+            with Session(engine) as session:
+                assert session.get(Job, job).state == "succeeded" and session.get(LatestCheckpoint, job).checkpoint_id == last
+                assert session.scalar(select(func.count()).select_from(ManagedResult).where(ManagedResult.job_id == job)) == 1
+
+        # The control plane was replaced after the old one took the last checkpoint and before the old agent sent its result,
+        # which names no parent. It is accepted, but only with exactly the bytes of that checkpoint.
+        job, worker, one, last = client.post("/jobs", json=manifest.model_dump(mode="json")).json()["id"], str(uuid4()), str(uuid4()), str(uuid4())
+        with Session(engine) as session, session.begin():
+            register_worker(session, worker, 0, simulated=True)
+            assert claim(session, job, worker, 300) == 1
+        save(one, None, first)
+        with Session(engine) as session, session.begin():
+            publish(session, job_id=job, worker_id=worker, token=1, checkpoint_id=last, parent_id=one, source=final, store=store, with_result=True)
+
+        def complete(parent, source=bundle):
+            with Session(engine) as session, session.begin():
+                return managed_results.publish_llm_completion(session, job_id=job, worker_id=worker, token=1, checkpoint_id=last,
+                                                              parent_id=parent, bundle=source, store=store)
+        with pytest.raises(ValueError, match="Conflicting checkpoint publication"):
+            complete(str(uuid4()))
+        with pytest.raises(ValueError, match="does not match the authoritative snapshot"):
+            complete(None, llm_bundles[4])
+        assert complete(None) == complete(None)
+        with Session(engine) as session:
+            assert session.get(Job, job).state == "succeeded" and session.get(ManagedCheckpoint, last).parent_id == one
 
 
 def test_safe_archive_transfer(llm_bundles, tmp_path):
