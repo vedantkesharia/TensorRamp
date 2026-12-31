@@ -103,9 +103,16 @@ def now(connection):
     return one(connection, "SELECT now()")
 
 
+# Inference records name no job, so the views of migration 0034 do not limit them: they belong to whoever sees the training result. In front
+# of a query, these names stand for the visible rows. For an administrator that is every row.
+_TRACKED = """WITH inference_benchmarks AS (SELECT b.* FROM inference_benchmarks b WHERE b.training_result_id IN (SELECT id FROM experiment_results)),
+    inference_benchmark_cells AS (SELECT c.* FROM inference_benchmark_cells c WHERE c.benchmark_id IN (SELECT id FROM inference_benchmarks)),
+    tracking_outbox AS (SELECT o.* FROM tracking_outbox o WHERE o.job_id IS NOT NULL OR o.result_id IN (SELECT id FROM inference_benchmarks)) """
+
+
 def shared(connection, name):
     """A query of the metrics exporter, so that console and Prometheus never define a state differently."""
-    return [tuple(row) for row in connection.exec_driver_sql(QUERIES[name], PARAMETERS)]
+    return [tuple(row) for row in connection.exec_driver_sql((_TRACKED if name == "outbox" else "") + QUERIES[name], PARAMETERS)]
 
 
 # Jobs -----------------------------------------------------------------------------------------------------------------
@@ -662,10 +669,8 @@ def outbox_groups(connection):
 
 
 def outbox_page(connection, *, limit, cursor=None, state=None):
-    # An inference event names no job, so the view shows it to everybody: it belongs to whoever sees the training result.
-    return page(connection, """SELECT o.id, o.created_at, o.created_at AS sort_key, o.result_kind, o.result_id, o.state, o.attempts,
-        o.remote_run_id IS NOT NULL AS has_remote_run, o.delivered_at, o.last_error FROM tracking_outbox o WHERE (o.job_id IS NOT NULL OR EXISTS (
-        SELECT 1 FROM inference_benchmarks b JOIN experiment_results r ON r.id = b.training_result_id WHERE b.id = o.result_id))""" + (" AND o.state = :state" if state else ""),
+    return page(connection, _TRACKED + """SELECT o.id, o.created_at, o.created_at AS sort_key, o.result_kind, o.result_id, o.state, o.attempts,
+        o.remote_run_id IS NOT NULL AS has_remote_run, o.delivered_at, o.last_error FROM tracking_outbox o""" + (" WHERE o.state = :state" if state else ""),
                 limit=limit, cursor=cursor, **({"state": state} if state else {}))
 
 
@@ -699,4 +704,4 @@ REGISTRY = ("training_jobs", "execution_attempts", "managed_checkpoints", "manag
 
 
 def registry(connection):
-    return {name: one(connection, f"SELECT count(*) FROM {name}") for name in REGISTRY}
+    return {name: one(connection, f"{_TRACKED}SELECT count(*) FROM {name}") for name in REGISTRY}

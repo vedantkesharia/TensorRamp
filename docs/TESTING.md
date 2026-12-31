@@ -1,5 +1,31 @@
 # Testing
 
+## Hashes of comparison archives, sums of inference benchmarks (2026-12-31, 21:57 to about 22:45 UTC)
+
+One Mac, CPU, no cloud, no GPU, no download, $0. **Separate runs.** Both faults were found by Codex when it verified the repairs below.
+
+**Failed first, on the old code:** 11 test cases. Backup and restore were repaired one after the other, so each was seen to accept a changed archive on its own. The fixtures use the migrated schema with both comparison tables.
+
+| Run | Result |
+|---|---|
+| Regression, `full-20261231T220629`, 17 parts | **1,127 passed, 0 failed, 4 skipped** |
+| Browser suite; frontend unit tests | 97 of 97; 20 of 20 |
+| Types | Clean. A first run beside the browser suite failed, because that suite was just building the files it reads |
+| `recovery_drill.py`, `deployment_acceptance.py` | Passed |
+| **Fresh local cluster, 10 chosen drills** | **10 of 10, 67 of 67 checks, one uninterrupted pass,** about 15 minutes, deleted |
+| Three existing backups of development, restored for comparison | 127 of 127 files each, now with the hashes of all comparison archives; backups unchanged |
+| The four registered comparison archives of development | Equal to their recorded hashes |
+| Demo on the final code, walked through by script | Passed, no refused request, no error in the browser |
+| Evidence and development data | 41 of 41 hashes; 5 jobs, schema 0035, 29 MLflow runs, 23,294 evidence files, equal to before |
+
+| Shown in the cluster, one sample each | Observed |
+|---|---|
+| LoRA, QLoRA or paired archive changed in place, same name and size | No backup, recorded failure, older backups kept |
+| Signed older backup with such an archive, in both older formats | Refused, services stayed stopped, nothing in the store |
+| Loss of everything, then the good backup | 12 jobs and 142 files back, no difference |
+
+**Not shown in a cluster:** the tenant rule for sums. It is tested against PostgreSQL through the real routes: the answers to another tenant are equal before and after a private benchmark is registered. The drills `upgrade` and `image` were not repeated.
+
 ## Three release blockers repaired, local cluster (2026-12-31, 03:35 to about 05:00 UTC)
 
 One Mac, CPU, no cloud, no GPU, no download, $0. **Separate runs.** Each repair began with a test that failed on the old code: `SECURITY_REVIEW.md`, "Follow-up review by Codex".

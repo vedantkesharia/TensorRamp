@@ -161,7 +161,22 @@ Codex, a program, reviewed the code. **Its report did not reach the author while
 
 **Remaining vulnerabilities:** unchanged, see the tables above and `REVIEW_PACKAGE.md`, topic C. No package was changed and nothing was scanned again. Each one sorted by reachability, and the proposal: `DEPENDENCY_REQUEST.md`. The rows about MLflow above say "no login": since this correction it has one.
 
+### Verification by Codex and its two last blockers (2026-12-31)
+
+Codex checked the three repairs below. **E2 is closed, by its own judgement.** B3 and the tenant rule were each repaired only in part:
+
+| Blocker | What was left | Now |
+|---|---|---|
+| **B3** | Both comparison tables record `bundle_sha256`, but backup and restore, in the cluster and outside it, only looked whether these ZIP archives are there. A changed one passed | All four ways compare the archive with its recorded hash, as every other named file. No file is accepted without a recorded hash any more, also not with `unproven`. A cluster backup of 2026-12-31 that lists such archives without a hash can be restored if they are right, but does not count for `KEEP` |
+| **Tenant** | The routes of a benchmark were limited, but sums were not: numbers of benchmarks and cells (`/v1/system`), states and longest wait of deliveries (`/v1/tracking`, `/v1/overview`) included the work of others | These sums, and the list of deliveries, use one rule: an inference record belongs to whoever sees its training result. The setup page uses the same sum and is for administrators only |
+
+Each repair began with tests that failed on the old code, backup and restore separately. Results: `TESTING.md`. **Closed in the author's judgement; Codex has to confirm it** (`REVIEW_PACKAGE.md`).
+
+**Not changed:** the alerts of the local Prometheus are shown to every signed-in account (`/v1/services`). They speak of the whole platform and name no tenant, job or benchmark, but `TensorRampOutboxOld` says that some delivery is late, whosever it is.
+
 ### Follow-up review by Codex and its three blockers (2026-12-31)
+
+*State before the verification above.*
 
 Codex reviewed `1f76222` (`.local/codex-followup-review.md`) and said **hold**. Its judgement replaces the author's in the older table below:
 

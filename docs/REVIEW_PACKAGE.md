@@ -126,9 +126,36 @@ Critical and high ones, for the versions now in use. The last column is **our vi
 - **Not allowed without the owner:** cloud accounts, GPU sessions, sending the source elsewhere, changing evidence files or Git history.
 - **Report** for each finding: place, how to repeat it, what an attacker gains, severity, a proposed test. Name what you did not look at.
 
-## Verification of three fixes, and nothing else (2026-12-31)
+## Final verification of two fixes, and nothing else (2026-12-31)
 
-**State: prepared, not started. This is the next step.** Codex's follow-up review of `1f76222` (`.local/codex-followup-review.md`) said **hold** for three defects. They are repaired. This is **not another open review**: everything else was judged there and accepted for the private CPU scope (`SECURITY_REVIEW.md`).
+**State: prepared, not started. This is the next step.** Codex closed E2 and found two of the three fixes incomplete. Both are completed. Everything else is judged and accepted for the private CPU scope (`SECURITY_REVIEW.md`).
+
+**Before the start (owner):** commit everything, so that `git status` is empty, and put the hash into the request.
+
+### Request for Codex: two fixes
+
+> Verify exactly two fixes and the code they directly touch. The commit is `COMMIT`; confirm it with `git rev-parse HEAD` and an empty `git status`, and stop if they differ. Read `AGENTS.md` for the safety rules. Compare `git diff 5bdc440 COMMIT`.
+>
+> Work read-only: no file change, no commit, no network, no cloud, no GPU, never the environment `development`; do not update the handoff.
+>
+> 1. **B3, hashes of comparison archives.** `backup.sh` and `restore.sh` in `deploy/kubernetes/tensorramp/files/`; `HASHES`, `_complete`, `back_up` and `verify` in `scripts/platform_recovery.py`. Is there a file that the database names and that any of the four ways accepts without comparing its recorded hash, or with another one, with or without `unproven`? Does a backup that was signed before this fix count for retention, although nobody compared these archives? Can a valid older backup still be restored? Tests: `test_an_archive_of_a_comparison_must_have_its_recorded_hash` (`tests/test_platform_recovery.py`); `test_an_archive_of_a_comparison_must_have_its_recorded_hash_in_a_cluster`, `test_a_backup_that_lists_archives_without_a_hash_displaces_no_checked_one` and `test_an_older_backup_is_restored_only_with_every_file_it_names` (`tests/test_kubernetes.py`). The first three use the migrated schema.
+> 2. **Sums about inference benchmarks.** `_TRACKED`, `shared`, `outbox_groups`, `outbox_page` and `registry` in `backend/tensorramp/console_queries.py`; their callers `/v1/system`, `/v1/tracking`, `/v1/tracking/events`, `/v1/overview` and `/v1/readiness`. Does any answer to tenant B change when tenant A registers a private benchmark: count, cells, state, waiting time? Do tenant A, administrators and the shared Kaggle evidence see what they should? Test: `test_inference_benchmarks_belong_to_the_tenant_of_their_training_job` (`tests/test_access_review.py`; it skips without the private Kaggle archive).
+>
+> For each: **closed** or **open**, with the deciding file and line, what you ran and what you only read. Report anything else only if these two changes brought it in and it would block the release. Accepted limitations are not reopened. End with **release** or **hold** for the private CPU scope.
+
+### Validated by the author, as a claim to check
+
+| What | Result | Limit |
+|---|---|---|
+| New tests on the old code | 11 cases failed for the two defects | – |
+| Full regression | 1,127 passed, 0 failed, 4 skipped, one run | Afterwards only documents changed |
+| Browser, frontend | 97 of 97, 20 of 20 | – |
+| Fresh local cluster | 10 of 10 drills, 67 of 67 checks, one uninterrupted pass, with changed comparison archives at backup and restore | One Mac, CPU, ARM64, one sample. No drill for the sums |
+| The three existing backups of development | Restored and compared, 127 of 127 files each; unchanged | Two are unsigned and need `--accept-unproven` |
+
+## Verification of three fixes (2026-12-31, done)
+
+**State: done. E2 closed; B3 and the tenant rule incomplete, see above. Kept as history.** Codex's follow-up review of `1f76222` (`.local/codex-followup-review.md`) said **hold** for three defects. They are repaired. This is **not another open review**: everything else was judged there and accepted for the private CPU scope (`SECURITY_REVIEW.md`).
 
 **Before the start (owner):** commit everything, so that `git status` is empty, and put the hash into the request.
 
@@ -239,4 +266,4 @@ Tests that need no database: `.venv/bin/python -m pytest -q tests/test_kubernete
 
 **Afterwards:** findings go into a new section of `SECURITY_REVIEW.md` with their source; each is confirmed by a failing test before it is corrected. **Codex is a program: such a review is independent of the author, but it is not a professional security audit and is never called one.**
 
-Codex finished the first review on 2026-12-29 and the follow-up review on 2026-12-30 (local time). The verification of its three blockers is prepared, not started.
+Codex finished the first review on 2026-12-29 and the follow-up review on 2026-12-30 (local time). The verification of its three blockers closed one of them; the final verification of the other two is prepared, not started.

@@ -48,7 +48,6 @@ cat >"$work/finish.sh" <<'SH'
 set -eu
 cd /data/.restoring/store
 if [ -s ../named ]; then sha256sum --quiet --strict -c ../named >&2; fi
-while read -r file; do [ -f "$file" ] || { echo "$file: FAILED, not there" >&2; exit 1; }; done <../present  # no hash was recorded for these
 find /data/store -depth -type d -empty -delete  # refuses to go on if a file is there after all
 mv /data/.restoring/store /data/store
 sync
@@ -59,19 +58,17 @@ SET LOCAL search_path = public;
 -- Everything the database names, as in backup.sh. Backups made before 2026-12-31 were not checked for it.
 CREATE TEMPORARY VIEW named AS SELECT uri || '/' || (r->>'path') AS uri, r->>'sha256' AS sha256 FROM managed_checkpoints, json_array_elements(artifact_manifest) r
   UNION SELECT uri, sha256 FROM artifacts UNION SELECT archive_uri, archive_sha256 FROM inference_benchmarks
-  UNION SELECT bundle_uri, NULL FROM experiment_comparisons UNION SELECT bundle_uri, NULL FROM experiment_comparison_pairs;
-SELECT count(*) = 0 AS inside FROM named WHERE uri !~ '^file:///data/store(/[A-Za-z0-9._-]+)+$' OR uri ~ '/\.\.?(/|$)' OR sha256 !~ '^[0-9a-f]{64}$' \gset
+  UNION SELECT bundle_uri, bundle_sha256 FROM experiment_comparisons UNION SELECT bundle_uri, bundle_sha256 FROM experiment_comparison_pairs;
+SELECT count(*) = 0 AS inside FROM named WHERE uri !~ '^file:///data/store(/[A-Za-z0-9._-]+)+$' OR uri ~ '/\.\.?(/|$)' OR sha256 IS NULL OR sha256 !~ '^[0-9a-f]{64}$' \gset
 \if :inside
 \else
-  \warn The backup names a file outside the store
+  \warn The backup names a file outside the store, or without a hash
   SELECT 1 / 0;
 \endif
 \pset tuples_only on
 \pset format unaligned
 \o /data/.restoring/named
-SELECT sha256 || '  ' || substr(uri, length('file:///data/store/') + 1) FROM named WHERE sha256 IS NOT NULL;
-\o /data/.restoring/present
-SELECT substr(uri, length('file:///data/store/') + 1) FROM named WHERE sha256 IS NULL;
+SELECT sha256 || '  ' || substr(uri, length('file:///data/store/') + 1) FROM named;
 \o
 DROP VIEW named;
 SET LOCAL session_replication_role = replica;

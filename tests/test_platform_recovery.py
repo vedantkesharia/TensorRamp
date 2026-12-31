@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
+import comparison_support
 from console_support import make_account, open_for, request, key, start, target, tenant, Person
 from observability_support import ROOT, disposable_postgres
 from tensorramp.snapshot_lifecycle import register_store
@@ -283,6 +284,38 @@ def test_files_left_out_on_purpose_hide_no_other_missing_file(servers, original,
     with pytest.raises(RecoveryError, match="not as the database records"):
         put_back(servers[1], folder, tmp_path)
     assert servers[1].sql("SELECT count(*) FROM pg_database", "postgres") == count and not (tmp_path / "platform/restored").exists()
+
+
+@pytest.mark.parametrize("place", ["store", "evidence"])
+@pytest.mark.parametrize("name", comparison_support.NAMES)
+def test_an_archive_of_a_comparison_must_have_its_recorded_hash(servers, original, tmp_path, name, place):
+    """Both comparison tables record a hash, and both ways only looked whether the file is there. Found by Codex."""
+    save, server, database, _, checkpoint, evidence, _ = original
+    folder = {"store": checkpoint.parent, "evidence": evidence.parent}[place]
+    for each in comparison_support.NAMES:
+        (folder / each).write_bytes(comparison_support.archive(each))
+    engine = create_engine(server.url(database))
+    comparison_support.add_pair(engine, {each: (folder / each).as_uri() for each in comparison_support.NAMES})
+    engine.dispose()
+    _, good = save()
+    # A signed backup from before this check, with the damaged archive in it.
+    older = shutil.copytree(good, tmp_path / "older")
+    copy, = older.rglob(name)
+    copy.write_bytes(comparison_support.spoiled(copy.read_bytes()))
+    listed = json.loads((older / "manifest.json").read_text())
+    listed["files"][copy.relative_to(older).as_posix()] = [copy.stat().st_size, recovery.digest(copy)]
+    (older / "manifest.json").write_text(json.dumps(listed))
+    (older / "manifest.proof").write_text(recovery.proof(KEY, older) + "\n")
+    count = servers[1].sql("SELECT count(*) FROM pg_database", "postgres")
+    with pytest.raises(RecoveryError, match="not as the database records"):
+        put_back(servers[1], older, tmp_path)
+    assert servers[1].sql("SELECT count(*) FROM pg_database", "postgres") == count and not (tmp_path / "platform/restored").exists()
+    # No new backup of a platform with such an archive. The valid one from before still restores.
+    (folder / name).write_bytes(comparison_support.spoiled((folder / name).read_bytes()))
+    with pytest.raises(RecoveryError, match="missing or changed, first: " + name):
+        save("second")
+    assert not (tmp_path / "second").exists()
+    put_back(servers[1], good, tmp_path)
 
 
 def test_an_incomplete_platform_gives_no_backup(original, tmp_path):

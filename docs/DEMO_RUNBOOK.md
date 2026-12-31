@@ -1,6 +1,6 @@
 # Demonstration and video: runbook
 
-**Status (2026-12-31): environment prepared and running, ready for a rehearsal by a person. A script clicked through scenes 1 and 3 to 6, and opened the pages of the others, on the code with the last three repairs, without an error. NOT recorded.** Recording comes after Codex has confirmed the three repairs (R5) and that rehearsal, and only with the owner's word. Release criterion R9 is met only when the video has been **rehearsed, recorded and reviewed**: `RELEASE_PLAN.md`.
+**Status (2026-12-31): environment prepared and running, ready for a rehearsal by a person. A script clicked through scenes 1 and 3 to 6, and opened the pages of the others, on the final code with all repairs, without an error. NOT recorded.** Recording comes after Codex has confirmed the last two repairs (R5) and that rehearsal, and only with the owner's word. Release criterion R9 is met only when the video has been **rehearsed, recorded and reviewed**: `RELEASE_PLAN.md`.
 
 **One rule above all: what is on the screen happens, or is called a recording.** No cut inside the recovery scene, no invented number, no replayed animation presented as live.
 
@@ -27,7 +27,7 @@
 ## What changed on 2026-12-30
 
 - **MLflow asks for a password.** Sign in before recording. Show the list of runs and the metrics of one run. **Do not open *Artifacts*:** that way is closed on purpose and shows an error or nothing.
-- **A fresh demo environment was prepared on 2026-12-31 and runs.** Account `presenter`; its password is in the private file `.local/demo-private/presenter-password`. No worker has joined yet: that is scene 3. Skip step 4 below for the first rehearsal; after it, `remove` and `prepare`.
+- **A fresh demo environment was prepared on 2026-12-31 on the final code and runs.** After Docker or the Mac was restarted, Prometheus and Grafana of the demo are gone: `remove`, then `prepare`. Account `presenter`; its password is in the private file `.local/demo-private/presenter-password`. No worker has joined yet: that is scene 3. Skip step 4 below for the first rehearsal; after it, `remove` and `prepare`.
 - **Wait 15 seconds between the approval (scene 4) and *Submit job* (scene 5).** The scheduler first needs fresh numbers from the new worker. A job sent after 3 s waited 13 s.
 - **Say about AWS that it was an earlier state of the code.** The present code ran on this Mac and in a local cluster.
 - **Do not say** that no wrong image can ever start (say: "a wrong image never gets the data"), that MLflow gets everything exactly once, or that no serious vulnerability is left.
@@ -145,9 +145,9 @@ A script clicked through scenes 1 to 10 in Chrome on 2026-12-29, twice; the tabl
 
 | Seconds after *Submit job* | 3 s after the approval | Worker ready |
 |---|---:|---:|
-| First checkpoint visible | 18.5 | 4.3 |
-| Container killed at step 40 | 32.8 | 20.7 |
-| Finished | 66.5 | 52.3 |
+| First checkpoint visible | 18.5 | 4.3 to 6.4 |
+| Container killed at step 40 | 32.8 | 20.6 |
+| Finished | 66.5 | 52 to 54 |
 
 ## Highlight, 75 seconds
 

@@ -89,8 +89,21 @@ def test_inference_benchmarks_belong_to_the_tenant_of_their_training_job(two, mo
     world, ann, bob, admin, _, known = two  # noqa: F811
     evidence, theirs = registry.read_evidence(V2), {}
     waiting = next(row["id"] for row in world.rows("SELECT id FROM training_jobs WHERE state = 'queued' AND lease_token = 0"))
-    with Session(world.engine) as session, session.begin():
-        for name in ("private", "shared", "leased"):
+    nobody = world.person("viewer", [])
+
+    def summaries(person):
+        """What the sums say, and the longest wait of an inference event in seconds. All three places must agree."""
+        registry_, tracking_, overview = (person.get(path).json() for path in ("system", "tracking", "overview"))
+        waits = [row["oldest_seconds"] or 0 for groups in (tracking_["groups"], overview["outbox"]) for row in groups if row["kind"] == "inference"]
+        counts, same = ([(row["kind"], row["state"], row["count"]) for row in groups] for groups in (tracking_["groups"], overview["outbox"]))
+        assert counts == same and registry_["registry"]["tracking_outbox"] == sum(row[2] for row in counts)
+        return {"registry": registry_["registry"], "outbox": counts}, max(waits, default=0)
+    before = {}
+    with Session(world.engine) as session:
+        for name in ("shared", "private", "leased"):
+            if name == "private":
+                before = {person: summaries(person) for person in (ann, bob, nobody, admin)}
+            session.begin()
             copy = fresh(evidence)
             weights = copy.benchmark["adapter_model_sha256"]
             if name == "private":  # a manual result registered for a waiting job of the first tenant
@@ -104,7 +117,21 @@ def test_inference_benchmarks_belong_to_the_tenant_of_their_training_job(two, mo
                     session.get(Job, session.get(ExperimentResult, result).job_id).lease_token = 1
                     session.flush()
             theirs[name] = registry.register(session, copy)[0]
-    nobody = world.person("viewer", [])
+            session.commit()
+    # The private event waits longest, the other one was given up: both would show in a sum.
+    with world.engine.begin() as connection:
+        connection.execute(text("SET LOCAL session_replication_role = replica"))
+        for name, change in (("private", "created_at = now() - interval '10 days'"), ("leased", "state = 'dead', attempts = 12")):
+            assert connection.execute(text(f"UPDATE tracking_outbox SET {change} WHERE result_id = :id"), {"id": theirs[name]}).rowcount == 1
+    for person in (bob, nobody):
+        now, wait = summaries(person)
+        assert now == before[person][0] and wait < 3600, "a private benchmark shows in a sum"
+        assert now["registry"]["inference_benchmarks"] == 1 and now["registry"]["inference_benchmark_cells"] == 21 and ("inference", "pending", 1) in now["outbox"]
+    for person, benchmarks, dead in ((ann, 2, []), (admin, 3, [("inference", "dead", 1)])):
+        now, wait = summaries(person)
+        assert (now["registry"]["inference_benchmarks"], now["registry"]["inference_benchmark_cells"]) == (benchmarks, 21 * benchmarks) and wait > 9 * 86400
+        assert [row for row in now["outbox"] if row[0] == "inference"] == dead + [("inference", "pending", 2)]
+    assert bob.get("readiness").status_code == 403 and "1 results could not be delivered" in admin.get("readiness").text
     sees = {"ann": (ann, {"private", "shared"}), "bob": (bob, {"shared"}), "nobody": (nobody, {"shared"}), "admin": (admin, {"private", "shared", "leased"})}
     for who, (person, allowed) in sees.items():
         listed = {row["id"] for row in person.get("inference/benchmarks?limit=100").json()}

@@ -34,6 +34,8 @@ SKIPPED_SCHEMAS = ("pg_catalog", "information_schema")
 # table: column with the address of one file or checkpoint folder
 ADDRESSES = {"artifacts": "uri", "experiment_comparisons": "bundle_uri", "experiment_comparison_pairs": "bundle_uri", "inference_benchmarks": "archive_uri",
              "managed_checkpoints": "uri", "snapshot_reservations": "uri"}
+# table: column with the hash of that file. Checkpoints record one for each of their files.
+HASHES = {"artifacts": "sha256", "experiment_comparisons": "bundle_sha256", "experiment_comparison_pairs": "bundle_sha256", "inference_benchmarks": "archive_sha256"}
 MLFLOW_ADDRESSES = {"experiments": "artifact_location", "runs": "artifact_uri", "model_versions": "source", "logged_models": "artifact_location"}
 
 
@@ -158,7 +160,7 @@ def restore_secrets(folder, passphrase, target):
 
 # Backup ---------------------------------------------------------------------------------------------------------------
 
-def _complete(work, manifest, named, hashes):
+def _complete(work, manifest, hashes):
     """Every file the database names is in the copy, and equal to the hash recorded for it. Files left out on purpose are listed instead."""
     def place(uri):
         path = file_path(uri)
@@ -166,8 +168,8 @@ def _complete(work, manifest, named, hashes):
             if Path(store["root"]) in path.parents:
                 return work / store["folder"] / path.relative_to(store["root"])
         return work / "evidence" / manifest["evidence"][uri]
-    wrong = [file_path(uri).name for uri, sha256 in {**dict.fromkeys(named), **dict(hashes)}.items() if uri not in manifest["left_out"]
-             and (not place(uri).is_file() or (sha256 and digest(place(uri)) != sha256))]
+    wrong = [file_path(uri).name for uri, sha256 in sorted(set(hashes)) if uri not in manifest["left_out"]
+             and (not place(uri).is_file() or digest(place(uri)) != sha256)]
     if wrong:
         raise RecoveryError(f"{len(wrong)} files that the database names are missing or changed, first: {wrong[0]}. The backup would be incomplete")
 
@@ -194,9 +196,8 @@ def back_up(*, url, container, owner, target, root, tracking, settings=(), secre
                                     "tables": fingerprints(connection)}
             stores = [dict(row) for row in connection.execute(text("SELECT id, root FROM snapshot_stores ORDER BY root")).mappings()]
             ready = connection.execute(text("SELECT uri, artifact_manifest FROM managed_checkpoints")).all()
-            hashes = [tuple(row) for row in connection.execute(text("SELECT uri, sha256 FROM artifacts UNION SELECT archive_uri, archive_sha256 FROM inference_benchmarks"))]
-            named = sorted({uri for table, column in ADDRESSES.items() if table not in ("managed_checkpoints", "snapshot_reservations")
-                            for uri in connection.execute(text(f"SELECT {column} FROM {table}")).scalars()})
+            hashes = [tuple(row) for row in connection.execute(text(" UNION ".join(f"SELECT {ADDRESSES[table]}, {column} FROM {table}" for table, column in HASHES.items())))]
+            named = sorted({uri for uri, _ in hashes})
         engine.dispose()
 
         manifest["stores"] = []
@@ -226,7 +227,7 @@ def back_up(*, url, container, owner, target, root, tracking, settings=(), secre
                 raise RecoveryError(f"The registered file {path.name} is missing. Restore it, or leave these files out with --without-evidence")
             _copy(path, work / "evidence" / place)
             manifest["evidence"][uri] = place.as_posix()
-        _complete(work, manifest, named, hashes)
+        _complete(work, manifest, hashes)
 
         manifest["mlflow"] = None
         if (tracking / "mlflow.db").exists():
@@ -463,13 +464,12 @@ def verify(url, *, left_out=()):
     """Problems of the files a database names, except those of `left_out`: (files compared, problems). Reads checkpoints the way a worker would, without loading a tensor."""
     engine, problems, compared = create_engine(url), [], 0
     with engine.connect() as connection:
-        for table, column, wanted in (("artifacts", "uri", "sha256"), ("experiment_comparisons", "bundle_uri", None), ("experiment_comparison_pairs", "bundle_uri", None),
-                                      ("inference_benchmarks", "archive_uri", "archive_sha256")):
-            for identity, uri, sha256 in connection.execute(text(f"SELECT id, {column}, {wanted or 'NULL'} FROM {table}")):
+        for table, wanted in HASHES.items():
+            for identity, uri, sha256 in connection.execute(text(f"SELECT id, {ADDRESSES[table]}, {wanted} FROM {table}")):
                 if uri in left_out:
                     continue
                 path = file_path(uri)
-                if not path.is_file() or (sha256 and digest(path) != sha256):
+                if not path.is_file() or digest(path) != sha256:
                     problems.append(f"{table} {identity}")
                 compared += 1
         for identity, uri, records in connection.execute(text("SELECT id, uri, artifact_manifest FROM managed_checkpoints")):

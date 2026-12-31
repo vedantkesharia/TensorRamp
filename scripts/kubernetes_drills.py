@@ -1013,7 +1013,7 @@ def alerts(checks):
         kubectl("-n", MONITORING, "delete", "secret", "tensorramp-mail", "--ignore-not-found")
 
 
-SAME = ("training_jobs", "artifacts", "managed_results", "managed_checkpoints", "execution_attempts", "resource_reservations", "tenant_quotas", "tracking_outbox", "console_accounts", "submission_targets")
+SAME = ("training_jobs", "artifacts", "experiment_results", "experiment_comparisons", "experiment_comparison_pairs", "managed_results", "managed_checkpoints", "execution_attempts", "resource_reservations", "tenant_quotas", "tracking_outbox", "console_accounts", "submission_targets")
 
 
 def files_on_store(on_volume):
@@ -1037,25 +1037,45 @@ def disaster(checks):
         from sqlalchemy import text as sql
         connection.execute(sql("INSERT INTO artifacts (id, job_id, uri, sha256) SELECT :id, id, 'file:///data/store/report.json', :hash FROM training_jobs ORDER BY created_at LIMIT 1"),
                            {"id": str(uuid4()), "hash": hashlib.sha256(b"report").hexdigest()})
+    # A registered LoRA and QLoRA comparison: its archives have a hash in the two comparison tables and nowhere else.
+    sys.path.insert(0, str(ROOT / "tests"))
+    import comparison_support as pair
+    comparisons = {name: base64.b64encode(pair.archive(name)).decode() for name in pair.NAMES}
+    spoiled = {name: base64.b64encode(pair.spoiled(pair.archive(name))).decode() for name in pair.NAMES}
+    put = lambda name, content: server("sh", "-c", f"umask 077; echo {content} | base64 -d >/data/store/{name}")
+    for name, content in comparisons.items():
+        put(name, content)
+    pair.add_pair(site.engine, {name: f"file:///data/store/{name}" for name in pair.NAMES})
     volume = kubectl("get", "pv", kubectl("-n", CONTROL, "get", "pvc", "backups", "-o", "jsonpath={.spec.volumeName}").stdout, "-o", "jsonpath={.spec.hostPath.path}{.spec.local.path}").stdout
     on_volume = lambda script: local.run("docker", "exec", NODES["control"], "sh", "-ec", f"cd '{volume}'; {script}")
     # A source that lacks one file: no backup, a recorded failure, an alert, and no older backup removed.
     local.backup("backup-" + secrets.token_hex(3))
     older = on_volume("ls -1").stdout
+
+    def refused_backup():
+        broken = "backup-" + secrets.token_hex(3)
+        spec = json.loads(kubectl("-n", CONTROL, "create", "job", broken, "--from=cronjob/backup", "--dry-run=client", "-o", "json").stdout)
+        spec["spec"]["backoffLimit"] = 0
+        try:
+            kubectl("create", "-f", "-", input=json.dumps(spec))
+            return "accepted: " + local.finished(broken)
+        except SystemExit as error:
+            return str(error)
+    last = lambda: site.one("SELECT action FROM console_audit_events WHERE action LIKE 'platform_back%' ORDER BY id DESC LIMIT 1")["action"]
+    answers = {}
+    for name in pair.NAMES:  # in place: same name, same size
+        put(name, spoiled[name])
+        answers[name] = (refused_backup()[-200:], last())
+        put(name, comparisons[name])
+    expect(checks, "spoiled_comparison_archive_gives_no_backup", all("NO BACKUP" in said and f"first: store/{name}" in said and recorded == "platform_backup_failed" for name, (said, recorded) in answers.items())
+           and on_volume("ls -1").stdout == older, answers)
     server("mv", "/data/store/report.json", "/data/report.away")
-    broken = "backup-" + secrets.token_hex(3)
-    spec = json.loads(kubectl("-n", CONTROL, "create", "job", broken, "--from=cronjob/backup", "--dry-run=client", "-o", "json").stdout)
-    spec["spec"]["backoffLimit"] = 0
-    try:
-        kubectl("create", "-f", "-", input=json.dumps(spec))
-        said = "accepted: " + local.finished(broken)
-    except SystemExit as error:
-        said = str(error)
+    said = refused_backup()
     firing = lambda: control.fetch(f"http://127.0.0.1:{port}/api/v1/query?query=ALERTS%7Balertname%3D%22TensorRampBackupFailed%22%2Calertstate%3D%22firing%22%7D")["data"]["result"]
     with forward(MONITORING, "deploy/prometheus", 9090) as port:
         site.wait(firing, "the alert of the failed backup", 150)
     server("mv", "/data/report.away", "/data/store/report.json")
-    recorded = site.one("SELECT action FROM console_audit_events WHERE action LIKE 'platform_back%' ORDER BY id DESC LIMIT 1")["action"]
+    recorded = last()
     expect(checks, "incomplete_source_gives_no_backup", "NO BACKUP" in said and "report.json" in said and on_volume("ls -1").stdout == older and recorded == "platform_backup_failed", {"said": said[-200:], "recorded": recorded, "kept": older.split()})
     job = "backup-" + secrets.token_hex(3)
     text = local.backup(job)
@@ -1096,14 +1116,19 @@ def disaster(checks):
         answers[fake] = answers[fake][-160:] if fenced() and not files_on_store(on_volume) else "NOT FENCED " + answers[fake]
         on_volume(f"rm -rf {fake}")
     expect(checks, "substituted_backups_refused", all("proof" in a or "not made with the key" in a or "FAILED" in a for a in answers.values()) and not any(a.startswith(("accepted", "NOT FENCED")) for a in answers.values()), answers)
-    # A backup as it was made and signed before 2026-12-31, by this very platform, that lacks a file which is no checkpoint.
-    old = "20200105T000000Z"
-    on_volume(f"cp -a {name} {old}; cd {old}; tar --delete -f store.tar store/report.json; rm files; sha256sum database.dump jobs store.tar >SHA256SUMS")
-    signature = hmac.new((PRIVATE / "backup-key").read_text().encode(), f"tensorramp-backup-1\n{old}\n{on_volume(f'cat {old}/SHA256SUMS').stdout}".encode(), hashlib.sha256).hexdigest()
-    on_volume(f"echo {signature} >{old}/SIGNATURE")
-    said = refused_restore(old)
-    expect(checks, "older_incomplete_backup_refused", "report.json" in said and "missing or differs from the database" in said and fenced(), {"said": said[-250:], "replicas": replicas()})
-    on_volume(f"rm -rf {old}")
+    # Backups as they were made and signed before 2026-12-31, by this very platform: one lacks a file which is no checkpoint, the others hold a
+    # spoiled archive of a comparison. On 2026-12-31 the second kind also carried a list, without a hash for these archives.
+    old, answers = "20200105T000000Z", {}
+    swap = lambda which: f"mkdir -p x/store; echo {spoiled[which]} | base64 -d >x/store/{which}; tar --delete -f store.tar store/{which}; tar -C x -rf store.tar store/{which}; rm -r x"
+    for what, change in {"report.json": "tar --delete -f store.tar store/report.json; rm files", **{which: swap(which) + "; rm files" for which in pair.NAMES},
+                         "paired.zip, listed": swap("paired.zip") + "; sed -i 's/^[0-9a-f]*\\(  .*zip\\)$/" + "-" * 64 + "\\1/' files"}.items():
+        on_volume(f"cp -a {name} {old}; cd {old}; {change}; sha256sum $(ls | grep -v -e SHA256SUMS -e SIGNATURE) >SHA256SUMS")
+        signature = hmac.new((PRIVATE / "backup-key").read_text().encode(), f"tensorramp-backup-1\n{old}\n{on_volume(f'cat {old}/SHA256SUMS').stdout}".encode(), hashlib.sha256).hexdigest()
+        on_volume(f"echo {signature} >{old}/SIGNATURE")
+        said = refused_restore(old)
+        answers[what] = {"refused": what.split(",")[0] + ": FAILED" in said and "missing or differs from the database" in said, "closed": fenced() and not files_on_store(on_volume), "said": said[-200:]}
+        on_volume(f"rm -rf {old}")
+    expect(checks, "older_incomplete_or_spoiled_backups_refused", all(a["refused"] and a["closed"] for a in answers.values()), {**answers, "replicas": replicas()})
     # 2. A genuine restore is killed while it is inside its transaction: a lock holds it there.
     holder = subprocess.Popen(["kubectl", "--context", local.CONTEXT, "-n", CONTROL, "exec", "postgres-0", "--", "psql", "-U", "tensorramp", "-d", "tensorramp", "-c",
                                "BEGIN; LOCK TABLE training_jobs IN ACCESS SHARE MODE; SELECT pg_sleep(120)"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=local.ENV)

@@ -17,6 +17,8 @@ from uuid import uuid4
 import pytest
 import yaml
 
+import comparison_support
+from observability_support import disposable_postgres
 from tensorramp import kubernetes_runtime as k8s
 from tensorramp import local_execution, remote_server, worker_agent
 from tensorramp.kubernetes_runtime import FINALIZER, ClusterError, KubernetesRuntime, pod_name, training_pod
@@ -654,7 +656,7 @@ one() { psql -qAtc "$1"; }
 schema() { one "
   CREATE TABLE training_jobs (id int); CREATE TABLE managed_checkpoints (uri text, artifact_manifest json);
   CREATE TABLE artifacts (uri text, sha256 text); CREATE TABLE inference_benchmarks (archive_uri text, archive_sha256 text);
-  CREATE TABLE experiment_comparisons (bundle_uri text); CREATE TABLE experiment_comparison_pairs (bundle_uri text);
+  CREATE TABLE experiment_comparisons (bundle_uri text, bundle_sha256 text NOT NULL); CREATE TABLE experiment_comparison_pairs (bundle_uri text, bundle_sha256 text NOT NULL);
   CREATE TABLE snapshot_stores (root text, device bigint, inode bigint); CREATE TABLE console_sessions (ended_at timestamptz, end_reason text);
   CREATE TABLE worker_certificates (revoked_at timestamptz); CREATE TABLE worker_credentials (revoked_at timestamptz); CREATE TABLE worker_identities (revoked_at timestamptz);
   CREATE TABLE console_audit_events (id serial, origin text, action text, outcome text, reason text)"; }
@@ -674,13 +676,13 @@ refused() { if run sh /restore.sh "$@" >/tmp/said 2>&1; then fail "accepted: $*"
 """
 
 
-def in_postgres(script):
+def in_postgres(script, seed=None):
     """The scripts of the chart in the image they run in, against a throwaway PostgreSQL inside that container."""
     if subprocess.run(["docker", "image", "inspect", "postgres:17"], capture_output=True).returncode:
         pytest.skip("The PostgreSQL image is not here")
     files = CHARTS / "tensorramp/files"
     done = subprocess.run(["docker", "run", "--rm", "-i", "--pull=never", "--network=none", "--tmpfs", "/tmp:exec,mode=1777", "-v", f"{files}/backup.sh:/backup.sh:ro",
-                           "-v", f"{files}/restore.sh:/restore.sh:ro", "--entrypoint", "bash", "postgres:17", "-c", CLUSTER + script + "\necho equal"], capture_output=True, text=True, timeout=120)
+                           "-v", f"{files}/restore.sh:/restore.sh:ro", *(["-v", f"{seed}:/seed:ro"] if seed else []), "--entrypoint", "bash", "postgres:17", "-c", CLUSTER + script + "\necho equal"], capture_output=True, text=True, timeout=120)
     assert done.returncode == 0 and done.stdout.strip().endswith("equal"), done.stdout[-800:] + done.stderr[-1500:]
 
 
@@ -711,7 +713,7 @@ lose; for round in 1 2 3 4; do backup >/dev/null; done
     ("run sh -c 'echo other >/data/store/checkpoint-a/state.pt'", "missing from the backup"),
     ("run sh -c ': >/data/store/checkpoint-a/state.pt'", "missing from the backup"),
     ("""one "INSERT INTO artifacts VALUES ('file:///data/store/checkpoint-a/report.json', '$sum')" """, "missing from the backup"),
-    ("""one "INSERT INTO experiment_comparisons VALUES ('file:///data/store/bundle.zip')" """, "missing from the backup"),
+    ("""one "INSERT INTO experiment_comparisons VALUES ('file:///data/store/bundle.zip', '$sum')" """, "missing from the backup"),
     ("""one "INSERT INTO inference_benchmarks VALUES ('file:///evidence/run.zip', '$sum')" """, "outside the store"),
     ("""one "UPDATE managed_checkpoints SET uri = 'file:///data/store/../store/checkpoint-a'" """, "outside the store"),
     ("run ln -s /etc/passwd /data/store/link", "not a file or folder"),
@@ -738,7 +740,7 @@ lose; run sh /restore.sh $good >/tmp/said || fail "restore: $(cat /tmp/said)"
 def test_artifacts_inside_the_store_are_part_of_a_complete_backup():
     in_postgres(r"""
 run sh -c 'echo report >/data/store/checkpoint-a/report.json'; run sh -c 'echo x >/data/store/bundle.zip'
-one "INSERT INTO artifacts VALUES ('file:///data/store/checkpoint-a/report.json', '$(sha256sum /data/store/checkpoint-a/report.json | cut -c1-64)'); INSERT INTO experiment_comparisons VALUES ('file:///data/store/bundle.zip')"
+one "INSERT INTO artifacts VALUES ('file:///data/store/checkpoint-a/report.json', '$(sha256sum /data/store/checkpoint-a/report.json | cut -c1-64)'); INSERT INTO experiment_comparisons VALUES ('file:///data/store/bundle.zip', '$(sha256sum /data/store/bundle.zip | cut -c1-64)')"
 name=$(backup); lose; run sh /restore.sh $name >/tmp/said || fail "restore"
 grep -q "2 jobs, 3 files" /tmp/said || fail "$(cat /tmp/said)"
 """)
@@ -786,7 +788,7 @@ cd /data/store; run sh -c 'echo report >checkpoint-a/report.json; for n in run b
 hash() {{ sha256sum "$1" | cut -c1-64; }}
 one "INSERT INTO artifacts VALUES ('file:///data/store/checkpoint-a/report.json', '$(hash checkpoint-a/report.json)');
   INSERT INTO inference_benchmarks VALUES ('file:///data/store/run.zip', '$(hash run.zip)');
-  INSERT INTO experiment_comparisons VALUES ('file:///data/store/bundle.zip'); INSERT INTO experiment_comparison_pairs VALUES ('file:///data/store/pair.zip')"
+  INSERT INTO experiment_comparisons VALUES ('file:///data/store/bundle.zip', '$(hash bundle.zip)'); INSERT INTO experiment_comparison_pairs VALUES ('file:///data/store/pair.zip', '$(hash pair.zip)')"
 name=$(backup); b=/backups/$name
 if [ "{damage}" = outside ]; then
   one "UPDATE artifacts SET uri = 'file:///evidence/report.json'"; run sh -c "pg_dump --format=custom --file=$b/database.dump"
@@ -801,6 +803,76 @@ else
   for try in 1 2; do refused $name {override}; grep -q "{said}" /tmp/said || fail "$(cat /tmp/said)"; empty "a restore with a missing file"; done
 fi
 """)
+
+
+@pytest.fixture(scope="module")
+def compared(tmp_path_factory):
+    """The real, migrated schema with a registered pair of comparisons, and its three archives, for the container of `in_postgres`."""
+    if subprocess.run(["docker", "image", "inspect", "postgres:17"], capture_output=True).returncode:
+        pytest.skip("The PostgreSQL image is not here")
+    from sqlalchemy import create_engine
+    folder = tmp_path_factory.mktemp("compared")
+    with disposable_postgres(monitoring=False) as server:
+        engine = create_engine(server.url("tensorramp_test"))
+        comparison_support.add_pair(engine, {name: f"file:///data/store/{name}" for name in comparison_support.NAMES})
+        engine.dispose()
+        for name, only in (("full", ()), ("schema", ("--schema-only",))):
+            dump = subprocess.run(["docker", "exec", server.container, "pg_dump", "-U", "tensorramp", "--no-owner", "--no-privileges", *only, "tensorramp_test"], capture_output=True, check=True)
+            (folder / f"{name}.sql").write_bytes(dump.stdout)
+    for name in comparison_support.NAMES:
+        (folder / name).write_bytes(comparison_support.archive(name))
+        (folder / f"spoiled-{name}").write_bytes(comparison_support.spoiled(comparison_support.archive(name)))
+    for path in (folder, *folder.iterdir()):
+        path.chmod(0o755)
+    return folder
+
+
+REAL = r"""
+export PGDATABASE=real
+fresh() { run dropdb --if-exists real; run createdb real; run psql -q -v ON_ERROR_STOP=1 -o /dev/null -f "/seed/$1.sql"; }
+lose() { fresh schema; rm -rf /data/store /data/.restoring; run mkdir /data/store; }
+fresh full; rm -rf /data/store; run mkdir /data/store; run cp /seed/lora.zip /seed/qlora.zip /seed/paired.zip /data/store
+undashed() { ! grep -q '^-' "$1/files" || fail "a file without a hash: $(cat "$1/files")"; }
+# As such backups were made: `unlisted` before 2026-12-31, `dashes` on that day, when these archives were listed without a hash.
+older() { cp -a /backups/$good /backups/$1; case $2 in unlisted) rm /backups/$1/files ;; dashes) sed -i "s/^.*zip$/$(printf '%064d' 0 | tr 0 -)  &/; s/^\(-*  \)[-0-9a-f]*  /\1/" /backups/$1/files ;; esac; }
+swap() { rm -rf /tmp/old; mkdir /tmp/old; tar -C /tmp/old -xf $1/store.tar; cp /seed/spoiled-$2 /tmp/old/store/$2; tar -C /tmp/old -cf $1/store.tar store; }
+"""
+
+
+@pytest.mark.parametrize("name", comparison_support.NAMES)
+def test_an_archive_of_a_comparison_must_have_its_recorded_hash_in_a_cluster(compared, name):
+    """Both comparison tables record a hash, and backup and restore only looked whether the file is there. Found by Codex."""
+    in_postgres(REAL + rf"""
+good=$(backup); [ "$(grep -c zip$ /backups/$good/files)" = 3 ] || fail "$(cat /backups/$good/files)"
+# In place, with the same name and size.
+run cp /seed/spoiled-{name} /data/store/{name}
+for night in 1 2; do
+  failed "a spoiled archive"; grep -q "missing from the backup or differ, first: store/{name}" /tmp/said || fail "$(cat /tmp/said)"
+  [ "$(last)" = platform_backup_failed ] && [ "$(ls /backups)" = "$good" ] || fail "$(last), $(ls /backups)"
+done
+older 20260101T000000Z unlisted; older 20260102T000000Z dashes; older 20260103T000000Z unlisted; older 20260104T000000Z dashes; older 20260105T000000Z listed
+for bad in 20260101T000000Z 20260102T000000Z 20260105T000000Z; do swap /backups/$bad {name}; done
+for old in /backups/20260*; do resign $old; done
+chown -R postgres /backups; lose
+for bad in 20260101T000000Z 20260102T000000Z 20260105T000000Z; do for how in "" unproven; do
+  refused $bad $how; grep -q "missing or differs from the database" /tmp/said || fail "$(cat /tmp/said)"; empty "a spoiled archive"
+done; done
+# Older backups with the right archives are still good.
+for old in 20260103T000000Z 20260104T000000Z $good; do
+  run sh /restore.sh $old >/tmp/said || fail "$old: $(cat /tmp/said)"
+  grep -q "2 jobs, 3 files" /tmp/said && cmp /seed/{name} /data/store/{name} || fail "$(cat /tmp/said)"
+  lose
+done
+""", compared)
+
+
+def test_a_backup_that_lists_archives_without_a_hash_displaces_no_checked_one(compared):
+    in_postgres(REAL + r"""
+good=$(backup); undashed /backups/$good
+older 20991230T000000Z dashes; older 20991231T000000Z dashes; for old in /backups/2099*; do resign $old; done; chown -R postgres /backups
+run sh /backup.sh >/tmp/said 2>&1 || fail "$(cat /tmp/said)"
+[ -d /backups/$good ] && [ "$(grep -c "from before backups were checked" /tmp/said)" = 2 ] || fail "$(cat /tmp/said) $(ls /backups)"
+""", compared)
 
 
 @pytest.mark.parametrize("command, how", [("tar", "kill -9 $PPID"), ("sync", "kill -9 $PPID"), ("mv", "exit 1"), ("pg_restore", "exit 1"),

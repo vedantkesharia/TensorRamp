@@ -85,7 +85,7 @@ These prove the training and serving code, **not** scheduling, isolation, manage
 - [x] A tested restore of a backup, also on a second machine (2026-12-29)
 - [ ] Alerts that reach a person: e-mail is implemented; a real provider needs your settings and approval
 - [x] Installation by the written guide on an empty Linux machine
-- [ ] Independent security review: an internal one is done and does not count here. Codex, a program, did two; its verification of the last three repairs is open
+- [ ] Independent security review: an internal one is done and does not count here. Codex, a program, did two; its verification of the last two repairs is open
 - [x] Scan for published vulnerabilities, 2026-12-30: `SECURITY_REVIEW.md`, with the risks that remain
 - [ ] The work reviewed by a second person. Committed until 2026-12-27
 

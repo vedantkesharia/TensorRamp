@@ -73,7 +73,7 @@ Workers have no database account; they use the worker API or their broker.
 | | Viewer | Operator | Administrator |
 |---|---|---|---|
 | See jobs, workers and scheduling of own tenants | yes | yes | all tenants |
-| See inference benchmarks and other results of a tenant's job | own tenants | own tenants | all tenants |
+| See inference benchmarks and other results of a tenant's job, and their numbers, delivery states and waiting time in sums | own tenants | own tenants | all tenants |
 | See imported results that belong to no tenant | yes | yes | yes |
 | Submit, cancel, submit again | no | own tenants | all tenants |
 | Accounts, audit trail | no | no | yes |
