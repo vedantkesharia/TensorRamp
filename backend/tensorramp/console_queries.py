@@ -21,17 +21,18 @@ _HIDDEN = {"uri", "path", "report_path", "store", "staging", "logs", "socket", "
            "prediction", "examples", "ids", "indices", "arguments", "command", "environment_variables", "idempotency_key",
            "secret", "secret_hash", "token", "password", "credential", "certificate", "from_group", "to_group", "group_id", "driver"}
 _PRIVATE = re.compile(r"(file:|[a-z0-9+]+://[^/\s]*@|(^|[\s=:'\"])(/[\w .-]+){2,}|[A-Za-z]:\\|BEGIN [A-Z ]*PRIVATE KEY)")
+_GPU = re.compile(r"GPU-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
 def public(value):
-    """A copy without hidden keys and without strings that look like a local path or a secret."""
+    """A copy without hidden keys and without strings that look like a local path or a secret. GPUs get their short label."""
     if isinstance(value, dict):
         return {key: public(item) for key, item in value.items() if key not in _HIDDEN}
     if isinstance(value, (list, tuple)):
         return [public(item) for item in value]
     if isinstance(value, str) and _PRIVATE.search(value):
         return "[removed]"
-    return value
+    return _GPU.sub(lambda found: gpu_label(found[0]), value) if isinstance(value, str) else value
 
 
 class BadCursor(ValueError):

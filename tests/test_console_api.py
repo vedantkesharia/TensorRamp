@@ -232,6 +232,9 @@ def test_the_scrubber_removes_private_values_and_keeps_the_rest():
              "model": "Qwen/Qwen2.5-0.5B", "ratio": 0.5, "list": ["C:\\data", "fp16"], "uuid": "GPU-1", "key": "-----BEGIN PRIVATE KEY-----"}
     assert q.public(value) == {"a": {}, "log": "[removed]", "url": "[removed]", "home": "[removed]", "model": "Qwen/Qwen2.5-0.5B", "ratio": 0.5,
                                "list": ["[removed]", "fp16"], "key": "[removed]"}
+    device = "GPU-789497ea-712f-4059-970e-e861136c7dbc"  # results of GPU jobs name their devices under other keys
+    assert q.public({"assigned_gpu_uuids": [device], "note": f"ran on {device}"}) == {
+        "assigned_gpu_uuids": [q.gpu_label(device)], "note": f"ran on {q.gpu_label(device)}"}
 
 
 # Services

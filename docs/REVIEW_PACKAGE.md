@@ -128,28 +128,26 @@ Critical and high ones, for the versions now in use. The last column is **our vi
 
 ## Final targeted review: only the corrections (2026-12-30)
 
-**State: prepared, not started.** Codex reviewed `16d9b42`. Its report is `.local/codex-review.md`. The author compared it finding by finding: `SECURITY_REVIEW.md`, "Disposition of every finding". Result: 6 closed, 7 partly closed, 2 accepted, 1 not addressed.
+**State: prepared, not started. This is the next step.** Codex reviewed `16d9b42`. Its report is `.local/codex-review.md`. The author compared it finding by finding and then repaired the three gaps found by that: `SECURITY_REVIEW.md`, "Disposition of every finding". Result, in the author's judgement: 8 closed, 5 partly closed, 2 accepted, 1 not addressed.
 
-**Known before the review starts.** The author found these three gaps with the report in hand; probes in `.local/codex-probes` show them:
+**Repaired on 2026-12-31, not yet run in a cluster. Look here first:**
 
-1. **B3:** a backup without a checkpoint file that its database names is signed and pushes out the last complete one.
-2. **A1:** the server takes a last checkpoint without its result; an older agent can still strand a job.
-3. **E2:** downloads are not counted while they are sent.
+1. **B3:** `backup.sh` signs only a backup that holds every file the database names; `platform_recovery.py` checks the same.
+2. **A1:** `checkpoints.publish` refuses a last LoRA checkpoint without its result; agent and server exchange a protocol number, and an outdated agent gets no new job.
+3. **E2:** a transfer keeps its place until its last byte; class `Download` and `outside()` in `worker_api.py`.
 
-**Recommended: repair these three first, then start the review.** Otherwise it reports what is known, and the repairs would need another one.
+**Before the start (owner):** commit everything, so that `git status` is empty; write the hash into the request. `eb3b707` holds most of the repairs, but not the last ones.
 
-**Before the start (owner):** commit everything, so that `git status` is empty; write the hash into the request.
-
-**What to compare:** `git diff 16d9b42 COMMIT`. The corrections are in `e9b0256`; `58a1be3` added mainly drills and documents. Later: `mlflow_fits` in `scripts/platform_recovery.py`.
+**What to compare:** `git diff 16d9b42 COMMIT`. The first corrections are in `e9b0256`; `58a1be3` added mainly drills and documents; the repair of the three gaps comes after it.
 
 **Validated by the author, as a claim to check** (`TESTING.md`):
 
 | What | Result | Limit |
 |---|---|---|
-| Local Kubernetes 1.36.4, fresh cluster | 19 of 19 drills, 86 checks, one uninterrupted pass; the pass before had 18 of 19 through a mistake in a drill | One Mac, CPU, ARM64, one sample per fault |
+| Local Kubernetes 1.36.4, fresh cluster, **before the three repairs** | 19 of 19 drills, 86 checks, one uninterrupted pass; the pass before had 18 of 19 through a mistake in a drill | One Mac, CPU, ARM64, one sample per fault |
 | Backup alerts | All three fired, ended and were delivered | *Missing* from a copy of the rule with 15 s, *Stale* from an invented record |
 | Substituted backups, killed restore | Refused; stayed closed and repeatable | The key lies on the same Mac as the backups |
-| Regression | 1,057 passed, 0 failed, 4 skipped, one run | **The run before had one failure without a known cause** in `test_managed_lora_recovers_from_one_agent_on_another...`; five later runs passed |
+| Regression, with the three repairs | 1,095 passed, 0 failed, 4 skipped, one run | Two runs before it had failures, each explained (`TESTING.md`). **One older failure is still without a known cause:** `test_managed_lora_recovers_from_one_agent_on_another...` on 2026-12-30; it has not come back |
 | All three backups of development | Really restored and compared | Two are unsigned, from before the signatures |
 
 **Remaining limits:** the corrected code never ran on AWS, x86-64 or two machines. No managed job on a GPU. Administrators of worker machines are trusted. Known vulnerabilities remain; rebuilt images, Prometheus and Grafana were not scanned.
@@ -166,9 +164,9 @@ Start a new read-only session. Replace `COMMIT`.
 >
 > | ID | Finding | Decide above all |
 > |---|---|---|
-> | A1 | Last checkpoint and result | `publish_llm_completion` in `managed_results.py`; `worker_api.py`, `remote_dispatch.py`, `worker_agent.py`. Can either become valid alone? Old agent with new server, and the reverse? Cancellation or expiry just before the commit? |
+> | A1 | Last checkpoint and result | `publish_llm_completion` in `managed_results.py`; `worker_api.py`, `remote_dispatch.py`, `worker_agent.py`. `_refuse_last` in `checkpoints.py`. Can either become valid alone, by any caller? Old agent with new server, and the reverse (protocol number in `worker_client.py`)? Does a missing `parent_id` of an old agent weaken anything? Cancellation or expiry just before the commit? |
 > | B1, B2 | Substituted backup; interrupted restore | `restore.sh`, `platform_recovery.py`, `kubernetes_local.py`. Can a changed backup be accepted, or an incomplete restore be opened? What does `unproven` allow? Is `mlflow_fits` safe? |
-> | B3 | Freshness and retention | `backup.sh`, `exporter.py`, `rules.yml`. Can a backup that cannot be restored count as good or remove a good one? Can a stopped job stay silent? |
+> | B3 | Freshness and retention | `backup.sh`, `exporter.py`, `rules.yml`. Can a backup that cannot be restored count as good or remove a good one? Is a file overlooked that the database names, or one published between dump and archive? Can a stopped job stay silent? |
 > | C1 | MLflow | `mlflow_guard.py`, `mlflow.yaml`, `deploy/aws/`. Can login or allowed calls be passed by, for example by another spelling of a path? |
 > | D1 | Agents separated | `worker-rules.yaml`, `accounts.yaml`, `agent.yaml`. Can an agent touch the pod or volume of another, also by an update? Do missing rules for node and command matter? |
 > | D2 | Image | `kubernetes_runtime.py`, `worker-rules.yaml`. What can the wrong image do before it is ended? |
@@ -176,13 +174,13 @@ Start a new read-only session. Replace `COMMIT`.
 > | D4 | Lease during the start | `starting()`, `start()`, `remove()` in `kubernetes_runtime.py`. Can capacity be released without proof or be held for ever? |
 > | D5, D6 | Migration; AWS handover | `control-plane.yaml`; `deploy/aws/kubernetes.sh` |
 > | E1 | False reports of a worker | Trusted by decision 0044: do not report that itself. Report what an ordinary user or a stolen certificate could reach through it |
-> | E2 | Transfers | `Transfers` in `worker_checkpoint_transfer.py`, `worker_api.py`, `remote_server.py`. Can one worker still stop the others or fill the disk, by upload, download or slow reading? |
+> | E2 | Transfers | `Transfers` in `worker_checkpoint_transfer.py`, `worker_api.py`, `remote_server.py`. `Download`, `outside`. Can one worker still stop the others or fill the disk, by upload, download or slow reading? Is a place ever given back too early, or never? |
 > | E3, E4 | Lock order; repetition | `changing` in `console_api.py`; `_repeated` in `local_execution.py`. Can a repetition act twice or bring back authority? |
 > | E5 | MLflow delivery | Is any document stronger than "at least once, or `dead`"? |
 >
 > **Part 2, two comparisons.**
 > 1. You proposed a migration for A1; the author used `SET CONSTRAINTS ... IMMEDIATE` and no migration. For migrations 0004, 0005, 0007 and 0008: is each rule still enforced, only enforced earlier, or lost? Which of the two is safer?
-> 2. In `docs/DEPENDENCY_REQUEST.md`: which "No" in the column "Reachable" is wrong or not shown?
+> 2. In `docs/DEPENDENCY_REQUEST.md`: which entry in the column "Reachable" is wrong, or stronger than the code shows?
 >
 > **Part 3, new faults.** Only those that the difference `16d9b42..COMMIT` brought in.
 >

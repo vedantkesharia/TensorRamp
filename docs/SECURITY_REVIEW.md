@@ -161,22 +161,22 @@ Codex, a program, reviewed the code. **Its report did not reach the author while
 
 **Remaining vulnerabilities:** unchanged, see the tables above and `REVIEW_PACKAGE.md`, topic C. No package was changed and nothing was scanned again. Each one sorted by reachability, and the proposal: `DEPENDENCY_REQUEST.md`. The rows about MLflow above say "no login": since this correction it has one.
 
-### Disposition of every finding (2026-12-30, 22:00 UTC)
+### Disposition of every finding (2026-12-30, 22:00 UTC; corrected 2026-12-31 after the repair of three gaps)
 
-**Made from Codex's original report** (`.local/codex-review.md`, commit `16d9b42`), against the present code. It replaces the provisional table below, which was too favourable: it called retention, transfers and the last checkpoint "fixed and verified". Three gaps are left there, each **shown by a probe on the present code** (`.local/codex-probes`, run against a throwaway PostgreSQL).
+**Made from Codex's original report** (`.local/codex-review.md`, commit `16d9b42`), against the present code. It replaces the provisional table below, which was too favourable: it called retention, transfers and the last checkpoint "fixed and verified". Three gaps were left there, each shown by a probe (`.local/codex-probes`). **They are repaired since 2026-12-31,** each with a test that failed before; the rows say what is still left. The repairs ran in local tests only, **not yet in a cluster**.
 
-**16 rated findings: 6 closed, 7 partly closed, 2 accepted by the owner, 1 not addressed.** Codex blocked the release with 8 of them (all "High"): 2 closed, 5 partly closed, 1 accepted.
+**16 rated findings: 8 closed, 5 partly closed, 2 accepted by the owner, 1 not addressed.** Codex blocked the release with 8 of them (all "High"): 4 closed (A1, B1, B2, E2), 3 partly closed (B3, C1, D1), 1 accepted (E1). "Closed" is the author's judgement until the final review.
 
 | ID | Codex's finding | Severity | Now | What is left |
 |---|---|---|---|---|
-| A1 | Job stuck after its last checkpoint | High | **Partly closed** | **Probe:** the server still takes a last checkpoint without its result. An agent from before the correction does that, and its result is then refused ("Conflicting checkpoint publication") if the job has more than one checkpoint. So the order advised in decision 0044, server first, can strand a job. No test for a cancellation just before the commit. Jobs already stuck stay stuck |
+| A1 | Job stuck after its last checkpoint | High | **Closed** 2026-12-31 | The control plane refuses a last checkpoint without its result, whoever sends it. Old and new agents and servers meet safely in any order (decision 0044), tested with the real old code of `16d9b42`. A cancellation just before the commit is tested in both orders. **Left:** the database itself has no such rule, so an old control plane that still runs beside the new one could write such a checkpoint. A job stuck from before would stay stuck; development has none |
 | B1 | A substituted backup is restored | High | Closed | `--accept-unproven` skips the proof on purpose |
 | B2 | A failed restore opens the platform with old authority | High | Closed | Other way than proposed: one transaction instead of a separate target |
-| B3 | Backups stop, or push out good ones, unnoticed | High | **Partly closed** | Alerts exist. **Probe 1:** a checkpoint file that is missing from the store is not noticed. The backup is signed, recorded as a success, and pushes out the last complete one; only the restore refuses it. **Probe 2:** a kept backup whose content was damaged later still counts as proven, because only its list of hashes is checked. No restore-tested copy is pinned. Suspended job and full volume were never drilled |
-| C1 | MLflow without login | High | **Partly closed** | Login, and a list of allowed calls. Publisher and people share one password that may read and write. MLflow started by hand or by `deploy/aws` has no login |
-| D1 | One agent can use volumes and pods of another | High | **Partly closed** | Own account, volume, label and pods: refused by a real API server. The rules do not fix node or command of a pod |
+| B3 | Backups stop, or push out good ones, unnoticed | High | **Partly closed** | Since 2026-12-31 a backup is signed only when every file that the database names was read back from it with its recorded hash; only such backups that can still be read count for retention; incomplete ones are recorded as failures and remove nothing. **Left, conditional:** no restore-tested copy is pinned, and a full volume and a suspended job were never drilled (the alert for an old backup should show both) |
+| C1 | MLflow without login | High | **Partly closed** | Login, and a list of allowed calls. **Left, conditional:** publisher and people share one password that may read and write. MLflow started by hand or by `deploy/aws` has no login: do not repeat the AWS session before that is repaired. Neither concerns the platform started by `local_platform.py` or the chart |
+| D1 | One agent can use volumes and pods of another | High | **Partly closed** | Own account, volume, label and pods: refused by a real API server. **Left, conditional:** the rules do not fix node or command of a pod. A taken-over agent could start the approved image with another command, on another node, but with its own volume, without network and rights. That is what training code may do anyway; the exact node is not checked by anything |
 | E1 | A taken-over worker reports a false end or result | High | **Accepted** (decision 0044) | Codex's smaller proposals are not built either: results are not marked as reported by a worker, and no test shows what a false report does |
-| E2 | Transfers stop other workers or fill the disk | High | **Partly closed** | Event loop and uploads: closed. **Probe:** a download gives its place back before the file is sent. One worker with slow downloads held 5 archives with a limit of 2, and none was counted. The free-space limit still protects the disk, but then every worker is refused |
+| E2 | Transfers stop other workers or fill the disk | High | **Closed** 2026-12-31 | A transfer keeps its place from its first step to the last byte, the end of the connection, or the end of its thread after a cancellation. A reader that takes nothing for 30 s is cut off. Tested with slow readers, broken connections, cancellations and errors, while another worker renews. **Left:** a reader that takes a few bytes every 29 s keeps its own places (two at most); four such workers can use up all eight |
 | D2 | The image is known by name until it runs | Medium | **Partly closed** | The name is compared before a pod is made. Pod and admission rule still use a name, not a digest. Moved in between, the wrong image starts, without data |
 | D3 | A wrong mode deep inside a volume stays unnoticed | Medium | **Partly closed** | Keys and identity are checked when they are read (older code). No check inside the database folder, no test with a correct root |
 | D4 | Waiting for room outlasts the lease | Medium | Closed | – |
@@ -186,16 +186,26 @@ Codex, a program, reviewed the code. **Its report did not reach the author while
 | E4 | One database fault ends a healthy attempt | Medium | Closed | The test uses an invented error, not a real lost connection up to the end of a lease |
 | E5 | MLflow delivery is not exactly once | Medium | **Accepted** (decision 0044) | An event can also end as `dead`: then nothing arrives until a person acts |
 
+**None of the six findings left (B3, C1, D1, D2, D3, D6) blocks a private CPU release with trusted worker administrators, in the author's judgement.** Codex decides that again. C1 and D6 must be repaired or accepted before the AWS scripts are used again; B3 before anybody relies on unattended backups in a cluster.
+
+**Found while repairing, all corrected with a test that failed before (2026-12-31):**
+
+| Fault | Severity | Correction |
+|---|---|---|
+| The backup outside Kubernetes looked only for the folder of a checkpoint, not for its files | High, same as B3 | Every named file is compared with its hash |
+| A cancelled transfer gave its place back while its thread still wrote; a broken download could leave its archive behind | Medium, same as E2 | Waits for the thread; always cleaned up |
+| The job page of a managed GPU job showed the full identifier of its GPU, in the result. Only for signed-in people of that tenant | Low | The console shortens it everywhere |
+
 **Without a rating:** outside Kubernetes, backups are manual, have no alert, and are not encrypted except for the secrets; nothing helps if storage and backup are both lost. Open, and stated in `BACKUP_AND_RECOVERY.md`. Codex found no third deadlock between scheduler and workers.
 
-**Packages (Codex's topic C): open.** Codex wrote "not determined" for several entries where `DEPENDENCY_REQUEST.md` says "No". Those are our reading, not agreed:
+**Packages (Codex's topic C): open.** Codex wrote "not determined" for several entries where `DEPENDENCY_REQUEST.md` said "No". Since 2026-12-31 that document says "not determined" too:
 
 - anyio and urllib3 in MLflow: MLflow's own outgoing connections were not followed to the end.
 - Pillow and pyarrow in MLflow: Codex did not determine them. Our file routes were closed after the review.
 - libxml2: also reachable through the SQL of a foreign backup, so with `--accept-unproven`.
 - PyTorch: also through a restored checkpoint, not only through a taken-over worker.
 - Training packages: a prepared image, input or checkpoint is a path without any network.
-- Asked for and missing: a regression test for `Range` requests to the checkpoint download, and each advisory by its ID against the digests of the final images. One probe with 4,000 ranges was answered in 0.8 s; that is a single try, not such a test.
+- `Range` requests to the checkpoint download: ignored since 2026-12-31, with a regression test. **Still missing:** each advisory by its ID against the digests of the final images. One probe with 4,000 ranges was answered in 0.8 s; that is a single try, not such a test.
 
 ### Disposition, provisional (2026-12-30), replaced by the one above
 

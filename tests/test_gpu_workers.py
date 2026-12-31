@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
@@ -77,8 +78,8 @@ def stage(plane, authority):
         return gpu_pools.lifecycle(session, session.get(ResourceReservation, authority["reservation_id"]))
 
 
-def running(plane, client, workload, **options):
-    worker = plane.join(image=IMAGE, gpus=[gpu()])
+def running(plane, client, workload, device=None, **options):
+    worker = plane.join(image=IMAGE, gpus=[device or gpu()])
     job = plane.submit(client, workload, worker, resourced=True, **options)
     assert len(step(plane)) == 1
     base, authority, container = plane.begin(worker)
@@ -341,7 +342,9 @@ def test_cpu_pools_ignore_and_refuse_gpu_claims(plane, client, workload):
 
 
 def test_metrics_name_the_source_and_never_show_stale_values(plane, client, workload):
-    worker, job, base, authority, container, evidence, end = running(plane, client, workload)
+    # Metrics show the first 64 devices by UUID. A test database that is used again holds more, so the newest one sorts first.
+    first = gpu(uuid=f"GPU-00000000-{0xffffffff - int(time.time()) >> 16:04x}-{0xffffffff - int(time.time()) & 0xffff:04x}-" + str(uuid4())[19:])
+    worker, job, base, authority, container, evidence, end = running(plane, client, workload, device=first)
     plane.observe(worker, status="in_use", utilization_percent=37, used_bytes=2 * GIB)
     label = f'{{device="{evidence["uuid"]}",source="simulated"'
     lines = lambda: [line for line in _database_metrics(plane.engine) if label in line]
@@ -400,10 +403,10 @@ def test_shared_removal_with_a_real_cpu_container(tmp_path):
 
 
 class GpuSite(Site):
-    def start_server(self):
+    def start_server(self, code=WORKSPACE):
         self.control = self.spawn("server", "remote_server", "--pki", self.pki, "--store", self.store, "--port", self.ports[0],
                                   "--enrollment-port", self.ports[1], "--metrics-port", self.ports[2], "--lease-seconds", 6,
-                                  "--interval-seconds", 0.2, "--quarantine-seconds", self.quarantine_seconds, "--enable-physical-gpu", database=True)
+                                  "--interval-seconds", 0.2, "--quarantine-seconds", self.quarantine_seconds, "--enable-physical-gpu", database=True, code=code)
         import urllib.request
         self.wait(lambda: self.alive(self.control) and self._answers(urllib.request), "server start")
 

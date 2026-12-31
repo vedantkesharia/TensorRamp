@@ -2,6 +2,8 @@
 import copy
 import json
 import os
+import time
+import threading
 
 import pytest
 from pydantic import ValidationError
@@ -829,6 +831,40 @@ def test_last_checkpoint_and_result_become_valid_together(llm_bundles, tmp_path)
                 session.execute(text("SELECT pg_sleep(2.2)"))
         assert state(job_id)[1:] == before[1:]
         assert complete(job_id, worker, last, earlier, token=2) and state(job_id)[:2] == ("succeeded", last)
+
+        # A cancellation at the very end. It locks the job like every cancellation: whoever comes second sees what the first one did.
+        from concurrent.futures import ThreadPoolExecutor
+        from tensorramp.models import ExecutionAttempt
+
+        def cancel(hold=0):
+            with Session(engine) as session, session.begin():
+                job = session.get(Job, job_id, with_for_update=True)
+                if job.state != "running":
+                    return job.state
+                attempt = session.scalar(select(ExecutionAttempt).where(ExecutionAttempt.job_id == job_id).with_for_update())
+                job.state, attempt.state, job.lease_worker_id, job.lease_expires_at = "cancelled", "cancelled", None, None
+                attempt.ended_at = session.scalar(select(func.clock_timestamp()))
+                session.flush()
+                locked.set()
+                time.sleep(hold)
+                return "cancelled"
+        with ThreadPoolExecutor(1) as pool:
+            job_id, worker = start()
+            only, asked, locked = str(uuid4()), [], threading.Event()
+
+            def between(*_):
+                asked.append(pool.submit(cancel))
+                time.sleep(0.5)
+                assert not asked[0].done(), "it has to wait for the end of the publication"
+            assert complete(job_id, worker, only, None, spoil=between)
+            assert asked[0].result(timeout=10) == "succeeded" and state(job_id) == ("succeeded", only, 1, 1)
+
+            job_id, worker = start()
+            first = pool.submit(cancel, 0.5)
+            assert locked.wait(10)
+            with pytest.raises(ValueError, match="lease"):
+                complete(job_id, worker, str(uuid4()), None)
+            assert first.result(timeout=10) == "cancelled" and state(job_id) == ("cancelled", None, 0, 0)
 
         # Copies of refused publications are known, unused and can be reclaimed; the ones in use stay.
         with Session(engine) as session, session.begin():

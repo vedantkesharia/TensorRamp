@@ -1,5 +1,28 @@
 # Testing
 
+## Three gaps repaired (2026-12-31, 00:50 to 02:15 UTC)
+
+One Mac, CPU, no cluster, no cloud, no download, $0. **Separate runs.** Each repair began with a test that failed on the old code.
+
+| Gap | Failed before | Now tested |
+|---|---|---|
+| Backup without a file that the database names | 11 tests in a cluster-like container, 4 outside Kubernetes | Missing, changed and foreign files, interruption at five points, repeated failures over several nights, damage to kept backups |
+| Last checkpoint without its result | 6 tests; the real old agent with the old server left a stranded job | The real code of `16d9b42` as agent, updated in either order; cancellation just before the commit, in both orders |
+| Downloads not counted while they are sent | 7 tests | Slow and stopped readers, broken connections, cancellation, errors, `Range`; another worker renews meanwhile |
+
+| Run | Result |
+|---|---|
+| Regression, `full-20261231T012347` | 1,093 passed, **2 errors**, 4 skipped: a test helper did not know a new argument |
+| Regression, `full-20261231T013617` | **1 failed, and one group stopped by hand.** The failure was a real, older fault: the job page showed the full identifier of a GPU (corrected). The group failed because of an attempt to split the slowest part: its tests share one scheduler pool per machine. Division restored |
+| **Regression repeated in full, `full-20261231T014805`** | **1,095 passed, 0 failed, 4 skipped** (live drill stack not running) |
+| Browser suite | 97 of 97 |
+| `recovery_drill.py`, `deployment_acceptance.py` | Passed, 87 s and 68 s |
+| Evidence and development data | 41 of 41 hashes (8 of them inside archives); 5 jobs, schema 0035, 29 MLflow runs, equal to before |
+
+**One test depended on chance** outside the regression: the metrics show only the first 64 GPUs by identifier, and the test database had collected 113 invented ones. The test no longer depends on that. The limit of 64 stays; more GPUs than that would be missing from the metrics without a message.
+
+**Not run:** a cluster with these repairs. Proposal: `LOCAL_VALIDATION_PROPOSAL.md`.
+
 ## Development restarted, demo tried again (2026-12-30, 07:14 to 07:50 UTC)
 
 One Mac, CPU, no cloud, no download, $0. **Separate runs.**
