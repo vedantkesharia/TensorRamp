@@ -161,7 +161,35 @@ Codex, a program, reviewed the code. **Its report did not reach the author while
 
 **Remaining vulnerabilities:** unchanged, see the tables above and `REVIEW_PACKAGE.md`, topic C. No package was changed and nothing was scanned again. Each one sorted by reachability, and the proposal: `DEPENDENCY_REQUEST.md`. The rows about MLflow above say "no login": since this correction it has one.
 
-### Disposition of every finding (2026-12-30, 22:00 UTC; corrected 2026-12-31 after the repair of three gaps)
+### Follow-up review by Codex and its three blockers (2026-12-31)
+
+Codex reviewed `1f76222` (`.local/codex-followup-review.md`) and said **hold**. Its judgement replaces the author's in the older table below:
+
+| Codex's judgement | Findings |
+|---|---|
+| Closed | A1, B1, B2, C1 (platform started by `local_platform.py` or the chart), D1 (agreed scope), D4, D5, E3, E4 |
+| **Blocked the release** | E2, B3, and a new one: inference benchmarks ignore the tenant |
+| Limitation that does not block, **accepted by the owner** for the private CPU scope | D2, D3, D6, E1, E5 |
+
+**The three blockers are repaired, each with a test that failed on the old code, and passed the full regression. E2 and B3 were also shown in a local cluster; the tenant rule in PostgreSQL and API tests only. Closed in the author's judgement; Codex has to confirm it** (`REVIEW_PACKAGE.md`).
+
+| Blocker | Was | Now |
+|---|---|---|
+| E2 | A download read and hashed its files before it had a place, and under the locks that renewals need | Only the database record is read under locks. Then a place, or 503. Then the hashing, without lock or transaction. Then lease and token are asked again, before the first byte |
+| B3 | An older signed backup without a registered file that is no checkpoint could be restored | Every restore, of old and new backups, compares every file that the database names, inside the one transaction. A missing, changed or foreign path stops it and the services stay stopped. Complete older backups can still be restored. The restore outside Kubernetes does the same |
+| Tenant | List, detail, cells and comparison showed the benchmark of another tenant's job | All four follow the training job. Evidence that belongs to no tenant stays visible to all. The list of MLflow deliveries showed the ID of such a benchmark and is corrected too |
+
+**Left on purpose, and what may be claimed:**
+
+- **Administrators of worker machines are trusted.** Results are fenced and checked for form, not attested by anybody else (E1).
+- **An image that differs from the approved one never gets workload data.** That is not a promise that no wrong image can ever start: a name moved at the wrong moment starts it, and it is then ended (D2).
+- **Deliveries to MLflow are repeated,** not exactly once; an event can end as `dead` and wait for a person (E5).
+- **Known vulnerabilities: not determined** for the remaining grouped advisories, and the final images were not scanned at their digests. Nobody may say that every serious one is resolved (R4).
+- Modes deep inside a volume that somebody changed by hand are not repaired (D3). The AWS scripts hand over images by plain HTTP, and their MLflow has no login: repair both before they are used again (C1, D6).
+- **An upload** still hashes its files under the locks of its own job, after it has a place. Rows of other workers are not locked. Codex did not name this.
+- Stop the old control plane before the new one starts. A job without a retry left should end before the update (A1).
+
+### Disposition of every finding, before the follow-up review (2026-12-30, 22:00 UTC; corrected 2026-12-31 after the repair of three gaps)
 
 **Made from Codex's original report** (`.local/codex-review.md`, commit `16d9b42`), against the present code. It replaces the provisional table below, which was too favourable: it called retention, transfers and the last checkpoint "fixed and verified". Three gaps were left there, each shown by a probe (`.local/codex-probes`). **They are repaired since 2026-12-31,** each with a test that failed before; the rows say what is still left. The repairs ran in local tests only, **not yet in a cluster**.
 

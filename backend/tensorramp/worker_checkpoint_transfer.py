@@ -10,7 +10,6 @@ import time
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
 from uuid import UUID
 
 from sqlalchemy import func, select

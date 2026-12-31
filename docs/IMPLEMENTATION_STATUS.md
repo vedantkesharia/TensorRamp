@@ -82,8 +82,11 @@ One empty Ubuntu 24.04 machine in AWS, removed afterwards; about $0.13. **No GPU
 | Own Kubernetes account and own pods for each agent; image check before a pod is made | Implemented; **locally verified** by a real API server |
 | Capacity of a pod given up while it starts | Implemented; **locally verified** in a cluster |
 | MLflow: login, and only the calls that are needed | Implemented; **locally verified** |
-| Transfers outside the event loop, with limits held until the last byte | Implemented; **locally verified**; the last part (2026-12-31) not in a cluster |
-| Backups are signed only when complete; damaged ones do not count (2026-12-31) | Implemented; **locally verified** with the real script against PostgreSQL in a container. In a cluster: pending |
+| Transfers outside the event loop, with limits held until the last byte | Implemented; **locally verified**, also in a local cluster (2026-12-31): places held by uploads, further downloads refused, the other worker renews. Slow readers of a download only in local tests |
+| Backups are signed only when complete; damaged ones do not count (2026-12-31) | Implemented; **locally verified**, also in a local cluster |
+| Restore refuses any backup, also an older signed one, that lacks a named file (2026-12-31) | Implemented; **locally verified**, also in a local cluster |
+| Inference benchmarks follow the tenant of their training job (2026-12-31) | Implemented; **locally verified** |
+| Upgrade from the reviewed commit `16d9b42` with its own charts and images during a LoRA job (2026-12-31) | **Locally verified** in a local cluster |
 | The control plane refuses a last LoRA checkpoint without its result; outdated agents get no new job (2026-12-31) | Implemented; **locally verified** with the real old agent code. In a cluster: pending |
 | Independent review | Done by Codex, a program, 2026-12-29; not a professional audit. Of 16 rated findings 8 are closed, 5 partly, 2 accepted, 1 not addressed, in the author's judgement (`SECURITY_REVIEW.md`). **Final targeted review pending** (`REVIEW_PACKAGE.md`) |
 

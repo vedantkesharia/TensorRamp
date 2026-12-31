@@ -1,6 +1,6 @@
 # Demonstration and video: runbook
 
-**Status (2026-12-30): ready for a rehearsal by a person. A script clicked through every scene on the corrected code on 2026-12-30, without an error. NOT recorded.** Recording comes after the follow-up review (R5) and that rehearsal, and only with the owner's word. Release criterion R9 is met only when the video has been **rehearsed, recorded and reviewed**: `RELEASE_PLAN.md`.
+**Status (2026-12-31): environment prepared and running, ready for a rehearsal by a person. A script clicked through scenes 1 and 3 to 6, and opened the pages of the others, on the code with the last three repairs, without an error. NOT recorded.** Recording comes after Codex has confirmed the three repairs (R5) and that rehearsal, and only with the owner's word. Release criterion R9 is met only when the video has been **rehearsed, recorded and reviewed**: `RELEASE_PLAN.md`.
 
 **One rule above all: what is on the screen happens, or is called a recording.** No cut inside the recovery scene, no invented number, no replayed animation presented as live.
 
@@ -10,8 +10,8 @@
 |---|---|
 | **Live, managed by TensorRamp, on a CPU** | The job of the video: real service, real container, real checkpoints. The model is tiny and has random weights: **it shows the path, not model quality** |
 | **Recorded, run by hand on Kaggle GPUs** | LoRA against QLoRA, vLLM benchmark, FP16 recovery. TensorRamp did not start them |
-| **Recorded, AWS, CPU** | Two machines, 2026-12-29 |
-| **Recorded, Kubernetes, CPU** | Local cluster of three node containers, 2026-12-30, on the corrected code; two AWS machines with k3s, 2026-12-30, **on the code before the review** |
+| **Recorded, AWS, CPU** | Two machines, 2026-12-29, **on the code before the review** |
+| **Recorded, Kubernetes, CPU** | Local cluster of three node containers, 2026-12-31, on the present code; two AWS machines with k3s, 2026-12-30, **on the code before the review** |
 | **Simulated** | GPU reservation and quarantine. In the video only as part of the limitations |
 
 ## Environment
@@ -27,7 +27,10 @@
 ## What changed on 2026-12-30
 
 - **MLflow asks for a password.** Sign in before recording. Show the list of runs and the metrics of one run. **Do not open *Artifacts*:** that way is closed on purpose and shows an error or nothing.
-- **The old demo environment was removed on 2026-12-30.** `prepare` makes a new one with the present code; `remove` is needed only after a rehearsal.
+- **A fresh demo environment was prepared on 2026-12-31 and runs.** Account `presenter`; its password is in the private file `.local/demo-private/presenter-password`. No worker has joined yet: that is scene 3. Skip step 4 below for the first rehearsal; after it, `remove` and `prepare`.
+- **Wait 15 seconds between the approval (scene 4) and *Submit job* (scene 5).** The scheduler first needs fresh numbers from the new worker. A job sent after 3 s waited 13 s.
+- **Say about AWS that it was an earlier state of the code.** The present code ran on this Mac and in a local cluster.
+- **Do not say** that no wrong image can ever start (say: "a wrong image never gets the data"), that MLflow gets everything exactly once, or that no serious vulnerability is left.
 - **One sentence may be added in scene 11,** because it is true and asked for: "We trust the administrators of our worker machines. A hostile one could falsify its own jobs."
 - **Do not say** that the review was a security audit, or that the corrected code ran on AWS.
 
@@ -101,7 +104,7 @@ Calm, about 130 words a minute. Text in brackets is an instruction.
 
 **9.** "These results come from real GPUs, and they were run by hand on Kaggle, not by TensorRamp. LoRA against QLoRA on a Tesla T4: here QLoRA was slower and saved no memory at this small size. And vLLM: serving our adapter cost more than half of the throughput."
 
-**10.** "We also ran control plane and worker on two machines in AWS, on CPUs. We cut the network for three minutes and reset the whole worker. Each time the job ended with exactly the same result. We repeated that with Kubernetes on two machines: a deleted pod continued on the other one, and we deleted the whole database and brought it back from the backup. That run found faults which one computer had never shown."
+**10.** "An earlier version ran with control plane and worker on two machines in AWS, on CPUs. We cut the network for three minutes and reset the whole worker. Each time the job ended with exactly the same result. We repeated that with Kubernetes on two machines: a deleted pod continued on the other one, and we deleted the whole database and brought it back from the backup. That run found faults which one computer had never shown."
 
 **11.** "And what is missing? TensorRamp has never managed a job on a real GPU. The code for it exists and is tested with simulated GPUs only. That is the next step. Thank you."
 
@@ -137,6 +140,14 @@ A script clicked through scenes 1 to 10 in Chrome on 2026-12-29, twice; the tabl
 **Expected on the screen:** `invite` ends with "Agent runs. Capacity offered: 1 core, 2 GiB"; `kill-container` prints "Training container … killed. Last accepted checkpoint: step …". The job page then shows *Failed* for attempt 1, *continues from step …* for attempt 2, and at the end *Succeeded* with two released reservations.
 
 **On the corrected code (2026-12-30, one run by script):** first checkpoint after 8.4 s, container killed at 24 s, finished at 59 s. The first checkpoint came later than before (2.3 s), because the worker had only just been approved: wait a few seconds after the approval.
+
+**On the present code (2026-12-31, by script):**
+
+| Seconds after *Submit job* | 3 s after the approval | Worker ready |
+|---|---:|---:|
+| First checkpoint visible | 18.5 | 4.3 |
+| Container killed at step 40 | 32.8 | 20.7 |
+| Finished | 66.5 | 52.3 |
 
 ## Highlight, 75 seconds
 

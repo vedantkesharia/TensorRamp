@@ -79,13 +79,13 @@ These prove the training and serving code, **not** scheduling, isolation, manage
 ## 6. Needed before anybody else may use it
 
 - [x] A LoRA job cut off after its last checkpoint finishes (2026-12-30, decision 0044), locally verified
-- [ ] An alert for a failed nightly backup in Kubernetes: built and tested in the rule engine, not seen live
-- [ ] The changed Helm charts (accounts, admission rules, signed backup) on a cluster
+- [x] An alert for a failed nightly backup in Kubernetes, seen live in a local cluster (2026-12-30 and 2026-12-31)
+- [x] The changed Helm charts (accounts, admission rules, signed backup) on a local cluster, CPU only (2026-12-30 and 2026-12-31)
 - [x] TLS and secure cookies for the console, and a decision against an identity provider for now (0040)
 - [x] A tested restore of a backup, also on a second machine (2026-12-29)
 - [ ] Alerts that reach a person: e-mail is implemented; a real provider needs your settings and approval
 - [x] Installation by the written guide on an empty Linux machine
-- [ ] Independent security review: an internal one is done and does not count here. Codex, a program, did a first one; its follow-up is open
+- [ ] Independent security review: an internal one is done and does not count here. Codex, a program, did two; its verification of the last three repairs is open
 - [x] Scan for published vulnerabilities, 2026-12-30: `SECURITY_REVIEW.md`, with the risks that remain
 - [ ] The work reviewed by a second person. Committed until 2026-12-27
 

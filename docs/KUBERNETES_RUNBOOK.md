@@ -71,6 +71,14 @@ kubectl -n tensorramp-monitoring port-forward deploy/grafana 3001:3000   # user 
 
 Console: `kubectl -n tensorramp-control port-forward deploy/console 3443`. The browser must find the name `console.internal` at 127.0.0.1 and trust `.local/k8s/private/console/ca.pem`. The drill `console` does both only for its own browser.
 
+## Upgrade
+
+1. Let jobs without a retry left finish. Load the new images.
+2. Upgrade the control plane chart; the old control plane must be gone. Then upgrade every agent.
+3. In between, old agents get no new job. One that runs a job may be unable to prove its end; its capacity stays taken until it is updated, and the job then goes on from its last accepted checkpoint.
+
+Tried on 2026-12-31 from commit `16d9b42` during a LoRA job: drill `upgrade`, one Mac, one sample.
+
 ## Console, alerts, backup
 
 | Value | Effect |

@@ -20,6 +20,8 @@
     python scripts/kubernetes_drills.py given-up    the agent is killed in the first moments of a pod, five times
     python scripts/kubernetes_drills.py last-checkpoint  pod lost between the last checkpoint and the result
     python scripts/kubernetes_drills.py transfer    a slow, large and broken upload beside the work of another worker
+    python scripts/kubernetes_drills.py upgrade     FIRST, on a cluster installed from an older commit: its charts in TENSORRAMP_CHARTS, its control and
+                                                    MLflow image as tensorramp-…:local. The new ones wait as tensorramp-…:release
     python scripts/kubernetes_drills.py outside     Prometheus, Grafana, MLflow, API and audit of what is left
 
 Run `kubernetes_local.py install` and `worker` for "one" (node control) and "two" (node second) first.
@@ -27,6 +29,7 @@ Run `kubernetes_local.py install` and `worker` for "one" (node control) and "two
 import base64
 import contextlib
 import hashlib
+import hmac
 import http.client
 import json
 import os
@@ -304,6 +307,49 @@ def recovery(checks):
     expect(checks, "nothing_left", True)
 
 
+def upgrade(checks):
+    """Charts and control plane are replaced while an old agent, which sends the last checkpoint alone, holds a LoRA job before that checkpoint."""
+    site, manifest = Site(), llm_manifest()
+    last = manifest["training_config"]["steps"]
+    speaks = lambda *where: int(kubectl("-n", *where, "--", "python", "-c", "import tensorramp.worker_client as w; print(getattr(w, 'AGENT_PROTOCOL', 1))").stdout)
+    agent = lambda name: speaks(WORKERS, "exec", f"agent-{name}-0", "-c", "agent")
+    control_plane = lambda: speaks(CONTROL, "exec", "deploy/worker-server", "-c", "worker-server")
+    expect(checks, "begins_with_the_old_code", [agent("one"), agent("two"), control_plane()] == [1, 1, 1])
+    reference = site.submit(manifest, "two")
+    site.finished(reference)
+    pause("one", NODES["control"], 40)
+    for name in ("control", "mlflow"):
+        local.run("docker", "tag", f"tensorramp-{name}:release", f"tensorramp-{name}:local")
+        local.images([f"tensorramp-{name}:local"])  # running pods keep their old image
+    job = site.submit(manifest, "one")
+    before = site.wait(lambda: site.checkpoint(job, 1), "a checkpoint before the last")
+    local.CHARTS = ROOT / "deploy/kubernetes"
+    local.upgrade()
+    kubectl("-n", CONTROL, "rollout", "restart", "deployment/worker-server", "deployment/api", "deployment/console", "deployment/mlflow")
+    kubectl("-n", MONITORING, "rollout", "restart", "deployment/alerts")
+    local.ready(CONTROL, "deployment/worker-server", "deployment/api", "deployment/console", "deployment/mlflow")
+    local.ready(MONITORING, "deployment/alerts")
+    site.reconnect()
+    expect(checks, "only_the_control_plane_is_new", [agent("one"), control_plane()] == [1, 2] and site.job(job)["state"] == "running", site.job(job))
+    site.wait(lambda: site.attempts(job)[0]["state"] != "running", "the end of the old agent's attempt", 150)
+    time.sleep(12)
+    held = {"state": site.job(job)["state"], "published": site.one("SELECT max(step) AS s FROM managed_checkpoints WHERE job_id = :j", j=job)["s"], "launches": len(site.reservations(job)), "capacity": site.reservations(job)[0]["state"], "attempt": site.attempts(job)[0]}
+    log = kubectl("-n", CONTROL, "logs", "deploy/worker-server", "-c", "worker-server").stdout
+    expect(checks, "not_stranded_and_nothing_new_for_the_old_agent", held["state"] == "queued" and before["step"] <= held["published"] < last and held["launches"] == 1 and "worker_outdated" in log, held)
+    for name in ("one", "two"):
+        pause(name, NODES["control" if name == "one" else "second"], 0)
+    expect(checks, "agents_updated", [agent("one"), agent("two")] == [2, 2])
+    site.finished(job, 150)
+    attempts = site.attempts(job)
+    expect(checks, "finished_by_the_updated_agent", [a["state"] for a in attempts][1:] == ["succeeded"] and site.one("SELECT count(*) AS n FROM managed_results WHERE job_id = :j", j=job)["n"] == 1, attempts)
+    os.environ["TENSORRAMP_DATABASE_URL"] = site.url
+    same = control.compare(reference, job)
+    expect(checks, "equal_to_uninterrupted", same["same_manifest"] and same["largest_loss_difference"] == 0 and same["same_evaluation"] and all(same["adapter_identical_by_step"].values()), same)
+    another = site.submit(cpu_manifest(4), "two")
+    site.finished(another)
+    expect(checks, "the_other_agent_works_too", site.job(another)["state"] == "succeeded")
+
+
 def restarts(checks):
     site = Site()
     pause("one", NODES["control"], 2.0)
@@ -519,25 +565,54 @@ print(json.dumps({"sent": sent, "seconds": round(time.monotonic() - began, 1)}))
 """
 
 
+# Two uploads that never end hold both places of the worker. Then it asks for its checkpoint, until they are gone.
+DOWNLOAD = UPLOAD[:UPLOAD.index("c, block, sent")].replace("import json,", "import hashlib, json,") + """
+def get():
+    began = time.monotonic()
+    c = http.client.HTTPSConnection(*server_address(url), timeout=30, context=one.context)
+    c.request("GET", f"/worker/dispatches/{dispatch}/checkpoints/{checkpoint}?" + urlencode(query), headers={"Authorization": one.authorization})
+    r = c.getresponse(); body = r.read(); c.close()
+    return r.status, round(time.monotonic() - began, 3), len(body), r.getheader("X-Checkpoint-SHA256") == hashlib.sha256(body).hexdigest()
+checkpoint = sys.argv[6]
+before = get()
+held = [open_(), open_()]
+for c in held: c.send(b"x")
+time.sleep(1)
+refused = [get() for _ in range(20)]
+for c in held: c.sock.close()
+until = time.monotonic() + 10
+while (after := get())[0] == 503 and time.monotonic() < until: time.sleep(0.2)
+print(json.dumps({"before": before, "refused": sorted({r[0] for r in refused}), "slowest_refusal": max(r[1] for r in refused), "after": after}))
+"""
+
+
 def transfer(checks):
-    """Agent one sends 400 MiB with its real identity and breaks off. Agent two works meanwhile."""
+    """Agent one holds its places and asks for more, then sends 400 MiB and breaks off, all with its real identity. Agent two works meanwhile."""
     site = Site()
-    pause("one", NODES["control"], 12)
+    pause("one", NODES["control"], 15)
     pause("two", NODES["second"], 1)
+    other = site.submit(cpu_manifest(100), "two")
+    site.wait(lambda: site.checkpoint(other, 4), "work of agent two")
     mine = site.submit(cpu_manifest(12), "one")
-    site.wait(lambda: site.checkpoint(mine, 4), "a checkpoint of agent one")
+    checkpoint = site.wait(lambda: site.checkpoint(mine, 4), "a checkpoint of agent one")["id"]
     d = site.one("SELECT d.id AS dispatch, d.owner_id, d.epoch, d.reservation_id, r.launch_id, a.id AS attempt_id, a.fencing_token FROM dispatches d JOIN resource_reservations r ON r.id = d.reservation_id "
                  "JOIN execution_attempts a ON a.job_id = d.job_id AND a.fencing_token = d.fencing_token WHERE d.job_id = :j", j=mine)
-    other = site.submit(cpu_manifest(40), "two")
-    site.wait(lambda: site.checkpoint(other, 4), "work of agent two")
+    command = lambda code, *arguments: ["kubectl", "--context", local.CONTEXT, "-n", WORKERS, "exec", "agent-one-0", "-c", "agent", "--", "python", "-c", code,
+                                        json.dumps({k: str(v) for k, v in d.items() if k != "dispatch"}), str(d["dispatch"]), f"https://worker-server.{CONTROL}.svc:9443", *arguments]
+    rest = lambda: site.one("SELECT extract(epoch FROM lease_expires_at - clock_timestamp())::float AS left FROM training_jobs WHERE id = :j AND state = 'running'", j=other)
+    process, left = subprocess.Popen(command(DOWNLOAD, str(1024**2), "0", checkpoint), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=local.ENV), []
+    while process.poll() is None:
+        left.append((rest() or {"left": 0})["left"])
+    out, err = process.communicate()
+    found = json.loads(out) if process.returncode == 0 else {"error": err[-400:]}
+    expect(checks, "download_without_a_place_refused", found.get("refused") == [503] and found["slowest_refusal"] < 2 and all(found[n][0] == 200 and found[n][2] > 0 and found[n][3] for n in ("before", "after")), found)
+    expect(checks, "other_worker_renews_during_downloads", left and min(left) > 15, {"samples": len(left), "smallest_rest_of_30_s_lease": round(min(left), 1)})
     began = time.monotonic()
-    process = subprocess.Popen(["kubectl", "--context", local.CONTEXT, "-n", WORKERS, "exec", "agent-one-0", "-c", "agent", "--", "python", "-c", UPLOAD,
-                                json.dumps({k: str(v) for k, v in d.items() if k != "dispatch"}), str(d["dispatch"]), f"https://worker-server.{CONTROL}.svc:9443", str(400 * 1024**2), "9"],
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=local.ENV)
+    process = subprocess.Popen(command(UPLOAD, str(400 * 1024**2), "9"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=local.ENV)
     left, seen, steps = [], 0, {site.one("SELECT max(step) AS s FROM managed_checkpoints WHERE job_id = :j", j=other)["s"]}
     staged = lambda: int(server("sh", "-c", "du -sk /data/store/.worker-staging | cut -f1").stdout)
     while process.poll() is None:
-        row = site.one("SELECT extract(epoch FROM lease_expires_at - clock_timestamp())::float AS left FROM training_jobs WHERE id = :j AND state = 'running'", j=other)
+        row = rest()
         if row:
             left.append(row["left"])
         seen = max(seen, staged())
@@ -938,7 +1013,7 @@ def alerts(checks):
         kubectl("-n", MONITORING, "delete", "secret", "tensorramp-mail", "--ignore-not-found")
 
 
-SAME = ("training_jobs", "managed_results", "managed_checkpoints", "execution_attempts", "resource_reservations", "tenant_quotas", "tracking_outbox", "console_accounts", "submission_targets")
+SAME = ("training_jobs", "artifacts", "managed_results", "managed_checkpoints", "execution_attempts", "resource_reservations", "tenant_quotas", "tracking_outbox", "console_accounts", "submission_targets")
 
 
 def files_on_store(on_volume):
@@ -956,6 +1031,32 @@ def disaster(checks):
     files = lambda: int(server("sh", "-c", "find /data/store -type f | wc -l").stdout)
     # A delivery to MLflow between backup and comparison would look like a difference.
     site.wait(lambda: site.one("SELECT count(*) AS n FROM tracking_outbox WHERE state <> 'delivered'")["n"] == 0, "delivery to MLflow", 40)
+    # A registered file that is no checkpoint.
+    server("sh", "-c", "umask 077; printf report >/data/store/report.json")
+    with site.engine.begin() as connection:
+        from sqlalchemy import text as sql
+        connection.execute(sql("INSERT INTO artifacts (id, job_id, uri, sha256) SELECT :id, id, 'file:///data/store/report.json', :hash FROM training_jobs ORDER BY created_at LIMIT 1"),
+                           {"id": str(uuid4()), "hash": hashlib.sha256(b"report").hexdigest()})
+    volume = kubectl("get", "pv", kubectl("-n", CONTROL, "get", "pvc", "backups", "-o", "jsonpath={.spec.volumeName}").stdout, "-o", "jsonpath={.spec.hostPath.path}{.spec.local.path}").stdout
+    on_volume = lambda script: local.run("docker", "exec", NODES["control"], "sh", "-ec", f"cd '{volume}'; {script}")
+    # A source that lacks one file: no backup, a recorded failure, an alert, and no older backup removed.
+    local.backup("backup-" + secrets.token_hex(3))
+    older = on_volume("ls -1").stdout
+    server("mv", "/data/store/report.json", "/data/report.away")
+    broken = "backup-" + secrets.token_hex(3)
+    spec = json.loads(kubectl("-n", CONTROL, "create", "job", broken, "--from=cronjob/backup", "--dry-run=client", "-o", "json").stdout)
+    spec["spec"]["backoffLimit"] = 0
+    try:
+        kubectl("create", "-f", "-", input=json.dumps(spec))
+        said = "accepted: " + local.finished(broken)
+    except SystemExit as error:
+        said = str(error)
+    firing = lambda: control.fetch(f"http://127.0.0.1:{port}/api/v1/query?query=ALERTS%7Balertname%3D%22TensorRampBackupFailed%22%2Calertstate%3D%22firing%22%7D")["data"]["result"]
+    with forward(MONITORING, "deploy/prometheus", 9090) as port:
+        site.wait(firing, "the alert of the failed backup", 150)
+    server("mv", "/data/report.away", "/data/store/report.json")
+    recorded = site.one("SELECT action FROM console_audit_events WHERE action LIKE 'platform_back%' ORDER BY id DESC LIMIT 1")["action"]
+    expect(checks, "incomplete_source_gives_no_backup", "NO BACKUP" in said and "report.json" in said and on_volume("ls -1").stdout == older and recorded == "platform_backup_failed", {"said": said[-200:], "recorded": recorded, "kept": older.split()})
     job = "backup-" + secrets.token_hex(3)
     text = local.backup(job)
     name = re.search(r"backup (\S+) ", text).group(1)
@@ -984,8 +1085,6 @@ def disaster(checks):
         except SystemExit as error:
             return str(error)
     # 1. Somebody who can write to the backup volume, but does not have the key.
-    volume = kubectl("get", "pv", kubectl("-n", CONTROL, "get", "pvc", "backups", "-o", "jsonpath={.spec.volumeName}").stdout, "-o", "jsonpath={.spec.hostPath.path}{.spec.local.path}").stdout
-    on_volume = lambda script: local.run("docker", "exec", NODES["control"], "sh", "-ec", f"cd '{volume}'; {script}")
     made = {"20200101T000000Z": "echo 0 >{0}/jobs; (cd {0} && sha256sum database.dump store.tar jobs >SHA256SUMS)",  # other content, hashes made to fit
             "20200102T000000Z": "true",                                                                             # genuine content under another name
             "20200103T000000Z": "printf x >>{0}/store.tar",                                                         # changed file, hashes left
@@ -997,6 +1096,14 @@ def disaster(checks):
         answers[fake] = answers[fake][-160:] if fenced() and not files_on_store(on_volume) else "NOT FENCED " + answers[fake]
         on_volume(f"rm -rf {fake}")
     expect(checks, "substituted_backups_refused", all("proof" in a or "not made with the key" in a or "FAILED" in a for a in answers.values()) and not any(a.startswith(("accepted", "NOT FENCED")) for a in answers.values()), answers)
+    # A backup as it was made and signed before 2026-12-31, by this very platform, that lacks a file which is no checkpoint.
+    old = "20200105T000000Z"
+    on_volume(f"cp -a {name} {old}; cd {old}; tar --delete -f store.tar store/report.json; rm files; sha256sum database.dump jobs store.tar >SHA256SUMS")
+    signature = hmac.new((PRIVATE / "backup-key").read_text().encode(), f"tensorramp-backup-1\n{old}\n{on_volume(f'cat {old}/SHA256SUMS').stdout}".encode(), hashlib.sha256).hexdigest()
+    on_volume(f"echo {signature} >{old}/SIGNATURE")
+    said = refused_restore(old)
+    expect(checks, "older_incomplete_backup_refused", "report.json" in said and "missing or differs from the database" in said and fenced(), {"said": said[-250:], "replicas": replicas()})
+    on_volume(f"rm -rf {old}")
     # 2. A genuine restore is killed while it is inside its transaction: a lock holds it there.
     holder = subprocess.Popen(["kubectl", "--context", local.CONTEXT, "-n", CONTROL, "exec", "postgres-0", "--", "psql", "-U", "tensorramp", "-d", "tensorramp", "-c",
                                "BEGIN; LOCK TABLE training_jobs IN ACCESS SHARE MODE; SELECT pg_sleep(120)"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=local.ENV)
@@ -1059,7 +1166,7 @@ def timings(checks):
 
 
 DRILLS = {"client": client, "partition": lost_node, "reset": reset, "console": console, "alerts": alerts, "disaster": disaster, "timings": timings, "reinstall": reinstall, "bounds": bounds, "recovery": recovery, "restarts": restarts, "preemption": preemption, "lost-node": lost_node, "outside": outside,
-          "backup-alerts": backup_alerts, "identities": identities, "image": image, "startup": startup, "given-up": given_up, "last-checkpoint": last_checkpoint, "transfer": transfer}
+          "backup-alerts": backup_alerts, "identities": identities, "image": image, "startup": startup, "given-up": given_up, "last-checkpoint": last_checkpoint, "transfer": transfer, "upgrade": upgrade}
 
 
 def main():

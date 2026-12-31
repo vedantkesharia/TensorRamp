@@ -1,5 +1,34 @@
 # Testing
 
+## Three release blockers repaired, local cluster (2026-12-31, 03:35 to about 05:00 UTC)
+
+One Mac, CPU, no cloud, no GPU, no download, $0. **Separate runs.** Each repair began with a test that failed on the old code: `SECURITY_REVIEW.md`, "Follow-up review by Codex".
+
+| Run | Result |
+|---|---|
+| Regression, `full-20261231T034301`, 17 parts | **1,117 passed, 0 failed, 4 skipped** |
+| Browser suite; frontend unit tests; types | 97 of 97; 20 of 20; clean |
+| `recovery_drill.py`, `deployment_acceptance.py` | Passed |
+| Cluster, first pass, from the image of `e9b0256` | 10 of 11 parts passed. **`upgrade` failed 2 checks through a mistake in the drill:** that agent already sends the last checkpoint with its result, and simply finished the job |
+| **Cluster, second pass, fresh, from charts and images of `16d9b42`** | **11 of 11 drills, 73 of 73 checks, one uninterrupted pass** |
+| Three existing backups of development, restored for comparison | 127 of 127 files each; backups unchanged |
+| Demo, walked through by script | Passed, no error in the browser |
+| Evidence and development data | 41 of 41 hashes; 5 jobs, schema 0035, 29 MLflow runs, 23,294 evidence files, equal to before |
+
+**Shown in the cluster (second pass, one sample each):**
+
+| Scenario | Observed |
+|---|---|
+| Control plane and charts replaced while the old agent runs a LoRA job | The attempt ended with its lease and the job waited. **Capacity stayed taken until the agent was updated**; then resumed from step 2, one result, equal to an uninterrupted run |
+| Two places held, 20 more downloads asked | All 503, the slowest after 0.013 s; the other worker always had at least 24.4 s left of its 30 s lease |
+| Broken upload of 400 MiB | The other worker kept publishing; nothing left in staging |
+| Registered file missing at the source | No backup, recorded failure, alert, older backups kept |
+| Older signed backup without a registered file that is no checkpoint | Refused, services stayed stopped |
+| Loss of database and checkpoints | 13 jobs and 139 files back, no difference |
+| One agent against the pods and volume of another | Refused by the API server |
+
+**Not shown in a cluster:** slow readers of a download, the tenant rule for benchmarks. **Not run at all:** AWS, x86-64, GPU with this code.
+
 ## Three gaps repaired (2026-12-31, 00:50 to 02:15 UTC)
 
 One Mac, CPU, no cluster, no cloud, no download, $0. **Separate runs.** Each repair began with a test that failed on the old code.

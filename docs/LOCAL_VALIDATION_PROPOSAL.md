@@ -1,6 +1,14 @@
-# Proposal: local Kubernetes check of the three repairs
+# Local Kubernetes check of the repairs
 
-**Status: not approved, nothing started (2026-12-31).** The repairs change the control-plane image (API, worker server, agent) and the chart (`backup.sh`, `restore.sh`). They ran in local tests, never in a cluster.
+**Status: approved by the owner and done on 2026-12-31. Second pass: 11 of 11 drills, 73 of 73 checks, uninterrupted.** Results: `TESTING.md`. About 34 of 90 minutes of running cluster, $0, no download, cluster deleted.
+
+**Different from the plan below:**
+
+- The first pass started from the image of `e9b0256`. Its agent already sends the last checkpoint with the result, so it simply finished the job, and the drill `upgrade` expected something else: failed, a mistake in the drill. The second pass started from charts and images of `16d9b42`, whose agent sends it alone.
+- `disaster` moves a registered file aside that is no checkpoint, and also tries an older signed backup without it.
+- `transfer` holds the two places with unfinished uploads, not with slow downloads: a checkpoint of the test is only 25 KiB and fits into the buffers of the network. Slow readers are tested outside a cluster.
+
+*The rest is the proposal as it was approved.*
 
 **The final Codex review does not have to wait for it.** Recommended: do it after the review, so that corrections from the review need no second run.
 

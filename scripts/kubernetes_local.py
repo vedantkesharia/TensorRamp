@@ -27,7 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = ROOT / ".local/k8s"
 PRIVATE = LOCAL / "private"
-CHARTS = ROOT / "deploy/kubernetes"
+CHARTS = Path(os.environ.get("TENSORRAMP_CHARTS", ROOT / "deploy/kubernetes"))  # older charts: only for the drill `upgrade`
 # On the control machine of a k3s cluster (docs/AWS_KUBERNETES_PLAN.md) everything but creating the cluster and its images is the same.
 K3S = os.environ.get("TENSORRAMP_CLUSTER") == "k3s"
 CLUSTER, CONTEXT = "tensorramp-k8s", "default" if K3S else "kind-tensorramp-k8s"

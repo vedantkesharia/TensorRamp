@@ -17,7 +17,7 @@ Agent and control plane tell each other the number of their protocol: 2 since th
 
 | Meeting | What happens |
 |---|---|
-| New control plane, old agent | The agent gets no new job, and its claims are refused (426). A job that it runs goes on; it may renew, save earlier checkpoints and prove its end. Its last LoRA checkpoint is refused: that attempt fails, and the job waits for an updated agent and resumes from the checkpoint before |
+| New control plane, old agent | The agent gets no new job, and its claims are refused (426). A job that it runs goes on; it may renew, save earlier checkpoints and prove its end. Its last LoRA checkpoint is refused: that attempt ends, and the job waits for an updated agent and resumes from the checkpoint before. **In Kubernetes, coming from `16d9b42`:** the new rules no longer let the old shared account touch its pod. The old agent can then not prove the end, so its capacity stays taken until the agent is updated; the new one proves it (seen in a cluster, 2026-12-31) |
 | Old control plane, new agent | The agent takes no job and reports itself as unhealthy |
 | Control plane replaced between the last checkpoint and the result of an old agent | The result is accepted if lease, token and every byte of the checkpoint fit |
 
@@ -44,12 +44,14 @@ And the rule that a managed job may only succeed with a result (0008) is untouch
 - Whoever can write to the backup folder must not be able to make a backup that is restored. So each backup carries an HMAC. Its key lies elsewhere: `.local/backup-key`, or the secret `tensorramp-backup-key`.
 - **The key is part of what must be kept.** Without it: the written-down manifest hash, or `--accept-unproven` as a deliberate choice.
 - **A backup is signed only if it is complete (2026-12-31).** The finished archive is read back, and every file that the database names must be in it with its recorded hash. Otherwise there is no backup, the failure is recorded, and nothing older is removed. The same check now guards backups outside Kubernetes, which looked only for the folder of a checkpoint.
+- **A restore asks for the same completeness, also of older signed backups (2026-12-31).** Every file that the database names must be there with its recorded hash before anything becomes visible. An older backup that lacks one is refused; a complete one is restored. `--accept-unproven` does not switch this off. Existing backups are never changed.
 - **Only complete and readable backups count for `KEEP`.** Each night the kept ones are read again. One that was damaged later does not count, and neither does a signed one from before this check, because nobody looked whether it is complete. Both are removed only when `KEEP` good ones exist.
 - A restore becomes visible only when it is complete. Until then the services stay stopped, and the same command repeats it.
 
 ## Transfers
 
 - **A transfer keeps its place from its first step to the last byte sent,** until the client is gone, or until the request was cancelled and its thread has really ended. Limits: 8 at once, 2 per worker, uploads and downloads together. Who asks beyond that gets 503 and asks again.
+- **The place comes before the work (2026-12-31, after the follow-up review).** A download first reads only its record and authority, then takes its place, and only then reads and hashes files, without a lock or an open transaction. Lease and token are asked again before the first byte. So a refused download costs no disk work, and a slow check delays no renewal.
 - A reader that takes nothing for 30 s loses its download and its connection. One that takes a few bytes every 29 s keeps its place, but never more than two.
 - Requests for a part of a checkpoint (`Range`) get the whole one. Our agent never asks for parts, and sorting thousands of ranges would hold up all workers.
 

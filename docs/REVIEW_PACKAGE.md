@@ -126,9 +126,37 @@ Critical and high ones, for the versions now in use. The last column is **our vi
 - **Not allowed without the owner:** cloud accounts, GPU sessions, sending the source elsewhere, changing evidence files or Git history.
 - **Report** for each finding: place, how to repeat it, what an attacker gains, severity, a proposed test. Name what you did not look at.
 
-## Final targeted review: only the corrections (2026-12-30)
+## Verification of three fixes, and nothing else (2026-12-31)
 
-**State: prepared, not started. This is the next step.** Codex reviewed `16d9b42`. Its report is `.local/codex-review.md`. The author compared it finding by finding and then repaired the three gaps found by that: `SECURITY_REVIEW.md`, "Disposition of every finding". Result, in the author's judgement: 8 closed, 5 partly closed, 2 accepted, 1 not addressed.
+**State: prepared, not started. This is the next step.** Codex's follow-up review of `1f76222` (`.local/codex-followup-review.md`) said **hold** for three defects. They are repaired. This is **not another open review**: everything else was judged there and accepted for the private CPU scope (`SECURITY_REVIEW.md`).
+
+**Before the start (owner):** commit everything, so that `git status` is empty, and put the hash into the request.
+
+### Request for Codex: three fixes
+
+> Verify exactly three fixes. The commit is `COMMIT`; confirm it with `git rev-parse HEAD` and an empty `git status`, and stop if they differ. Read `AGENTS.md` for the safety rules and your report `.local/codex-followup-review.md`, section "Release-blocking defects". Compare `git diff 1f76222 COMMIT`.
+>
+> Work read-only: no file change, no commit, no network, no cloud, no GPU, never the environment `development`; do not update the handoff.
+>
+> 1. **E2, checkpoint download.** `download_checkpoint` in `backend/tensorramp/worker_api.py`; `retrieve_latest` and `export_checkpoint` in `worker_checkpoint_transfer.py`. Is a file read before the place is taken? Is any lock or transaction open while files are hashed? Is integrity still complete, and are lease and token asked again before the first byte? Do cancellation, disconnection and the idle limit still give the place back exactly once? Tests: `test_a_paused_check_of_a_download_delays_no_renewal_and_a_refused_download_never_begins_one` (`tests/test_remote_security.py`), `test_all_checks_busy_a_download_without_a_place_is_still_refused_at_once` and `test_no_byte_is_sent_once_the_authority_ended_during_the_check` (`tests/test_worker_checkpoint_transfer.py`).
+> 2. **B3, older signed backups.** `deploy/kubernetes/tensorramp/files/restore.sh`; `verify` in `scripts/platform_recovery.py`. Can any restore, with or without `unproven`, commit or reopen services while a file that the database names is missing, changed or outside the store? Can a complete older backup still be restored? Tests: `test_an_older_backup_is_restored_only_with_every_file_it_names` (`tests/test_kubernetes.py`), `test_files_left_out_on_purpose_hide_no_other_missing_file` (`tests/test_platform_recovery.py`).
+> 3. **Tenant of inference benchmarks.** `_visible` in `inference_registry.py`; the four benchmark routes in `console_api.py`; `outbox_page` in `console_queries.py`. Can tenant B learn anything about a benchmark of tenant A's job, also by status code or comparison? Do administrators and the shared Kaggle evidence still work? Test: `test_inference_benchmarks_belong_to_the_tenant_of_their_training_job` (`tests/test_access_review.py`; it skips without the private Kaggle archive).
+>
+> For each: **closed** or **open**, with the deciding file and line, what you ran and what you only read. Report anything else only if these changes themselves brought it in and it would block the release. End with **release** or **hold** for the private CPU scope.
+
+### Validated by the author, as a claim to check
+
+| What | Result | Limit |
+|---|---|---|
+| New tests on the old code | All failed for the defect they describe; of the restore cases, those for a complete backup and a missing checkpoint passed, as they should | – |
+| Full regression | 1,117 passed, 0 failed, 4 skipped, one run | Before that run only an unused import was removed; since then drill scripts and documents changed, no application code |
+| Browser, frontend | 97 of 97, 20 of 20 | – |
+| Fresh local cluster, upgraded from `16d9b42` | 11 of 11 drills, 73 of 73 checks, one uninterrupted pass. The pass before had 10 passes and one failure through a mistake in the drill `upgrade` | One Mac, CPU, ARM64, one sample. Places were held by uploads, not by slow downloads. No drill for the tenant rule |
+| The three existing backups of development | Restored and compared, 127 of 127 files each; unchanged | Two are unsigned and need `--accept-unproven` |
+
+## Targeted review of the corrections after the first report (2026-12-30, done)
+
+**State: done; answered with "hold", see above. Kept as history.** Codex reviewed `16d9b42`. Its report is `.local/codex-review.md`. The author compared it finding by finding and then repaired the three gaps found by that: `SECURITY_REVIEW.md`, "Disposition of every finding". Result, in the author's judgement: 8 closed, 5 partly closed, 2 accepted, 1 not addressed.
 
 **Repaired on 2026-12-31, not yet run in a cluster. Look here first:**
 
@@ -211,4 +239,4 @@ Tests that need no database: `.venv/bin/python -m pytest -q tests/test_kubernete
 
 **Afterwards:** findings go into a new section of `SECURITY_REVIEW.md` with their source; each is confirmed by a failing test before it is corrected. **Codex is a program: such a review is independent of the author, but it is not a professional security audit and is never called one.**
 
-Codex finished the first review on 2026-12-29 (local time). The final targeted review is prepared, not started.
+Codex finished the first review on 2026-12-29 and the follow-up review on 2026-12-30 (local time). The verification of its three blockers is prepared, not started.

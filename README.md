@@ -2,7 +2,7 @@
 
 **A small, self-hosted control plane for training and evaluating open-weight language models.** It decides which job may use which processor or GPU, starts it in an isolated container, keeps its checkpoints, recovers it after a failure, and records what happened.
 
-> **State, 2026-12-30.** Everything on CPU is verified on one development Mac, including a local Kubernetes cluster, and on Linux machines in AWS, there also with Kubernetes. LoRA, QLoRA and vLLM were measured on real GPUs, but **by hand on Kaggle, outside TensorRamp's control. TensorRamp has not yet managed a job on a physical GPU.** See [What is verified](#what-is-verified) and [Limits](#limits).
+> **State, 2026-12-30.** Managed CPU jobs were run and recovered in the configurations listed under [What is verified](#what-is-verified), and only there: the present code on one Mac (ARM64) and in a local Kubernetes cluster on it; **an earlier state of the code** on Linux machines in AWS (x86-64). LoRA, QLoRA and vLLM were measured on real GPUs, but **by hand on Kaggle, outside TensorRamp's control. TensorRamp has not yet managed a job on a physical GPU.** See [What is verified](#what-is-verified) and [Limits](#limits).
 
 ![A job whose container was killed at step 40 and that continued from there](docs/images/console/recovery.png)
 
@@ -33,7 +33,7 @@ flowchart LR
   prometheus --> receiver[Alert receiver] -- SMTP, optional --> operator([Operator])
 ```
 
-PostgreSQL decides. MLflow, Prometheus and the console only show; if they fail, jobs go on. More: [ARCHITECTURE.md](docs/ARCHITECTURE.md) and 42 [decision records](docs/decisions).
+PostgreSQL decides. MLflow, Prometheus and the console only show; if they fail, jobs go on. More: [ARCHITECTURE.md](docs/ARCHITECTURE.md) and 44 [decision records](docs/decisions).
 
 ## Scheduling and resources
 
@@ -81,13 +81,13 @@ Manual runs on one Tesla T4, `Qwen2.5-0.5B-Instruct`:
 
 **Serving the adapter cost 62 to 69% of the throughput** on this GPU and version. Median of three repeats, 128 output tokens, closed loop. Methods and limits: [vLLM](docs/VLLM_KAGGLE_EVIDENCE.md), [LoRA and QLoRA](docs/QLORA_COMPARISON_EVIDENCE.md), [FP16 job of the CUDA worker](docs/CUDA_FIXTURE_EVIDENCE.md).
 
-Every result goes to MLflow through an outbox in the database: it arrives late rather than never, and a repeated delivery changes nothing.
+Every result goes to MLflow through an outbox in the database: delivery is repeated until it succeeds or, after 12 failed tries, waits for a person. A repetition looks for the run first, but MLflow cannot promise exactly one run after an ambiguous failure. PostgreSQL stays the record.
 
 ## Console, monitoring, security
 
 - **Console:** login with roles, tenants, quotas, submitting and cancelling jobs, live state, analytics of the runs above. [FRONTEND.md](docs/FRONTEND.md)
 - **Monitoring:** 29 alert rules and Grafana dashboards. The receiver tells *ended* from *no data*: missing telemetry is reported as `UNKNOWN`, never as an all-clear. Optional e-mail over standard SMTP. [OBSERVABILITY.md](docs/OBSERVABILITY.md)
-- **Security:** HTTPS with `__Host-` cookies, Argon2id, mutual TLS plus a revocable credential for workers, six restricted database roles, containers without network or rights, signed backups with encrypted secrets. **Administrators of worker machines are trusted.** Reviewed internally and once by Codex, a program; its follow-up review is open. No professional audit. [SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md)
+- **Security:** HTTPS with `__Host-` cookies, Argon2id, mutual TLS plus a revocable credential for workers, six restricted database roles, containers without network or rights, signed backups with encrypted secrets. **Administrators of worker machines are trusted.** Reviewed internally and once by Codex, a program; its follow-up review found three more defects, which are repaired; only the check of these repairs is open. No professional audit. [SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md)
 - **Backup and restore** of the whole platform into an empty environment, with every table and file compared. [BACKUP_AND_RECOVERY.md](docs/BACKUP_AND_RECOVERY.md)
 
 | Finished job | Manual GPU experiments |
@@ -142,12 +142,12 @@ It installs, sets up HTTPS, enrolls a worker over mutual TLS, trains a small LoR
 
 | Claim | Evidence |
 |---|---|
-| Scheduling, fencing, recovery, checkpoints, remote workers, console, backup | **Locally verified:** real processes, PostgreSQL and CPU containers on one Mac |
-| Helm charts: recovery on another node, lost node, preemption, console over HTTPS in a browser, alert by e-mail, loss of all data and restore | **Locally verified** on 2026-12-29 on a cluster of three node containers, CPU only: [KUBERNETES_RUNBOOK.md](docs/KUBERNETES_RUNBOOK.md) |
+| Scheduling, fencing, recovery, checkpoints, remote workers, console, backup, on the present code | **Locally verified:** real processes, PostgreSQL and CPU containers on one Mac |
+| Helm charts: recovery on another node, lost node, preemption, console over HTTPS in a browser, alert by e-mail, loss of all data and restore | **Locally verified** on 2026-12-30 on a cluster of three node containers, CPU only; upgrade, isolation, transfers, recovery and restore again on 2026-12-31 with the last repairs: [KUBERNETES_RUNBOOK.md](docs/KUBERNETES_RUNBOOK.md) |
 | Installation on an empty Linux machine, restart and hard reset during a job | **Verified** on one Ubuntu 24.04 machine in AWS on 2026-12-29: [AWS_CPU_REHEARSAL.md](docs/AWS_CPU_REHEARSAL.md) |
 | Control plane and worker on two machines: five faults, a 3-minute network loss, a machine reset, restore | **Verified** on two AWS machines on 2026-12-29, CPU only: [AWS_DISTRIBUTED_PLAN.md](docs/AWS_DISTRIBUTED_PLAN.md) |
 | Helm charts on two machines with k3s: recovery, network loss, machine reset, alert, loss of all data and restore | **Verified** on two AWS machines on 2026-12-30, CPU only, after repairs and repeated stages: [AWS_KUBERNETES_PLAN.md](docs/AWS_KUBERNETES_PLAN.md) |
-| Control plane for the GPU session on AWS | Verified there too, without a GPU |
+| Control plane for the GPU session on AWS | Verified there too, without a GPU, on earlier code |
 | Reservation, isolation and release of GPUs | **Simulated** |
 | LoRA, QLoRA, vLLM, FP16 recovery on a T4 | **GPU-verified by hand**, not managed by TensorRamp |
 
@@ -157,9 +157,10 @@ The complete list: [PROJECT_ACCEPTANCE.md](docs/PROJECT_ACCEPTANCE.md).
 
 - **No managed GPU job yet.** Pretrained LoRA, QLoRA and vLLM serving are not available as managed jobs. No machine with a GPU is available to the project, so this stays open: [RELEASE_PLAN.md](docs/RELEASE_PLAN.md), [GPU_ROADMAP.md](docs/GPU_ROADMAP.md).
 - Control plane and worker ran on two machines once, with one worker and one sample per fault: [AWS_DISTRIBUTED_PLAN.md](docs/AWS_DISTRIBUTED_PLAN.md).
-- No independent security review. Our own scan for published vulnerabilities (2026-12-30) led to repairs and left some known ones, each with its reason, in `docs/SECURITY_REVIEW.md`. **Do not put it on the internet.**
+- No professional security audit. Our own scan for published vulnerabilities (2026-12-30) led to repairs and left some known ones, each with its reason, in `docs/SECURITY_REVIEW.md`. **Do not put it on the internet.**
 - Whoever administers a worker machine is trusted: they could report false results or a false end of a container. [Decision 0044](docs/decisions/0044-corrections-after-the-codex-review.md) says what this means.
-- The corrections of 2026-12-30 were tested on one Mac. The earlier runs on AWS and in Kubernetes did not include them.
+- The corrections of 2026-12-30 and 2026-12-31 were tested on one Mac. **The runs on AWS came before them and were not repeated.**
+- An image that differs from the approved one gets no workload data; a wrong one can still start for a moment. Whether all remaining published vulnerabilities matter is not determined.
 - One organization, one PostgreSQL without a standby, no second factor. Containers share the kernel, so run only images you trust.
 - Benchmarks are single pilots on one GPU type, not general statements.
 
