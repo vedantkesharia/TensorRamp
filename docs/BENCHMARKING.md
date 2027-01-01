@@ -4,6 +4,7 @@
 
 The user's manual v4 Kaggle comparison passed method and paired-evidence validation. It used two assigned Tesla T4s, one selected/visible GPU, the same pinned runtime and workload, eight updates, one seed and eight examples per held-out split. It completed both methods' smoke, uninterrupted, interrupted and resumed stages. The full manifest/archive inventory, per-split quality, evaluation timings, checkpoints, limitations and registry lineage are in `QLORA_COMPARISON_EVIDENCE.md`.
 
+
 | Uninterrupted control | LoRA | QLoRA | QLoRA relative to LoRA |
 |---|---:|---:|---:|
 | Training wall time | 7.906 s | 10.708 s | +35.4% |
