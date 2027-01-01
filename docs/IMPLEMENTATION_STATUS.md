@@ -1,5 +1,14 @@
 # Implementation status
 
+**2026-12-31: approved for the private CPU release at commit `7ed9677`; application development is frozen** (`RELEASE_PLAN.md`).
+
+| Kind of execution | Status |
+|---|---|
+| Managed CPU jobs | **Locally verified** on the approved code, also in a local Kubernetes cluster. On AWS machines with an earlier state |
+| GPU experiments by hand (LoRA, QLoRA, vLLM, FP16 recovery on a T4) | **GPU-verified**, on Kaggle, not managed by TensorRamp |
+| Managed GPU jobs | Reservation, isolation and release **simulated**. A run on a physical GPU is **pending** |
+| Demonstration video | **Partially completed:** environment, script and pictures ready; rehearsal by a person and recording pending |
+
 **Full list by strength of evidence:** `PROJECT_ACCEPTANCE.md`.
 
 ## Charts of today on a local cluster (2026-12-29; no migration)
@@ -89,7 +98,7 @@ One empty Ubuntu 24.04 machine in AWS, removed afterwards; about $0.13. **No GPU
 | Inference benchmarks, and the sums about them, follow the tenant of their training job (2026-12-31) | Implemented; **locally verified** |
 | Upgrade from the reviewed commit `16d9b42` with its own charts and images during a LoRA job (2026-12-31) | **Locally verified** in a local cluster |
 | The control plane refuses a last LoRA checkpoint without its result; outdated agents get no new job (2026-12-31) | Implemented; **locally verified** with the real old agent code, also in a local cluster |
-| Independent review | Done by Codex, a program, 2026-12-29; not a professional audit. Of 16 rated findings 8 are closed, 5 partly, 2 accepted, 1 not addressed, in the author's judgement (`SECURITY_REVIEW.md`). **Final targeted review pending** (`REVIEW_PACKAGE.md`) |
+| Independent review | **Done.** Codex, a program, approved commit `7ed9677` for the private, operator-controlled CPU release on 2026-12-31; not a professional audit. Accepted limits: `SECURITY_REVIEW.md` |
 
 ## Release readiness: HTTPS, recovery, alerts, Linux, review (2026-12-28 UTC)
 

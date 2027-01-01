@@ -128,7 +128,7 @@ Critical and high ones, for the versions now in use. The last column is **our vi
 
 ## Final verification of two fixes, and nothing else (2026-12-31)
 
-**State: prepared, not started. This is the next step.** Codex closed E2 and found two of the three fixes incomplete. Both are completed. Everything else is judged and accepted for the private CPU scope (`SECURITY_REVIEW.md`).
+**State: done, 2026-12-31. Both closed; Codex approved commit `7ed9677` for the private CPU scope (`SECURITY_REVIEW.md`). No further review is planned. Kept as history.** Codex closed E2 and found two of the three fixes incomplete. Both are completed. Everything else is judged and accepted for the private CPU scope (`SECURITY_REVIEW.md`).
 
 **Before the start (owner):** commit everything, so that `git status` is empty, and put the hash into the request.
 
@@ -266,4 +266,4 @@ Tests that need no database: `.venv/bin/python -m pytest -q tests/test_kubernete
 
 **Afterwards:** findings go into a new section of `SECURITY_REVIEW.md` with their source; each is confirmed by a failing test before it is corrected. **Codex is a program: such a review is independent of the author, but it is not a professional security audit and is never called one.**
 
-Codex finished the first review on 2026-12-29 and the follow-up review on 2026-12-30 (local time). The verification of its three blockers closed one of them; the final verification of the other two is prepared, not started.
+Codex finished the first review on 2026-12-29 and the follow-up review on 2026-12-30 (local time). The verification of its three blockers closed one of them; the final verification closed the other two on 2026-12-31.

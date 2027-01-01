@@ -2,7 +2,15 @@
 
 **A small, self-hosted control plane for training and evaluating open-weight language models.** It decides which job may use which processor or GPU, starts it in an isolated container, keeps its checkpoints, recovers it after a failure, and records what happened.
 
-> **State, 2026-12-30.** Managed CPU jobs were run and recovered in the configurations listed under [What is verified](#what-is-verified), and only there: the present code on one Mac (ARM64) and in a local Kubernetes cluster on it; **an earlier state of the code** on Linux machines in AWS (x86-64). LoRA, QLoRA and vLLM were measured on real GPUs, but **by hand on Kaggle, outside TensorRamp's control. TensorRamp has not yet managed a job on a physical GPU.** See [What is verified](#what-is-verified) and [Limits](#limits).
+> **State, 2026-12-31: approved for a private CPU release** run by its own operator, after an independent review by Codex, a program (commit `7ed9677`). Not a professional audit, and not for the internet.
+>
+> | | |
+> |---|---|
+> | **Managed CPU jobs** | Run, killed and recovered: present code on one Mac (ARM64) and in a local Kubernetes cluster; **an earlier state** on Linux machines in AWS (x86-64) |
+> | **GPU experiments** | LoRA, QLoRA and vLLM measured on a real Tesla T4, **by hand on Kaggle, outside TensorRamp's control** |
+> | **Managed GPU jobs** | **Never run.** Tested with simulated GPUs only |
+>
+> Details: [What is verified](#what-is-verified), [Limits](#limits).
 
 ![A job whose container was killed at step 40 and that continued from there](docs/images/console/recovery.png)
 
@@ -34,6 +42,19 @@ flowchart LR
 ```
 
 PostgreSQL decides. MLflow, Prometheus and the console only show; if they fail, jobs go on. More: [ARCHITECTURE.md](docs/ARCHITECTURE.md) and 44 [decision records](docs/decisions).
+
+## What was hard, and what came out
+
+| Problem | Answer | Measured or shown |
+|---|---|---|
+| A worker dies in the middle of training | Verified checkpoints, leases, a new attempt | Container killed at step 40 of 100: attempt 2 continued from 40, job finished 52 s after submission (one Mac) |
+| A silent worker may still be computing | Fencing tokens; its capacity stays in quarantine until its end is proven | 3 minutes without network between two AWS machines: capacity held for 155 s on purpose, then an equal result |
+| A resumed job must not differ | Model, optimizer, random state and data position in each checkpoint | Same adapter, bit by bit, after five faults on two AWS machines and, with a tiny model, after a kill on a real T4 (by hand). The earlier T4 run with Qwen 0.5B was not equal bit by bit; [why is open](docs/CUDA_COMPARISON_EVIDENCE.md) |
+| A pod or a node disappears | Same rules under Kubernetes | Pod deleted on one AWS machine: result from the other after 9.9 s |
+| Everything is lost | Signed backups; a restore is complete or stays closed | On AWS: 18 jobs, 56 checkpoints and 138 files back, all equal, in 53 s |
+| Claims need tests | Each repair began with a test that failed | 1,127 backend and 97 browser tests passed; 67 of 67 checks in a local cluster |
+
+One sample per fault; all on CPUs except the T4. Sources: [demonstration](docs/DEMO_RUNBOOK.md), [two machines](docs/AWS_DISTRIBUTED_PLAN.md), [Kubernetes on AWS](docs/AWS_KUBERNETES_PLAN.md), [T4](docs/CUDA_FIXTURE_EVIDENCE.md), [tests](docs/TESTING.md).
 
 ## Scheduling and resources
 
@@ -79,7 +100,7 @@ Manual runs on one Tesla T4, `Qwen2.5-0.5B-Instruct`:
 | p95 latency, 1 at a time | 884 ms | 2,807 ms |
 | p95 latency, 16 at a time | 1,875 ms | 4,851 ms |
 
-**Serving the adapter cost 62 to 69% of the throughput** on this GPU and version. Median of three repeats, 128 output tokens, closed loop. Methods and limits: [vLLM](docs/VLLM_KAGGLE_EVIDENCE.md), [LoRA and QLoRA](docs/QLORA_COMPARISON_EVIDENCE.md), [FP16 job of the CUDA worker](docs/CUDA_FIXTURE_EVIDENCE.md).
+**Serving the adapter cost 62 to 69% of the throughput** on this GPU and version. The KV cache was not the limit: at most 1.2% of it was used. With LoRA support switched on, vLLM had 9.46 instead of 9.91 GiB for it (one start each). Median of three repeats, 128 output tokens, closed loop. Methods and limits: [vLLM](docs/VLLM_KAGGLE_EVIDENCE.md), [LoRA and QLoRA](docs/QLORA_COMPARISON_EVIDENCE.md), [FP16 job of the CUDA worker](docs/CUDA_FIXTURE_EVIDENCE.md).
 
 Every result goes to MLflow through an outbox in the database: delivery is repeated until it succeeds or, after 12 failed tries, waits for a person. A repetition looks for the run first, but MLflow cannot promise exactly one run after an ambiguous failure. PostgreSQL stays the record.
 
@@ -87,7 +108,7 @@ Every result goes to MLflow through an outbox in the database: delivery is repea
 
 - **Console:** login with roles, tenants, quotas, submitting and cancelling jobs, live state, analytics of the runs above. [FRONTEND.md](docs/FRONTEND.md)
 - **Monitoring:** 29 alert rules and Grafana dashboards. The receiver tells *ended* from *no data*: missing telemetry is reported as `UNKNOWN`, never as an all-clear. Optional e-mail over standard SMTP. [OBSERVABILITY.md](docs/OBSERVABILITY.md)
-- **Security:** HTTPS with `__Host-` cookies, Argon2id, mutual TLS plus a revocable credential for workers, six restricted database roles, containers without network or rights, signed backups with encrypted secrets. **Administrators of worker machines are trusted.** Reviewed internally and once by Codex, a program; its follow-up reviews found more defects, which are repaired; only the check of the last two repairs is open. No professional audit. [SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md)
+- **Security:** HTTPS with `__Host-` cookies, Argon2id, mutual TLS plus a revocable credential for workers, six restricted database roles, containers without network or rights, signed backups with encrypted secrets. **Administrators of worker machines are trusted.** Reviewed internally, then independently by Codex, a program: its reviews found defects, the blocking ones were repaired, and it approved commit `7ed9677` for private CPU use. No professional audit. [SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md)
 - **Backup and restore** of the whole platform into an empty environment, with every table and file compared. [BACKUP_AND_RECOVERY.md](docs/BACKUP_AND_RECOVERY.md)
 
 | Finished job | Manual GPU experiments |
@@ -95,8 +116,10 @@ Every result goes to MLflow through an outbox in the database: delivery is repea
 | ![Result of a managed CPU job with its loss curve](docs/images/console/result.png) | ![LoRA against QLoRA, run by hand on Kaggle](docs/images/console/experiments.png) |
 | **vLLM benchmark, run by hand** | **Grafana after the killed container** |
 | ![vLLM benchmark analysis](docs/images/console/inference.png) | ![Grafana dashboard for reliability and recovery](docs/images/console/grafana-reliability.png) |
+| **GPU and KV cache during that benchmark** | **The managed job in MLflow** |
+| ![GPU use, memory and highest KV cache use, base model against adapter](docs/images/console/kv-cache.png) | ![Training loss of the recovered job in MLflow](docs/images/console/mlflow-metrics.png) |
 
-Pictures of 2026-12-29 from the demonstration environment, without edits. The job is a small generated model on the CPU.
+Pictures of 2026-12-29 and 2026-12-31 from the demonstration environment, without edits. The job is a small generated model on the CPU.
 
 ## Set up
 
